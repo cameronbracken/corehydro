@@ -47,7 +47,8 @@ class LnNormal : public UnivariateDistributionBase,
         return {mean(), standard_deviation()};
     }
 
-    // SetParameters(mean, sd) — real-space inputs, converted to log-space via DirectMethodOfMoments
+    // SetParameters(mean, sd) — real-space inputs, converted to log-space via DirectMethodOfMoments.
+    // Physical inputs are retained only when valid and sigma was not clamped (LnNormal.cs:316-327).
     void set_parameters(double mean_val, double sd_val) {
         auto parms = direct_mom(mean_val, sd_val);
         // Validate against original real-space values
@@ -55,12 +56,17 @@ class LnNormal : public UnivariateDistributionBase,
         if (!std::isnan(parms[0]) && !std::isnan(parms[1])) {
             mu_ = parms[0];
             sigma_ = parms[1] < 1e-16 ? 1e-16 : parms[1];
-            physical_mean_ = mean_val;
-            physical_standard_deviation_ = sd_val;
-            has_physical_moments_ = true;
+            if (parameters_valid_ && sigma_ == parms[1]) {
+                physical_mean_ = mean_val;
+                physical_standard_deviation_ = sd_val;
+                has_physical_moments_ = true;
+            } else {
+                has_physical_moments_ = false;
+            }
         } else {
             // Keep old values but mark invalid (matches C# behavior)
             parameters_valid_ = false;
+            has_physical_moments_ = false;
         }
     }
     void set_parameters(const std::vector<double>& p) override { require_parameter_count(p); set_parameters(p[0], p[1]); }
@@ -174,23 +180,23 @@ class LnNormal : public UnivariateDistributionBase,
         }
     }
 
-    // IndirectMethodOfMoments: log-transform the sample, compute product moments
+    // IndirectMethodOfMoments: validate positive sample, log-transform, compute product moments
+    // (mirrors LnNormal.cs:376-382 @ 7e8e8d1).
     static std::vector<double> indirect_mom(const std::vector<double>& sample) {
+        distribution_numerics::validate_sample(sample, 4, true);
         std::vector<double> log_sample;
         log_sample.reserve(sample.size());
-        for (double v : sample) {
-            log_sample.push_back(std::log(v > 0.0 ? v : 0.1));
-        }
+        for (double v : sample) log_sample.push_back(std::log(v));
         return data::product_moments(log_sample);
     }
 
-    // IndirectMethodOfLinearMoments: log-transform the sample, compute linear moments
+    // IndirectMethodOfLinearMoments: validate positive sample, log-transform, compute L-moments
+    // (mirrors LnNormal.cs:391-397 @ 7e8e8d1).
     std::vector<double> indirect_lmom(const std::vector<double>& sample) const {
+        distribution_numerics::validate_sample(sample, 4, true);
         std::vector<double> log_sample;
         log_sample.reserve(sample.size());
-        for (double v : sample) {
-            log_sample.push_back(std::log(v > 0.0 ? v : 0.1));
-        }
+        for (double v : sample) log_sample.push_back(std::log(v));
         return data::linear_moments(log_sample);
     }
 
@@ -206,11 +212,14 @@ class LnNormal : public UnivariateDistributionBase,
         return {std::log(mean_val) - 0.5 * variance, std::sqrt(variance)};
     }
 
-    // ParametersFromMoments (C# LnNormal.cs:356): real-space {mean, sd} -> log-space
-    // {mu, sigma}. The C# body duplicates DirectMethodOfMoments verbatim (guards
-    // included), so this port delegates to direct_mom.
+    // ParametersFromMoments (C# LnNormal.cs:419-423 @ 7e8e8d1): validates and returns the
+    // physical {mean, sd} coordinates matching SetParameters(mean, sd).
     std::vector<double> parameters_from_moments(const std::vector<double>& moments) const {
-        return direct_mom(moments[0], moments[1]);
+        if (moments.size() < 2 || !validate(moments[0], moments[1])) {
+            throw std::out_of_range(
+                "LnNormal: physical mean and standard deviation must be finite and positive.");
+        }
+        return {moments[0], moments[1]};
     }
 
     // MomentsFromParameters (C# LnNormal.cs:370): {Mean, StandardDeviation, Skewness,

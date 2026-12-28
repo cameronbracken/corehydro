@@ -18,6 +18,7 @@ class LogitLink : public ILinkFunction {
    public:
     double link(double x) const override {
         if (x <= 0.0 || x >= 1.0) throw std::out_of_range("LogitLink requires x in (0, 1).");
+        if (std::isnan(x)) return x;
         x = std::max(kMinX, std::min(kMaxX, x));
         return std::log(x / (1.0 - x));
     }
@@ -36,6 +37,7 @@ class LogitLink : public ILinkFunction {
     double d_link(double x) const override {
         if (x <= 0.0 || x >= 1.0)
             throw std::out_of_range("LogitLink derivative requires x in (0, 1).");
+        if (std::isnan(x)) return x;
         x = std::max(kMinX, std::min(kMaxX, x));
         return 1.0 / (x * (1.0 - x));
     }

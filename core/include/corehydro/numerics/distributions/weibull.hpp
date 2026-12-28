@@ -10,10 +10,12 @@
 #include <vector>
 
 #include "corehydro/numerics/data/statistics.hpp"
+#include "corehydro/numerics/distributions/base/distribution_numerics.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
+#include "corehydro/numerics/distributions/generalized_extreme_value.hpp"
 #include "corehydro/numerics/math/optimization/nelder_mead.hpp"
 #include "corehydro/numerics/math/special/gamma.hpp"
 #include "corehydro/numerics/tools.hpp"
@@ -49,9 +51,10 @@ class Weibull : public UnivariateDistributionBase,
     }
     void set_parameters(const std::vector<double>& p) override { require_parameter_count(p); set_parameters(p[0], p[1]); }
 
-    // --- Moments / support ---
+    // --- Moments / support (mirrors Weibull.cs:135-199 @ 7e8e8d1) ---
     double mean() const override {
-        return lambda_ * sf_wb::function(1.0 + 1.0 / kappa_);
+        if (kappa_ == 1.0) return lambda_;
+        return std::exp(std::log(lambda_) + sf_wb::log_gamma(1.0 + 1.0 / kappa_));
     }
 
     double median() const override {
@@ -65,30 +68,28 @@ class Weibull : public UnivariateDistributionBase,
     }
 
     double standard_deviation() const override {
-        double mu = mean();
-        return std::sqrt(lambda_ * lambda_ * sf_wb::function(1.0 + 2.0 / kappa_) - mu * mu);
+        if (kappa_ == 1.0) return lambda_;
+        const double power = 1.0 / kappa_;
+        if (std::isinf(power) && power > 0.0) return kInf;
+        const double logarithm =
+            power <= 0.05
+                ? std::log(power) + std::log(GeneralizedExtremeValue(0.0, 1.0, power).standard_deviation())
+                : 0.5 * log_power_variance(power);
+        return std::exp(std::log(lambda_) + logarithm);
     }
 
     double skewness() const override {
-        double mu    = mean();
-        double sigma = standard_deviation();
-        return (sf_wb::function(1.0 + 3.0 / kappa_) * lambda_ * lambda_ * lambda_
-                - 3.0 * mu * sigma * sigma - mu * mu * mu)
-               / (sigma * sigma * sigma);
+        const double power = 1.0 / kappa_;
+        return (std::isinf(power) && power > 0.0)
+                   ? kInf
+                   : -GeneralizedExtremeValue(0.0, 1.0, power).skewness();
     }
 
     double kurtosis() const override {
-        double g1 = sf_wb::function(1.0 + 1.0 / kappa_);
-        double g2 = sf_wb::function(1.0 + 2.0 / kappa_);
-        double g3 = sf_wb::function(1.0 + 3.0 / kappa_);
-        double g4 = sf_wb::function(1.0 + 4.0 / kappa_);
-        double num = -6.0 * g1 * g1 * g1 * g1
-                     + 12.0 * g2 * g1 * g1
-                     - 3.0 * g2 * g2
-                     - 4.0 * g1 * g3
-                     + g4;
-        double den = (g2 - g1 * g1) * (g2 - g1 * g1);
-        return 3.0 + num / den;
+        const double power = 1.0 / kappa_;
+        return (std::isinf(power) && power > 0.0)
+                   ? kInf
+                   : GeneralizedExtremeValue(0.0, 1.0, power).kurtosis();
     }
 
     double minimum() const override { return 0.0; }
@@ -292,6 +293,14 @@ class Weibull : public UnivariateDistributionBase,
     }
 
    private:
+    static double log_power_variance(double power) {
+        const double first = sf_wb::log_gamma(1.0 + power);
+        const double second = sf_wb::log_gamma(1.0 + 2.0 * power);
+        return (std::isinf(second) && second > 0.0)
+                   ? kInf
+                   : second + distribution_numerics::log1m_exp(2.0 * first - second);
+    }
+
     double log_standardized_value(double x) const {
         const double ratio = x / lambda_;
         return ratio > 0.0 && !std::isinf(ratio) ? std::log(ratio)

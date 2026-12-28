@@ -209,38 +209,30 @@ class GeneralizedLogistic : public UnivariateDistributionBase,
         }
     }
 
-    // Solve for shape κ from skewness using Brent's method with Lanczos gamma.
+    // Solve for shape κ from skewness using Brent's method inside the open moment domain
+    // (-1/3, 1/3), mirroring GeneralizedLogistic.cs:474-482 @ 7e8e8d1.
     double solve_for_kappa(double skew) const {
-        namespace g = math::special;
-        if (std::fabs(skew) < 10.0) {
-            return math::rootfinding::solve(
-                [skew](double x) {
-                    double U1 = g::lanczos(1.0 + x) * g::lanczos(1.0 - x);
-                    double U2 = g::lanczos(1.0 + 2.0 * x) * g::lanczos(1.0 - 2.0 * x);
-                    double U3 = g::lanczos(1.0 + 3.0 * x) * g::lanczos(1.0 - 3.0 * x);
-                    double k = sign(x) * (-U3 + 3.0 * U1 * U2 - 2.0 * std::pow(U1, 3.0)) /
-                               std::pow(U2 - U1 * U1, 1.5);
-                    return k - skew;
-                },
-                -(1.0 / 3.0), 1.0 / 3.0);
-        }
-        return kNaN;
+        if (!std::isfinite(skew))
+            throw std::out_of_range("GeneralizedLogistic: skewness must be finite.");
+        if (skew == 0.0) return 0.0;
+        if (std::fabs(skew) >= 10.0) return kNaN;
+        const double bound = 1.0 / 3.0 - kDoubleMachineEpsilon;
+        return math::rootfinding::solve(
+            [skew](double k) {
+                return GeneralizedLogistic(0.0, 1.0, k).skewness() - skew;
+            },
+            -bound, bound);
     }
 
-    // Direct method of moments using product moments.
+    // Direct method of moments using product moments (mirrors GeneralizedLogistic.cs:448-456).
     std::vector<double> direct_method_of_moments(const std::vector<double>& moments) const {
-        namespace g = math::special;
-        double k = solve_for_kappa(moments[2]);
-        double a, x;
-        if (std::fabs(k) <= kNearZero) {
-            x = moments[0];
-            a = moments[1] * std::sqrt(3.0) / kPi;
-        } else {
-            double U1 = g::function(1.0 + k) * g::function(1.0 - k);
-            double U2 = g::function(1.0 + 2.0 * k) * g::function(1.0 - 2.0 * k);
-            a = std::sqrt(moments[1] * moments[1] * k * k / (U2 - U1 * U1));
-            x = moments[0] - a / k * (1.0 - U1);
+        if (moments.size() < 3 || !std::isfinite(moments[0]) || !std::isfinite(moments[1]) ||
+            moments[1] <= 0.0 || !std::isfinite(moments[2])) {
+            throw std::out_of_range("GeneralizedLogistic: invalid moments for MoM.");
         }
+        const double k = solve_for_kappa(moments[2]);
+        const double a = moments[1] / std::sqrt(standard_variance(k));
+        const double x = moments[0] - a * standard_mean(k);
         return {x, a, k};
     }
 

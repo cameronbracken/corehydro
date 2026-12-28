@@ -283,9 +283,10 @@ inline DataFrame build_model_data_frame(const JsonValue& model,
 // Operates on the parameter vector rather than the model so the one implementation serves both
 // hierarchies: ModelBase-derived models AND Bulletin17CDistribution, which is an IGMMModel and
 // shares only the `parameters()` / `set_parameter_values()` surface.
-inline void apply_parameter_overrides(std::vector<ModelParameter>& parameters,
+inline bool apply_parameter_overrides(std::vector<ModelParameter>& parameters,
                                       const JsonValue& spec) {
-    if (!spec.contains("parameters")) return;
+    if (!spec.contains("parameters")) return false;
+    bool any_value_set = false;
     for (const JsonValue& entry : spec.at("parameters").items()) {
         int index = entry.at("index").as_int();
         if (index < 0 || static_cast<std::size_t>(index) >= parameters.size())
@@ -300,21 +301,33 @@ inline void apply_parameter_overrides(std::vector<ModelParameter>& parameters,
         if (entry.contains("is_fixed")) p.set_is_fixed(entry.at("is_fixed").as_bool());
         if (entry.contains("name")) p.set_name(entry.at("name").as_string());
         if (entry.contains("prior")) p.set_prior_distribution(build_spec_distribution(entry.at("prior")));
-        if (entry.contains("value")) p.set_value(entry.at("value").as_double());
+        if (entry.contains("value")) {
+            p.set_value(entry.at("value").as_double());
+            any_value_set = true;
+        }
     }
+    return any_value_set;
 }
 
 // Optional model-level `use_default_flat_priors` + `parameters` + `parameter_values`, applied in
 // that order. The flat-priors flag goes first because a model whose defaults cascade is still
 // armed would otherwise overwrite a caller-supplied prior; `parameter_values` goes last because
 // it is the sync-safe whole-vector setter (trend copies stay in step) and must win over a
-// per-parameter `value`.
+// per-parameter `value`. When `parameters` overrides any per-parameter `value` without an
+// explicit `parameter_values` vector, propagate through `set_parameter_values` so trend models
+// and wrapped distributions stay in sync.
 inline void apply_parameter_values(ModelBase& model, const JsonValue& spec) {
     if (spec.contains("use_default_flat_priors"))
         model.set_use_default_flat_priors(spec.at("use_default_flat_priors").as_bool());
-    apply_parameter_overrides(model.parameters(), spec);
-    if (!spec.contains("parameter_values")) return;
-    model.set_parameter_values(spec.at("parameter_values").as_double_vector());
+    bool any_value_set = apply_parameter_overrides(model.parameters(), spec);
+    if (spec.contains("parameter_values")) {
+        model.set_parameter_values(spec.at("parameter_values").as_double_vector());
+    } else if (any_value_set) {
+        std::vector<double> vals;
+        vals.reserve(model.parameters().size());
+        for (const auto& p : model.parameters()) vals.push_back(p.value());
+        model.set_parameter_values(vals);
+    }
 }
 
 // `families` -> distribution types through the factory (the string->type mapping every
@@ -559,15 +572,21 @@ inline std::unique_ptr<ModelBase> build_time_series_model(const JsonValue& model
         result = std::move(m);
     } else if (subtype == "arimax") {
         auto m = std::make_unique<ARIMAX>(ts);
-        if (model.contains("transform")) m->set_transform_type(parse_transform(model.at("transform").as_string()));
         m->set_include_intercept(include_intercept);
         if (model.contains("trend")) {
             const std::string& t = model.at("trend").as_string();
             using Trend = ARIMAX::Trend;
-            Trend tr = t == "Linear" ? Trend::Linear
-                       : t == "Quadratic" ? Trend::Quadratic
-                       : t == "Cubic"     ? Trend::Cubic
-                                          : Trend::None;
+            Trend tr;
+            if (t == "None")
+                tr = Trend::None;
+            else if (t == "Linear")
+                tr = Trend::Linear;
+            else if (t == "Quadratic")
+                tr = Trend::Quadratic;
+            else if (t == "Cubic")
+                tr = Trend::Cubic;
+            else
+                throw std::runtime_error("unknown ARIMAX trend type: " + t);
             m->set_trend_type(tr);
         }
         if (model.contains("include_seasonality")) m->set_include_seasonality(model.at("include_seasonality").as_bool());
@@ -581,6 +600,7 @@ inline std::unique_ptr<ModelBase> build_time_series_model(const JsonValue& model
                 covariates.push_back(build_time_series(model, c.as_double_vector()));
             m->set_covariates(covariates);
         }
+        if (model.contains("transform")) m->set_transform_type(parse_transform(model.at("transform").as_string()));
         result = std::move(m);
     } else {
         throw std::runtime_error("unknown time_series subtype: " + subtype);
@@ -629,12 +649,66 @@ inline std::unique_ptr<ModelBase> build_spatial_gev_model(const JsonValue& model
     auto m = std::make_unique<spatial_extremes::SpatialGEV>(std::move(at_site), std::move(coords),
                                                             std::move(location), std::move(scale),
                                                             std::move(shape));
-    if (model.contains("use_copula_dependence")) m->set_use_copula_dependence(model.at("use_copula_dependence").as_bool());
-    if (model.contains("use_location_errors")) m->set_use_location_errors(model.at("use_location_errors").as_bool());
-    if (model.contains("use_scale_errors")) m->set_use_scale_errors(model.at("use_scale_errors").as_bool());
-    if (model.contains("use_shape_errors")) m->set_use_shape_errors(model.at("use_shape_errors").as_bool());
-    if (model.contains("use_log_link_for_location")) m->set_use_log_link_for_location(model.at("use_log_link_for_location").as_bool());
-    if (model.contains("use_log_link_for_scale")) m->set_use_log_link_for_scale(model.at("use_log_link_for_scale").as_bool());
+    bool flags_changed = false;
+    auto corr_type = spatial_extremes::CorrelationFunctionType::Exponential;
+    if (model.contains("correlation_type")) {
+        const std::string& ct = model.at("correlation_type").as_string();
+        if (ct == "Exponential")
+            corr_type = spatial_extremes::CorrelationFunctionType::Exponential;
+        else if (ct == "PoweredExponential")
+            corr_type = spatial_extremes::CorrelationFunctionType::PoweredExponential;
+        else if (ct == "Spherical")
+            corr_type = spatial_extremes::CorrelationFunctionType::Spherical;
+        else
+            throw std::runtime_error("unknown spatial_gev correlation_type: " + ct);
+    }
+    if (model.contains("use_copula_dependence")) {
+        bool v = model.at("use_copula_dependence").as_bool();
+        if (v != m->use_copula_dependence()) flags_changed = true;
+        m->set_use_copula_dependence(v);
+        if (v && m->spatial_dependence() == nullptr) {
+            m->set_spatial_dependence(
+                spatial_extremes::GaussianCopula(m->coordinates(), corr_type));
+        }
+    }
+    if (model.contains("use_location_errors")) {
+        bool v = model.at("use_location_errors").as_bool();
+        if (v != m->use_location_errors()) flags_changed = true;
+        m->set_use_location_errors(v);
+        if (v && m->location_errors() == nullptr) {
+            m->set_location_errors(
+                spatial_extremes::SpatialRegressionErrors(m->coordinates(), corr_type));
+        }
+    }
+    if (model.contains("use_scale_errors")) {
+        bool v = model.at("use_scale_errors").as_bool();
+        if (v != m->use_scale_errors()) flags_changed = true;
+        m->set_use_scale_errors(v);
+        if (v && m->scale_errors() == nullptr) {
+            m->set_scale_errors(
+                spatial_extremes::SpatialRegressionErrors(m->coordinates(), corr_type));
+        }
+    }
+    if (model.contains("use_shape_errors")) {
+        bool v = model.at("use_shape_errors").as_bool();
+        if (v != m->use_shape_errors()) flags_changed = true;
+        m->set_use_shape_errors(v);
+        if (v && m->shape_errors() == nullptr) {
+            m->set_shape_errors(
+                spatial_extremes::SpatialRegressionErrors(m->coordinates(), corr_type));
+        }
+    }
+    if (model.contains("use_log_link_for_location")) {
+        bool v = model.at("use_log_link_for_location").as_bool();
+        if (v != m->use_log_link_for_location()) flags_changed = true;
+        m->set_use_log_link_for_location(v);
+    }
+    if (model.contains("use_log_link_for_scale")) {
+        bool v = model.at("use_log_link_for_scale").as_bool();
+        if (v != m->use_log_link_for_scale()) flags_changed = true;
+        m->set_use_log_link_for_scale(v);
+    }
+    if (flags_changed) m->set_default_parameters();
     apply_parameter_values(*m, model);
     return m;
 }
@@ -733,12 +807,12 @@ inline std::unique_ptr<ModelBase> build_bivariate_model(const JsonValue& model,
     m->owned_marginal_y = build_bivariate_marginal(model.at("marginal_y"));
     m->set_marginal_x(m->owned_marginal_x.get());
     m->set_marginal_y(m->owned_marginal_y.get());
-    m->set_copula_type(parse_copula_type(model.value_or("copula", "Normal")));
     m->set_copula_estimation_method(model.contains("estimation_method")
                                         ? parse_copula_estimation_method(
                                               model.at("estimation_method").as_string())
                                         : numerics::distributions::copulas::
                                               CopulaEstimationMethod::InferenceFromMargins);
+    m->set_copula_type(parse_copula_type(model.value_or("copula", "Normal")));
     apply_parameter_values(*m, model);
     return m;
 }
@@ -793,9 +867,15 @@ inline std::unique_ptr<Bulletin17CDistribution> build_bulletin17c_model(
     // Bulletin17CDistribution is an IGMMModel, not a ModelBase (see the wiring note above), so
     // it gets the parameter-vector overload directly; it has no UseDefaultFlatPriors property in
     // C# either, so that spec key is silently inapplicable here.
-    apply_parameter_overrides(m->parameters(), model);
-    if (model.contains("parameter_values"))
+    bool any_value_set = apply_parameter_overrides(m->parameters(), model);
+    if (model.contains("parameter_values")) {
         m->set_parameter_values(model.at("parameter_values").as_double_vector());
+    } else if (any_value_set) {
+        std::vector<double> vals;
+        vals.reserve(m->parameters().size());
+        for (const auto& p : m->parameters()) vals.push_back(p.value());
+        m->set_parameter_values(vals);
+    }
     return m;
 }
 

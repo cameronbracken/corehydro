@@ -238,8 +238,9 @@ class Exponential : public UnivariateDistributionBase,
         if (!(alpha > 0.0)) return {kNaN, kNaN, kNaN, kNaN};
 
         // Map to Y = X - xi, truncated on (A, B)
-        // Note: support is y >= 0
-        double A = std::max(0.0, a - xi);
+        // Note: support is y >= 0; propagate NaN matching C# Math.Max
+        double a_shifted = a - xi;
+        double A = std::isnan(a_shifted) ? kNaN : std::max(0.0, a_shifted);
         double B = b - xi;
 
         // interval entirely left of support or invalid

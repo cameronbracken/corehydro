@@ -8,6 +8,7 @@
 // C# ArgumentOutOfRangeException -> std::out_of_range.
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 #include "corehydro/numerics/distributions/normal.hpp"
@@ -19,6 +20,7 @@ class ProbitLink : public ILinkFunction {
    public:
     double link(double x) const override {
         if (x <= 0.0 || x >= 1.0) throw std::out_of_range("ProbitLink requires x in (0, 1).");
+        if (std::isnan(x)) return x;
         x = std::max(kMinX, std::min(kMaxX, x));
         return distributions::Normal::standard_z(x);
     }
@@ -30,9 +32,11 @@ class ProbitLink : public ILinkFunction {
     double d_link(double x) const override {
         if (x <= 0.0 || x >= 1.0)
             throw std::out_of_range("ProbitLink derivative requires x in (0, 1).");
+        if (std::isnan(x)) return x;
         x = std::max(kMinX, std::min(kMaxX, x));
         double z = distributions::Normal::standard_z(x);
         double pdf = distributions::Normal::standard_pdf(z);
+        if (std::isnan(pdf)) return pdf;
         return 1.0 / std::max(pdf, 1e-16);
     }
 

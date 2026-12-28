@@ -102,8 +102,9 @@ class DecisionTree {
           dimensions_(x_->number_of_columns()),
           features_(std::max(1, x_->number_of_columns() - 1)),
           root_(std::make_shared<DecisionNode>()),
-          random_(seed > 0 ? sampling::MersenneTwister(static_cast<std::uint32_t>(seed))
-                           : sampling::MersenneTwister()),
+          random_((has_sample_indices || seed > 0)
+                      ? sampling::MersenneTwister(static_cast<std::uint32_t>(seed))
+                      : sampling::MersenneTwister()),
           sample_indices_(std::move(sample_indices)),
           has_sample_indices_(has_sample_indices) {
         if (y_->length() != x_->number_of_rows())

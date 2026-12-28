@@ -404,15 +404,19 @@ void ln_normal_moment_round_trip() {
     auto m = ln.moments_from_parameters(theta);
     CHECK_REL(m[0], theta[0], 1e-10);
     CHECK_REL(m[1], theta[1], 1e-10);
-    // ...but parameters_from_moments maps to the LOG-SPACE (mu, sigma) pair (the C#
-    // duplicates DirectMethodOfMoments), so the C#-defined round trip lands on the
-    // internal log-space parameters, not on theta.
+    // In Numerics v2.2.0 (LnNormal.cs:419-423), ParametersFromMoments validates and returns
+    // the physical {mean, sd} pair directly in SetParameters coordinates.
     auto back = ln.parameters_from_moments(m);
-    CHECK_REL(back[0], ln.mu(), 1e-10);
-    CHECK_REL(back[1], ln.sigma(), 1e-10);
-    // Degenerate moments guard: sd <= 0 returns the NaN pair.
-    auto bad = ln.parameters_from_moments({10.0, 0.0});
-    CHECK_TRUE(std::isnan(bad[0]) && std::isnan(bad[1]));
+    CHECK_REL(back[0], theta[0], 1e-10);
+    CHECK_REL(back[1], theta[1], 1e-10);
+    // Degenerate moments guard: sd <= 0 throws std::out_of_range.
+    bool threw = false;
+    try {
+        (void)ln.parameters_from_moments({10.0, 0.0});
+    } catch (const std::out_of_range&) {
+        threw = true;
+    }
+    CHECK_TRUE(threw);
 }
 
 void log_normal_moment_round_trip() {

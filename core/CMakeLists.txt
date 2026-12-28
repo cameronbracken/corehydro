@@ -140,6 +140,7 @@ set(BF_TESTS
   test_naive_bayes
   test_generalized_linear_model
   test_memory_safety_ub
+  test_port_parity
 )
 
 # Sobol test takes the direction-number file as its sole argument.

@@ -152,7 +152,14 @@ class BayesianAnalysis {
     // --- General settings (C# ~490-620) ---------------------------------------------------
 
     SamplerType type() const { return type_; }
-    void set_type(SamplerType value) { type_ = value; }
+    void set_type(SamplerType value) {
+        if (type_ != value) {
+            type_ = value;
+            clear_results();
+            if (use_simulation_defaults_) set_default_simulation_options();
+            if (use_advanced_simulation_defaults_) set_default_advanced_simulation_options();
+        }
+    }
 
     int number_of_chains() const { return number_of_chains_; }
     void set_number_of_chains(int value) { number_of_chains_ = value; }

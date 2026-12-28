@@ -42,6 +42,7 @@ class NelderMead {
     int max_iterations = 10000;
     double relative_tolerance = 1E-8;
     double absolute_tolerance = 1E-8;
+    bool* cancel = nullptr;
 
     void maximize() {
         function_scale_ = -1;
@@ -53,6 +54,7 @@ class NelderMead {
     }
 
     const std::vector<double>& best_parameters() const { return best_values_; }
+    int iterations() const { return iterations_; }
     OptimizationStatus status() const { return status_; }
 
    private:
@@ -152,6 +154,7 @@ class NelderMead {
         for (int i = 0; i < mpts; ++i) {
             for (int j = 0; j < D; ++j) PT[j] = p[i][j];
             f[i] = evaluate(PT);
+            if (cancel && *cancel) return;
         }
 
         while (iterations_ < max_iterations) {
@@ -190,6 +193,7 @@ class NelderMead {
                 pr[j] = repair(pr[j], lower_[j], upper_[j]);
             }
             double fpr = evaluate(pr);
+            if (cancel && *cancel) return;
 
             if (fpr <= f[ilo]) {
                 for (int j = 0; j < D; ++j) {
@@ -197,6 +201,7 @@ class NelderMead {
                     prr[j] = repair(prr[j], lower_[j], upper_[j]);
                 }
                 double fprr = evaluate(prr);
+                if (cancel && *cancel) return;
                 if (fprr < f[ilo]) {
                     for (int j = 0; j < D; ++j) p[ihi][j] = prr[j];
                     f[ihi] = fprr;
@@ -214,6 +219,7 @@ class NelderMead {
                     prr[j] = repair(prr[j], lower_[j], upper_[j]);
                 }
                 double fprr = evaluate(prr);
+                if (cancel && *cancel) return;
                 if (fprr < f[ihi]) {
                     for (int j = 0; j < D; ++j) p[ihi][j] = prr[j];
                     f[ihi] = fprr;
@@ -226,6 +232,7 @@ class NelderMead {
                             p[i][j] = pr[j];
                         }
                         f[i] = evaluate(pr);
+                        if (cancel && *cancel) return;
                     }
                 }
             } else {

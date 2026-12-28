@@ -44,11 +44,13 @@ class NelderMeadSolver final : public Optimizer {
         NelderMead solver(
             [this, &cancel](std::vector<double>& x) { return evaluate(x, cancel); },
             number_of_parameters_, initial_values_, lower_bounds_, upper_bounds_);
+        solver.cancel = &cancel;
         solver.max_iterations = max_iterations;
         solver.relative_tolerance = relative_tolerance;
         solver.absolute_tolerance = absolute_tolerance;
         solver.minimize();
-        update_status(OptimizationStatus::Success);
+        iterations_ = solver.iterations();
+        if (!cancel) update_status(solver.status());
     }
 
    private:

@@ -1019,6 +1019,146 @@ a numbered transcription note at the call site citing the C# line numbers below.
 - **Suggested C# fix:** sort the exact series into the same order before pairing (or, better,
   carry the day of year ON the ordinate rather than in a parallel list, so the two cannot drift).
 
+## Audit pass findings (v0.14.0, reconciled against `Numerics v2.3.0` and `RMC-BestFit v2.0.1`)
+
+A full codebase audit against the currently pinned upstream submodules (`Numerics v2.2.0` @
+`7e8e8d1`, `RMC-BestFit v2.0.0` @ `c2e6192`) was reconciled line-by-line against the newer upstream
+release tags (`Numerics v2.3.0` @ `f97fb00`, `RMC-BestFit v2.0.1` @ `0d478ef`).
+
+### Already fixed upstream in `Numerics v2.3.0` / `RMC-BestFit v2.0.1` (sync candidates)
+
+The following newly audited upstream bugs present at the pinned `v2.2.0`/`v2.0.0` commits are
+**already resolved** at `Numerics v2.3.0` / `RMC-BestFit v2.0.1` and will be picked up in the next
+upstream sync (not patched ad hoc here):
+
+- **`Numerics v2.3.0`:** `HypothesisTests.FtestModels` (wrong df & doubled 1-sided p-value) &
+  `EqualVarianceTtest` (`N1 == 1` / `N2 == 1`); `SNIS` (unclamped `Search`, `MAP` maximizing
+  `Weight` instead of `Fitness`, sort key); `SingularValueDecomposition.Solve(Matrix)` & 0×0 guard;
+  `LUDecomposition.Solve(Matrix)` & square check; `Bisection` bracket reset; `GradientDescent` &
+  `ADAM` analytic gradient scaling in `Maximize()`; `AugmentedLagrange` PHR penalty & feasible best
+  tracking; `MLSL` (`rk` formula) & `MultiStart` budget/cancel handling; `Gamma.Incomplete` Hill
+  series; `Fourier.Autocorrelation` zero-padding; `MCMCDiagnostics.EffectiveSampleSize` lag column;
+  `MCMCSampler` `_mapSuccessful` reset; `AMHCopula` `theta = 0/1`; `Normal.ConditionalMoments`
+  infinite bounds; `TimeSeries.CustomYearSeries(startMonth)` & `ConvertTimeInterval` trailing
+  bucket; `GaussianMixtureModel.MStep` mean/covariance ordering; `NUTS` gradient-length guard;
+  `BoxCox`/`YeoJohnson` `LogSqrt2PI`; `LinearRegression.PredictionIntervals` leverage;
+  `Histogram.Median` odd-`n`; `RungeKutta` step-growth & tableaux; `TrapezoidalRule`/`SimpsonsRule`/
+  `MonteCarloIntegration`/`Miser` status & budget; `Matrix.IsSymmetric` `NaN`; and boundary/overflow
+  fixes across `StudentT`, `NoncentralT`, `Poisson`, `ChiSquared`, `Rayleigh`, `InverseChiSquared`,
+  `InverseGamma`, `Binomial`, `Uniform`, `TruncatedNormal`, `VonMises.MLE`, `GEV` L-moments,
+  `Geometric`, `UniformDiscrete`, `Clayton(0 / -0.5)`, and `Frank(0)`.
+- **`RMC-BestFit v2.0.1`:** `BayesianAnalysis` PSIS-LOO tail-smoothing order inversion (and DIC/WAIC
+  parallel-reduction non-reproducibility); `SpatialGEVAnalysis` CV wipe & bootstrap resampling/seed
+  bug; `PointProcessAnalysis` seasonal `GetDistribution`; `MixtureAnalysis` `K == 1` & unnormalized
+  weights; `MixtureModel` log-space E-step; `ARIMA`/`ARIMAX` `GenerateRandomValues`/`Predict`
+  bounds & stale `_logJacobian`; `CompositeAnalysis`/`CoincidentFrequencyAnalysis` posterior
+  resampling index bounds; `Bulletin17CAnalysis` Cohn CI non-LP3 guard; and both previously logged
+  `DataFrame` MGBT/threshold plotting-position and `PointProcessModel.SetAMSData` seasonal-sort
+  defects.
+
+### Still open upstream (verified present even at `Numerics v2.3.0` / `RMC-BestFit v2.0.1`)
+
+Each item below remains present in the latest upstream tags (`f97fb00` / `0d478ef`). In C++,
+memory-safety/UB crashes are guarded cleanly while mathematical/statistical behavior remains
+aligned with the pinned upstream oracles until resolved upstream.
+
+#### BUG (`Numerics`) — `GeneralizedLinearModel` analytical gradient omits `/ V(mu)` (plus fallback init & `df <= 0` guard)
+- **Where:** `Numerics/Machine Learning/Supervised/GeneralizedLinearModel.cs` (`v2.3.0` L71, L495,
+  L535–588).
+- **What:** While `v2.3.0` fixed Fisher-information covariance, robust SEs, and link-scale
+  prediction intervals (and added IRLS `TryFisherScoring`), the analytical gradient fallback still
+  computes `(y - mu) * dmu/deta` without dividing by `FamilyVariance(mu)` (wrong for all
+  non-Identity links: Poisson Log, Binomial Logit/Probit/CLogLog), fallback intercept bounds can
+  collapse to `[0, 0]` or sign-lock, and the constructor `df <= 0` guard checks
+  `x.NumberOfColumns > y.Length` without accounting for the intercept.
+
+#### BUG (`Numerics`) — `Vegas` bin clamp & `RefineGrid` negative index on `NaN`
+- **Where:** `Numerics/Mathematics/Integration/Vegas.cs` (`v2.3.0` L512, L628–657).
+- **What:** Bin index clamping uses `NumberOfBins` rather than `currentBinCount`, and an all-zero
+  or single-bin iteration produces `NaN` inside `RefineGrid`, indexing `grid[dim][-1]`.
+
+#### BUG (`Numerics`) — `MatrixRegularization` overwrites positive eigenvalue floor when `median <= 0`
+- **Where:** `Numerics/Mathematics/Linear Algebra/MatrixRegularization.cs` (`v2.3.0` L45, L52–53).
+- **What:** When the median eigenvalue is non-positive, `cap = capMult * median <= 0` overwrites
+  the positive eigenvalue floor, returning a zero or negative-definite matrix.
+
+#### BUG (`Numerics`) — `MultipleGrubbsBeckTest` Step 3 `J3 = 0` & constant-upper-half `NaN`
+- **Where:** `Numerics/Data/Statistics/MultipleGrubbsBeckTest.cs` (`v2.3.0` L84–86, L132–139).
+- **What:** Step 3 leaves `J3 = 0` instead of `n2` when all `n2` low observations satisfy
+  `0.005 <= p < 0.1` (returning 0 outliers), and a constant upper half yields `0/0 = NaN` p-values.
+
+#### BUG (`Numerics`) — `JenksNaturalBreaks` crashes when `2 <= distinct < k`
+- **Where:** `Numerics/Machine Learning/Unsupervised/JenksNaturalBreaks.cs` (`v2.3.0`).
+- **What:** The `v2.2.0` guard handles only 1 distinct value; when `2 <= distinct < k`, the
+  backtracking index underflows (`kclass[0] = -1`).
+
+#### BUG (`Numerics`) — `Bilinear.Interpolate` extrapolates in corner regions instead of clamping
+- **Where:** `Numerics/Data/Interpolation/Bilinear.cs` (`v2.3.0` L232–243).
+- **What:** Scalar `Interpolate` omits boundary clamping when both `x` and `y` lie outside the grid,
+  producing discontinuous extrapolation in corner regions.
+
+#### BUG (`Numerics`) — Remaining partial fixes & edge cases still open at `v2.3.0`
+- `Gamma.Function(x < -33.0)` (`v2.3.0` L310–334) still drops the Cephes reflection sign flag.
+- `Fourier.Autocorrelation` (`v2.3.0` L418, L440) lacks a `lagMax >= newLength` bound check;
+  `Fourier.Correlation(data1, data2)` (L369–380) skips `data2.Length >= data1.Length`.
+- `GaussianMixtureModel` initialization (`v2.3.0` L180–214) still skips `MakeSymmetricPositiveDefinite`
+  before the first `EStep` (fails on constant features or collinear 2D clusters).
+- `HMC` & `NUTS` constructors (`v2.3.0` `HMC.cs:82-83`, `NUTS.cs:91-92`) index `Mass[i]` before
+  `ValidateCustomSettings()`; `MCMCSampler` (`v2.3.0` L551–559, L792–794) still has additive
+  `MeanLogLikelihood` on resume and unguarded `UserDefined` `.Last()`.
+- `Normal.ConditionalMoments` (`v2.3.0` L1016–1019) has unguarded `/ Z` for deep tails (`>= 38.6`);
+  `MultivariateNormal.SetParameters` (L431–505) never resets `_densityValid = true` after a failed
+  covariance update, and singular 2D/3D+ `CDF` returns wrong probabilities/`NaN`.
+- `TimeSeries.PeaksOverThresholdSeries` (`v2.3.0` L2397–2398) still seeds `idx = i + 1; idxMax = idx;`.
+- Additional edge cases still open at `v2.3.0`: `DEMCzs` (`M == 1` infinite loop; `xi == z` `0/0`),
+  `Bootstrap` (`ComputeNormalCI` negative cube root; BCa denominator sign flip), `Integrator` `&&`
+  zero-integral stall, `MonteCarloIntegration` unguarded `sqrt(< 0)`, `Miser` local `iran = 0`,
+  `RungeKutta` `timeSteps == 0` OOB, `LinearRegression` ctor `df <= 0`, `PowerFunction` `is_inverse`
+  clamp & `SegmentedPowerFunction` `confidence_level == 0`, `ProbabilityOrdinates.Validate(NaN)`,
+  `Clayton(-1)` / `Normal(±1)` / `StudentT(±1)` copulas, `Triangular`/`Pert*` degenerate
+  `CDF(-1000) == 1.0`, `Dirichlet`/`Multinomial` `LogPDF`/`LogPMF` `NaN` validation bypass,
+  `BivariateEmpirical()` default valid, `EmpiricalDistribution.Convolve(..., false)` flat CDF ties,
+  and empty-input OOB in `MersenneTwister([])` & `Evaluate.Polynomial([])`.
+
+#### BUG (`RMC-BestFit`) — `NumericalDiff` infinite loop on fixed/degenerate bounds & wrong `2 * MaxStep` denominator
+- **Where:** `RMC-BestFit/src/RMC.BestFit/Estimation/NumericalDiff.cs` (`v2.0.1`, unchanged from `v2.0.0`).
+- **What:** `ComputeGradient` halves `h` with no iteration cap or positive floor (hangs forever when
+  `lower == upper` or non-finite), and `ComputePointwiseGradients` divides by `2 * MaxStep` instead
+  of `2 * hLast`.
+
+#### BUG (`RMC-BestFit`) — Nonstationary `UnivariateDistribution` evaluates priors against stale stored trend parameters
+- **Where:** `RMC-BestFit/src/RMC.BestFit/Models/UnivariateDistribution/UnivariateDistribution.cs`
+  (`v2.0.1` L1338–1343, L2064–2069).
+- **What:** `PriorLogLikelihood` and `PointwisePriorLogLikelihood` evaluate Jeffreys and quantile
+  priors on the stored `TrendModels` rather than the proposed `parameters` vector.
+
+#### BUG (`RMC-BestFit`) — `PriorInfluenceDiagnostics` collapses distinct parameters sharing an `OwnerName`
+- **Where:** `RMC-BestFit/src/RMC.BestFit/Diagnostics/PriorInfluenceDiagnostics.cs` (`v2.0.1` L213–245).
+- **What:** Bucketing by `OwnerName` averages colliding multi-parameter priors (`MixtureModel`,
+  `CompetingRisksModel`, nonstationary `UnivariateDistribution`, `SpatialGEV`), under-counting
+  `TotalPriorLogLikelihood`.
+
+#### BUG (`RMC-BestFit`) — `ASinHLink` / `SESLink` / `LogSESLink` catastrophic cancellation for negative `x <= -1e8`
+- **Where:** `RMC-BestFit/src/RMC.BestFit/Models/LinkFunctions/{ASinHLink,SESLink,LogSESLink}.cs`
+  (`v2.0.1`, unchanged from `v2.0.0`).
+- **What:** `Math.Log(x + Math.Sqrt(x * x + 1))` cancels to `Math.Log(0) == -Infinity` for large
+  negative `x` (`x <= -1e8`).
+
+#### BUG (`RMC-BestFit`) — Remaining partial fixes & edge cases still open at `v2.0.1`
+- `ModelParameter.IsFixed` is honored in `v2.0.1` profile-likelihood nuisance optimization, but is
+  still ignored in main `Estimate()` across all four estimators (`MLE`, `MAP`, `BayesianAnalysis`,
+  `GMM`).
+- `Bulletin17CAnalysis.RunAsync()` (`v2.0.1` L579–635) still never calls `Validate()`, and five
+  sibling analysis classes (`UnivariateAnalysis`, `CompetingRiskAnalysis`, `PointProcessAnalysis`,
+  `BivariateAnalysis`, `SpatialGEVAnalysis.GetSiteQuantiles`) still index `0..OutputLength` rather
+  than `Output.Count`.
+- `DataFrame.FullTimeSeries` (`v2.0.1` L225–241) can return a stale cached series after `Clear()`
+  or same-count replacement.
+- `AutoRegressive.GenerateRandomValues` (`v2.0.1` L1232–1237) still indexes past `sampleSize` when
+  `0 < sampleSize < Order`; `ARIMAX.GenerateRandomValues` (L3001–3040) validates only
+  `Covariates[0].Count`.
+- `QuantilePenalty.Validate` (`v2.0.1` L324) still accepts `aep = NaN`.
+
 ## How to work this list later
 
 1. Reproduce each finding directly against the pinned upstream (`dotnet test` a targeted case, or a
