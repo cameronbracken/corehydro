@@ -80,7 +80,12 @@ class DecisionTree {
         return predict(math::linalg::Matrix(x));
     }
 
-    double predict_row(const std::vector<double>& x) const { return traverse_tree(x, *root_); }
+    double predict_row(const std::vector<double>& x) const {
+        if (!is_trained_ || !root_) throw std::logic_error("DecisionTree has not been trained.");
+        if (static_cast<int>(x.size()) != dimensions_)
+            throw std::invalid_argument("Input feature vector length does not match training data.");
+        return traverse_tree(x, *root_);
+    }
 
    private:
     struct SortedValue {
@@ -410,6 +415,8 @@ class DecisionTree {
 
     static double traverse_tree(const std::vector<double>& x, const DecisionNode& node) {
         if (node.is_leaf_node) return node.value;
+        if (node.feature_index < 0 || static_cast<std::size_t>(node.feature_index) >= x.size())
+            throw std::out_of_range("DecisionNode feature index is out of range.");
         if (x[static_cast<std::size_t>(node.feature_index)] <= node.threshold)
             return node.left ? traverse_tree(x, *node.left) : node.value;
         return node.right ? traverse_tree(x, *node.right) : node.value;

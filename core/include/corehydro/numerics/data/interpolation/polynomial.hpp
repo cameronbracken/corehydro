@@ -33,9 +33,9 @@ class Polynomial : public Interpolater {
     Polynomial(int order, std::vector<double> x_values, std::vector<double> y_values,
                SortOrder sort_order = SortOrder::Ascending)
         : Interpolater(std::move(x_values), std::move(y_values), sort_order), order_(order) {
-        if (order >= count())
+        if (order < 0 || order >= count())
             throw std::invalid_argument(
-                "order: The order must be less than the length of the x value list.");
+                "order: The order must be non-negative and less than the length of the x value list.");
     }
 
     // The error estimate for the most recent call to the interpolation function.
@@ -43,7 +43,12 @@ class Polynomial : public Interpolater {
 
     // The polynomial order. There are order + 1 terms for each polynomial function.
     int order() const { return order_; }
-    void set_order(int value) { order_ = value; }
+    void set_order(int value) {
+        if (value < 0 || value >= count())
+            throw std::invalid_argument(
+                "order: The order must be non-negative and less than the length of the x value list.");
+        order_ = value;
+    }
 
     // Given a value x, this routine returns an interpolated value y, and stores an error
     // estimate in error_. The return value is obtained by (order + 1)-point polynomial

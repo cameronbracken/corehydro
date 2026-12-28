@@ -38,7 +38,11 @@ class SingularValueDecomposition {
         decompose();
         reorder();
         // Default threshold for nonzero singular values.
-        threshold_ = 0.5 * std::sqrt(m_ + n_ + 1.0) * w_[0] * eps_;
+        threshold_ = default_threshold();
+    }
+
+    double default_threshold() const {
+        return w_.length() > 0 ? 0.5 * std::sqrt(m_ + n_ + 1.0) * w_[0] * eps_ : 0.0;
     }
 
     // The default threshold value.
@@ -58,6 +62,7 @@ class SingularValueDecomposition {
 
     // Returns the reciprocal of the condition number of A.
     double inverse_condition() const {
+        if (n_ == 0 || w_.length() == 0) return 0.0;
         return (w_[0] <= 0.0 || w_[n_ - 1] <= 0.0) ? 0.0 : w_[n_ - 1] / w_[0];
     }
 
@@ -66,8 +71,7 @@ class SingularValueDecomposition {
     int rank(double threshold = -1) {
         int j, nr = 0;
         int n = a_.number_of_columns();
-        int m = a_.number_of_rows();
-        threshold_ = (threshold >= 0.0 ? threshold : 0.5 * std::sqrt(m + n + 1.0) * w_[0] * eps_);
+        threshold_ = (threshold >= 0.0 ? threshold : default_threshold());
         for (j = 0; j < n; j++)
             if (w_[j] > threshold_) nr++;
         return nr;
@@ -76,7 +80,7 @@ class SingularValueDecomposition {
     // Return the nullity of A, after zeroing any singular values smaller than the threshold.
     int nullity(double threshold = -1) {
         int j, nn = 0;
-        threshold_ = (threshold >= 0.0 ? threshold : 0.5 * std::sqrt(m_ + n_ + 1.0) * w_[0] * eps_);
+        threshold_ = (threshold >= 0.0 ? threshold : default_threshold());
         for (j = 0; j < n_; j++)
             if (w_[j] <= threshold_) nn++;
         return nn;
@@ -120,7 +124,7 @@ class SingularValueDecomposition {
             throw std::out_of_range(
                 "The vector b must have the same number of rows as the matrix A.");
         }
-        threshold_ = (threshold >= 0.0 ? threshold : 0.5 * std::sqrt(m_ + n_ + 1.0) * w_[0] * eps_);
+        threshold_ = (threshold >= 0.0 ? threshold : default_threshold());
         for (j = 0; j < n_; j++)  // Calculate U^T*B
         {
             s = 0.0;
@@ -146,9 +150,9 @@ class SingularValueDecomposition {
         Matrix x(n_, p);
         Vector xx(n_);
         Vector bcol(m_);
-        if (B.number_of_rows() != n_) {
+        if (B.number_of_rows() != m_) {
             throw std::out_of_range(
-                "The matrix B must have the same number of rows as columns in the matrix A.");
+                "The matrix B must have the same number of rows as the matrix A.");
         }
         // Copy and solve each column in turn.
         for (j = 0; j < p; j++) {
@@ -175,9 +179,7 @@ class SingularValueDecomposition {
     }
 
     double log_pseudo_determinant(double threshold) {
-        threshold_ = threshold >= 0.0
-            ? threshold
-            : 0.5 * std::sqrt(m_ + n_ + 1.0) * w_[0] * eps_;
+        threshold_ = threshold >= 0.0 ? threshold : default_threshold();
         double determinant = 0.0;
         for (int i = 0; i < w_.length(); ++i)
             if (w_[i] > threshold_) determinant += std::log(w_[i]);

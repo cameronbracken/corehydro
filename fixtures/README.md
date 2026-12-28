@@ -753,11 +753,19 @@ included) and everything derived from `Output` (`posterior_mean`/`sd`/`median`/`
 entirely within the `MarkovChains`-recorded phase), and `MAP`/`MAP.Fitness` (tracks the best
 fitness seen -- both languages' searches land on comparably-good optima even when their specific
 trajectories diverge) all stay near-bit-exact throughout, confirmed by the same sweep. Accordingly:
-`acceptance_rate` on every DEMCz/DEMCzs rstan case (and DEMCzs's `normal_short_exact`, whose
-`OutputLength`-driven output phase is `ceil(10000/3) = 3334` iterations -- MUCH longer than the
-250-iteration `MarkovChains` window the digest itself covers) uses `mode: "rel", tol: 0.05`, not
+`acceptance_rate` on every DEMCz/DEMCzs rstan case uses `mode: "rel", tol: 0.05`, not
 `"equal"`; `chain_value`/`chain_fitness`/`map_value`/`map_fitness`/`mean_log_likelihood`/`rhat`
-keep the tight digest tolerances (`1e-12`/`1e-9`, exactly the RWMH/ARWMH/Gibbs precedent). DEMCz's
+keep the tight digest tolerances (`1e-12`/`1e-9`, exactly the RWMH/ARWMH/Gibbs precedent). On
+DEMCzs's `normal_short_exact`, whose `OutputLength`-driven output phase is
+`ceil(10000/3) = 3334` iterations (much longer than the 250-iteration `MarkovChains` window the
+digest itself covers), compiling with GCC `-O2 -march=x86-64-v3` (Ubuntu 26.04 `amd64v3`, default
+`-ffp-contract=fast`) shifts chain 1's output-phase `acceptance_rate` from `0.2132` to `0.2291`
+(~7.5% relative) while passing bit-identically with `-ffp-contract=off`. Following the NUTS/HMC
+cross-platform FMA precedent below (drop chaotic output-phase probes rather than widening them or
+altering package compiler flags), the three output-phase `acceptance_rate` assertions on DEMCzs's
+`normal_short_exact` are omitted; all four `*_rstan` cases retain their `acceptance_rate` checks
+at `tol: 0.05`, and all `normal_short_exact` `chain_value`/`chain_fitness`/`map_value`/
+`map_fitness`/`mean_log_likelihood`/`rhat`/`ess` assertions remain active. DEMCz's
 `normal_short_exact` (no snooker branch, chains=3, only 250 total `ChainIteration` calls) is the
 one exception that stays bit-exact end to end: its `acceptance_rate` keeps `mode: "equal"`, and
 only `ess` needs loosening, from `1e-9` to `1e-5` (measured ~1.4e-6 relative -- `ESS`'s Geyer-style

@@ -114,7 +114,14 @@ inline std::unique_ptr<UnivariateDistributionBase> build_flat(const std::string&
         throw std::runtime_error("unknown distribution family '" + family + "'");
     }
     std::vector<double> p = spec_parameters(spec);
-    if (!p.empty()) d->set_parameters(p);
+    if (!p.empty()) {
+        if (static_cast<int>(p.size()) != d->number_of_parameters())
+            throw std::invalid_argument(
+                "distribution '" + family + "' expects " +
+                std::to_string(d->number_of_parameters()) + " parameters; got " +
+                std::to_string(p.size()));
+        d->set_parameters(p);
+    }
     return d;
 }
 
@@ -197,7 +204,15 @@ inline std::unique_ptr<UnivariateDistributionBase> build_univariate(const JsonVa
         out = detail::build_flat(family, spec);
     }
 
-    if (spec.contains("set_parameters")) out->set_parameters(spec.at("set_parameters").as_double_vector());
+    if (spec.contains("set_parameters")) {
+        std::vector<double> sp = spec.at("set_parameters").as_double_vector();
+        if (static_cast<int>(sp.size()) != out->number_of_parameters())
+            throw std::invalid_argument(
+                "distribution '" + family + "' expects " +
+                std::to_string(out->number_of_parameters()) + " parameters in set_parameters; got " +
+                std::to_string(sp.size()));
+        out->set_parameters(sp);
+    }
     return out;
 }
 
@@ -354,7 +369,14 @@ inline std::unique_ptr<copulas::BivariateCopula> build_copula(const JsonValue& s
     std::vector<double> params;
     if (spec.contains("theta")) params.push_back(spec.at("theta").as_double());
     if (spec.contains("df")) params.push_back(spec.at("df").as_double());
-    c->set_copula_parameters(params);
+    if (!params.empty()) {
+        if (static_cast<int>(params.size()) != c->number_of_copula_parameters())
+            throw std::invalid_argument(
+                "copula '" + family + "' expects " +
+                std::to_string(c->number_of_copula_parameters()) + " parameter(s); got " +
+                std::to_string(params.size()));
+        c->set_copula_parameters(params);
+    }
     attach(spec);
     return c;
 }

@@ -98,9 +98,12 @@ inline Matrix2D inverse(const Matrix2D& a) {
 class Matrix {
    public:
     // Construct a new matrix with specified number of rows and columns, zero-initialized.
-    Matrix(int number_of_rows, int number_of_columns)
-        : data_(static_cast<std::size_t>(number_of_rows),
-                std::vector<double>(static_cast<std::size_t>(number_of_columns), 0.0)) {}
+    Matrix(int number_of_rows, int number_of_columns) {
+        if (number_of_rows < 0 || number_of_columns < 0)
+            throw std::out_of_range("Matrix dimensions must be non-negative.");
+        data_.assign(static_cast<std::size_t>(number_of_rows),
+                     std::vector<double>(static_cast<std::size_t>(number_of_columns), 0.0));
+    }
 
     // Constructs a new square matrix.
     explicit Matrix(int size) : Matrix(size, size) {}
@@ -110,11 +113,14 @@ class Matrix {
 
     // Construct a new matrix from flattened row-major data (see file header comment --
     // this ctor is not in the C# source; it exists for this port's fixture convention).
-    Matrix(int number_of_rows, int number_of_columns, const std::vector<double>& flat)
-        : data_(static_cast<std::size_t>(number_of_rows),
-                std::vector<double>(static_cast<std::size_t>(number_of_columns), 0.0)) {
-        if (static_cast<int>(flat.size()) != number_of_rows * number_of_columns)
+    Matrix(int number_of_rows, int number_of_columns, const std::vector<double>& flat) {
+        if (number_of_rows < 0 || number_of_columns < 0)
+            throw std::out_of_range("Matrix dimensions must be non-negative.");
+        const std::size_t ur = static_cast<std::size_t>(number_of_rows);
+        const std::size_t uc = static_cast<std::size_t>(number_of_columns);
+        if ((uc != 0 && ur > flat.size() / uc) || ur * uc != flat.size())
             throw std::invalid_argument("flattened data length must equal rows*columns");
+        data_.assign(ur, std::vector<double>(uc, 0.0));
         for (int i = 0; i < number_of_rows; ++i)
             for (int j = 0; j < number_of_columns; ++j)
                 data_[i][j] = flat[static_cast<std::size_t>(i * number_of_columns + j)];

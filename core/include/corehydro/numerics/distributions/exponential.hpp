@@ -45,7 +45,7 @@ class Exponential : public UnivariateDistributionBase,
         alpha_ = scale;
         parameters_valid_ = validate(location, scale);
     }
-    void set_parameters(const std::vector<double>& p) override { set_parameters(p[0], p[1]); }
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p); set_parameters(p[0], p[1]); }
 
     // --- Moments / support ---
     double mean() const override { return xi_ + alpha_; }

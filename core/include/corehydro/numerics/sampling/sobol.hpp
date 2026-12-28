@@ -39,16 +39,15 @@ class SobolSequence {
     // path: path to the new-joe-kuo-6.21201 direction-numbers file.
     //       Required when dimension > 1; may be empty when dimension == 1.
     explicit SobolSequence(int dimension = 1, const std::string& path = "")
-        : dimension_(dimension)
-        , direction_(dimension, std::vector<std::int64_t>(kBits + 1, 0LL))
-        , x_(dimension, 0LL)
-        , shift_(dimension, 0LL)
-        , count_(0)
-    {
+        : dimension_(dimension), count_(0) {
         if (dimension < 1 || dimension > kMaxDimension) {
             throw std::invalid_argument(
                 "The dimension must be between 1 and " + std::to_string(kMaxDimension));
         }
+        direction_.assign(static_cast<std::size_t>(dimension),
+                          std::vector<std::int64_t>(kBits + 1, 0LL));
+        x_.assign(static_cast<std::size_t>(dimension), 0LL);
+        shift_.assign(static_cast<std::size_t>(dimension), 0LL);
         initialize(path);
     }
 
@@ -93,6 +92,8 @@ class SobolSequence {
     // Skip to a specific index in the sequence and return the point there.
     // Uses the Gray-code trick for O(kBits * dimension) reconstruction.
     std::vector<double> skip_to(int index) {
+        if (index < 0)
+            throw std::out_of_range("Sobol sequence index must be non-negative.");
         if (index == 0) {
             // Reset internal state.
             std::fill(x_.begin(), x_.end(), 0LL);

@@ -107,16 +107,20 @@ class Multinomial : public MultivariateDistribution {
     double log_pmf(const std::vector<double>& x) const {
         if (x.size() != p_.size()) return -kInf;
 
-        // Validate: all non-negative integers that sum to N
-        int sum = 0;
+        // Validate: all finite non-negative integers that sum to N (guard NaN and int overflow).
+        long long sum = 0;
         std::vector<int> xi(x.size());
         for (std::size_t i = 0; i < x.size(); ++i) {
+            if (!std::isfinite(x[i]) || x[i] < -1e-10 ||
+                x[i] > static_cast<double>(n_) + 1e-10)
+                return -kInf;
             int v = static_cast<int>(std::lround(x[i]));
             if (v < 0 || std::fabs(x[i] - static_cast<double>(v)) > 1e-10) return -kInf;
             xi[i] = v;
             sum += v;
+            if (sum > static_cast<long long>(n_)) return -kInf;
         }
-        if (sum != n_) return -kInf;
+        if (sum != static_cast<long long>(n_)) return -kInf;
 
         // Compute in log-space: log(N!) - sum(log(xi!)) + sum(xi * log(pi))
         double result = sf_mult::factorial::log_factorial(n_);
@@ -145,6 +149,8 @@ class Multinomial : public MultivariateDistribution {
     // Sequential binomial sampling: category i ~ Binomial(n_remaining, p_i / p_remaining);
     // the last category gets the remainder. Exact; matches the C# draw order.
     std::vector<std::vector<double>> generate_random_values(int sample_size, int seed = -1) const {
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
         sampling::MersenneTwister rng = make_master(seed);
         std::size_t k = p_.size();
         std::vector<std::vector<double>> sample(static_cast<std::size_t>(sample_size),

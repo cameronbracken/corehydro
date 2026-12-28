@@ -126,9 +126,14 @@ class UncertainOrderedPairedData {
         strict_y_ = strict_on_y;
         order_x_ = x_order;
         order_y_ = y_order;
+        if (x_data.size() != y_data.size())
+            throw std::invalid_argument("x_data and y_data must have the same length.");
         ordinates_.reserve(x_data.size());
-        for (std::size_t i = 0; i < x_data.size(); ++i)
+        for (std::size_t i = 0; i < x_data.size(); ++i) {
+            if (!y_data[i])
+                throw std::invalid_argument("y_data must not contain null distributions.");
             ordinates_.emplace_back(x_data[i], y_data[i]->clone());
+        }
         validate();
     }
 
@@ -322,8 +327,11 @@ class UncertainOrderedPairedData {
         if (row_indices_to_remove.empty()) return;
         std::vector<int> sorted_indices = row_indices_to_remove;
         std::sort(sorted_indices.begin(), sorted_indices.end());
+        sorted_indices.erase(std::unique(sorted_indices.begin(), sorted_indices.end()),
+                             sorted_indices.end());
         for (int i = static_cast<int>(sorted_indices.size()) - 1; i >= 0; --i) {
-            ordinates_.erase(ordinates_.begin() + sorted_indices[static_cast<std::size_t>(i)]);
+            int idx = sorted_indices[static_cast<std::size_t>(i)];
+            if (idx >= 0 && idx < count()) ordinates_.erase(ordinates_.begin() + idx);
         }
         validate();
     }

@@ -30,6 +30,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -81,8 +82,14 @@ class UncertaintyAnalysisResults {
 
     // --- Fields (mirror the C# get/set properties; relaxed-mutation OK for this result object) ---
 
-    // The parent probability distribution (non-owning; nullptr when unset).
+    // The parent probability distribution (non-owning by default; set_owned_parent_distribution
+    // keeps an owned clone alive when callers like BootstrapAnalysis return by value).
     const UnivariateDistributionBase* parent_distribution = nullptr;
+
+    void set_owned_parent_distribution(std::unique_ptr<UnivariateDistributionBase> parent) {
+        owned_parent_ = std::shared_ptr<const UnivariateDistributionBase>(std::move(parent));
+        parent_distribution = owned_parent_.get();
+    }
 
     // The array of parameter sets.
     std::vector<math::optimization::ParameterSet> parameter_sets;
@@ -281,6 +288,8 @@ class UncertaintyAnalysisResults {
     }
 
    private:
+    std::shared_ptr<const UnivariateDistributionBase> owned_parent_;
+
     static void validate_sampled_distributions(
         const std::vector<const UnivariateDistributionBase*>& sampledDistributions) {
         if (sampledDistributions.empty())

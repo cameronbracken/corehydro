@@ -44,7 +44,7 @@ class BetaDistribution : public UnivariateDistributionBase {
         alpha_ = alpha;
         beta_ = beta;
     }
-    void set_parameters(const std::vector<double>& p) override { set_parameters(p[0], p[1]); }
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p); set_parameters(p[0], p[1]); }
 
     // --- Moments / support ---
     double mean() const override { return alpha_ / (alpha_ + beta_); }

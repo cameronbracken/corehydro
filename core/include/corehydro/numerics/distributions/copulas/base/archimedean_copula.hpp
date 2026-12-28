@@ -36,6 +36,8 @@ class ArchimedeanCopula : public BivariateCopula {
     int number_of_copula_parameters() const override { return 1; }
     std::vector<double> get_copula_parameters() const override { return {theta()}; }
     void set_copula_parameters(const std::vector<double>& parameters) override {
+        if (parameters.size() != 1)
+            throw std::invalid_argument("Archimedean copula requires exactly 1 parameter (theta).");
         set_theta(parameters[0]);
     }
 

@@ -3245,36 +3245,6 @@
           "source": "curated via oracle_emitter --dump"
         },
         {
-          "method": "acceptance_rate",
-          "args": [
-            0
-          ],
-          "expected": 0.25418526785714285,
-          "mode": "rel",
-          "tol": 0.05,
-          "source": "curated via oracle_emitter --dump (population-sampler output-phase divergence; see fixtures/README.md)"
-        },
-        {
-          "method": "acceptance_rate",
-          "args": [
-            1
-          ],
-          "expected": 0.21316964285714285,
-          "mode": "rel",
-          "tol": 0.05,
-          "source": "curated via oracle_emitter --dump (population-sampler output-phase divergence; see fixtures/README.md)"
-        },
-        {
-          "method": "acceptance_rate",
-          "args": [
-            2
-          ],
-          "expected": 0.2525111607142857,
-          "mode": "rel",
-          "tol": 0.05,
-          "source": "curated via oracle_emitter --dump (population-sampler output-phase divergence; see fixtures/README.md)"
-        },
-        {
           "method": "map_value",
           "args": [
             0

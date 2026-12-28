@@ -52,13 +52,14 @@ class GaussianMixtureModel {
 
     // Creates a new Gaussian mixture model.
     GaussianMixtureModel(const math::linalg::Matrix& x, int k)
-        : k_(k),
-          x_(x),
-          dimension_(x.number_of_columns()),
-          means_(static_cast<std::size_t>(k),
-                 std::vector<double>(static_cast<std::size_t>(x.number_of_columns()), 0.0)),
-          sigmas_(static_cast<std::size_t>(k), math::linalg::Matrix(x.number_of_columns())),
-          labels_(static_cast<std::size_t>(x.number_of_rows()), 0) {}
+        : k_(k), x_(x), dimension_(x.number_of_columns()) {
+        if (k < 1 || k > x.number_of_rows())
+            throw std::out_of_range("k must be between 1 and the number of observations.");
+        means_.assign(static_cast<std::size_t>(k),
+                      std::vector<double>(static_cast<std::size_t>(dimension_), 0.0));
+        sigmas_.assign(static_cast<std::size_t>(k), math::linalg::Matrix(dimension_));
+        labels_.assign(static_cast<std::size_t>(x.number_of_rows()), 0);
+    }
 
     // The number of clusters.
     int k() const { return k_; }

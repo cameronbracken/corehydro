@@ -23,6 +23,10 @@ namespace corehydro::numerics::math::linalg {
 // Solve(ref Matrix A, ref Matrix B)`). Throws std::runtime_error on a singular matrix (C#
 // `throw new Exception("Singular matrix")`).
 inline void gauss_jordan_solve(Matrix& a, Matrix& b) {
+    if (!a.is_square())
+        throw std::out_of_range("Matrix A must be square for Gauss-Jordan elimination.");
+    if (b.number_of_rows() != a.number_of_rows())
+        throw std::out_of_range("Matrix B must have the same number of rows as matrix A.");
     int n = a.number_of_rows();
     int m = b.number_of_columns();
     int icol = 0;

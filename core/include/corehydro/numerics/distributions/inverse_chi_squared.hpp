@@ -52,14 +52,21 @@ class InverseChiSquared : public UnivariateDistributionBase {
     }
 
     void set_parameters(double dof, double sigma) {
-        // Guard the truncating cast: static_cast<int> of a non-finite double is undefined
-        // behavior. Leave dof_ unchanged when dof is non-finite (parameters_valid_ below
-        // will be false either way, so the stale value is never consulted).
-        dof_   = std::isfinite(dof) ? static_cast<int>(dof) : dof_;
+        // Guard the truncating cast: static_cast<int> of a non-finite or out-of-range double is
+        // undefined behavior. Leave dof_ unchanged when dof is invalid (parameters_valid_ below
+        // will be false either way).
+        const bool in_range = std::isfinite(dof) &&
+                              dof >= static_cast<double>(std::numeric_limits<int>::min()) &&
+                              dof <= static_cast<double>(std::numeric_limits<int>::max());
+        dof_   = in_range ? static_cast<int>(dof) : dof_;
         sigma_ = sigma;
-        parameters_valid_ = !std::isnan(dof) && !std::isinf(dof) && validate(dof_, sigma_);
+        parameters_valid_ = in_range && validate(dof_, sigma_);
     }
-    void set_parameters(const std::vector<double>& p) override { set_parameters(p[0], p[1]); }
+    void set_parameters(const std::vector<double>& p) override {
+        if (p.size() != 2)
+            throw std::invalid_argument("InverseChiSquared requires exactly 2 parameters.");
+        set_parameters(p[0], p[1]);
+    }
 
     // --- Moments / support ---
     double mean() const override {

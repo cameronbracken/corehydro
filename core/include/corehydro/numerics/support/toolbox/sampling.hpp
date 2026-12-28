@@ -33,6 +33,10 @@ inline ToolboxResult run_sampling(const std::string& method,
         int dimension = options.value_or("dimension", 1);
         int n = options.value_or("n", 1);
         int skip = options.value_or("skip", 0);
+        if (n < 0)
+            throw std::out_of_range("sampling.sobol 'n' must be non-negative");
+        if (skip < 0)
+            throw std::out_of_range("sampling.sobol 'skip' must be non-negative");
         std::unique_ptr<ns::SobolSequence> sobol = options.contains("seed")
             ? std::make_unique<ns::SobolSequence>(dimension, options.at("path").as_string(),
                                                   options.at("seed").as_int())

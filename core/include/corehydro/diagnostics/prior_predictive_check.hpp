@@ -210,7 +210,7 @@ class PriorPredictiveCheck {
     // once, then evaluate each requested percentile on the sorted copy (Type-7 interpolation).
     static std::vector<double> percentiles(std::vector<double> data,
                                            const std::vector<double>& ks) {
-        std::sort(data.begin(), data.end());
+        std::sort(data.begin(), data.end(), corehydro::numerics::nan_safe_less);
         std::vector<double> result(ks.size());
         for (std::size_t i = 0; i < ks.size(); ++i)
             result[i] = corehydro::numerics::data::percentile(data, ks[i], /*data_is_sorted=*/true);

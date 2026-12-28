@@ -23,7 +23,12 @@ namespace corehydro::numerics::support::detail {
 // Reassembles a row-major flattened matrix from a data vector plus its declared shape.
 inline math::linalg::Matrix to_matrix(const std::string& method, const std::vector<double>& flat,
                                       int rows, int cols) {
-    if (static_cast<int>(flat.size()) != rows * cols)
+    if (rows < 0 || cols < 0)
+        throw std::invalid_argument("toolbox method 'linalg." + method +
+                                    "' matrix dimensions must be non-negative");
+    const std::size_t ur = static_cast<std::size_t>(rows);
+    const std::size_t uc = static_cast<std::size_t>(cols);
+    if ((uc != 0 && ur > flat.size() / uc) || ur * uc != flat.size())
         throw std::runtime_error("toolbox method 'linalg." + method + "' matrix data holds " +
                                  std::to_string(flat.size()) + " values, expected " +
                                  std::to_string(rows) + " x " + std::to_string(cols));

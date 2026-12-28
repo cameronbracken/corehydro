@@ -935,7 +935,7 @@ class ARIMAX : public ModelBase, public ISimulatable<std::vector<double>> {
                         : nullptr;
                 bool use_observed_anchor = anchor && anchor->count() > 0;
 
-                if (use_observed_anchor) {
+                if (use_observed_anchor && total_steps > 0) {
                     integrated[0] = (*anchor)[0].value();
 
                     int anchor_end = std::min(training_time_steps_, total_steps);

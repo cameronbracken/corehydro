@@ -376,6 +376,8 @@ class MultivariateStudentT : public MultivariateDistribution {
     // distribution to support non-integer degrees of freedom). seed<=0 seeds from a clock
     // (no reproducible draw; see make_master()).
     std::vector<std::vector<double>> generate_random_values(int sample_size, int seed = -1) const {
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
         sampling::MersenneTwister rnd = make_master(seed);
         std::vector<std::vector<double>> sample(static_cast<std::size_t>(sample_size),
                                                   std::vector<double>(static_cast<std::size_t>(dimension_)));

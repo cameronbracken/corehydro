@@ -62,7 +62,7 @@ class GeneralizedLogistic : public UnivariateDistributionBase,
         kappa_ = shape;
         parameters_valid_ = validate(location, scale, shape);
     }
-    void set_parameters(const std::vector<double>& p) override {
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
         set_parameters(p[0], p[1], p[2]);
     }
 

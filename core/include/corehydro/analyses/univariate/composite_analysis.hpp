@@ -302,7 +302,13 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         int realz = std::numeric_limits<int>::max();
         for (const auto& wua : analyses_) {
             IUnivariateAnalysis* ua = wua.univariate_analysis();
-            int ol = ua != nullptr ? ua->bayesian_analysis().output_length() : 0;
+            int ol = 0;
+            if (ua != nullptr) {
+                ol = ua->bayesian_analysis().output_length();
+                if (const auto& res = ua->bayesian_analysis().results(); res.has_value()) {
+                    ol = std::min(ol, static_cast<int>(res->output.size()));
+                }
+            }
             realz = std::min(realz, ol);
         }
         if (realz <= 0) return;

@@ -63,7 +63,13 @@ inline ToolboxResult run_probability(const std::string& method,
     // matrix when there is one.
     const std::vector<double>& ind_d = data[1];
     std::vector<int> indicators(ind_d.size());
-    for (std::size_t i = 0; i < ind_d.size(); ++i) indicators[i] = static_cast<int>(ind_d[i]);
+    for (std::size_t i = 0; i < ind_d.size(); ++i) {
+        if (!std::isfinite(ind_d[i]) ||
+            ind_d[i] < static_cast<double>(std::numeric_limits<int>::min()) ||
+            ind_d[i] > static_cast<double>(std::numeric_limits<int>::max()))
+            throw std::invalid_argument("probability indicators must be finite integers");
+        indicators[i] = static_cast<int>(ind_d[i]);
+    }
     if (data.size() < 3) return scalar(nd::joint_probability(p, indicators, nullptr, type));
 
     std::size_t n = p.size();

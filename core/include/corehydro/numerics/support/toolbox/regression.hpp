@@ -28,10 +28,14 @@ inline numerics::data::regression::LinearRegression build_regression(
     int rows = options.value_or("rows", static_cast<int>(yv.size()));
     int cols = options.value_or("columns", 1);
     bool intercept = options.value_or("intercept", true);
-    if (flat.size() != static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols))
+    if (rows < 0 || cols < 0)
+        throw std::invalid_argument("regression rows and columns must be non-negative");
+    const std::size_t ur = static_cast<std::size_t>(rows);
+    const std::size_t uc = static_cast<std::size_t>(cols);
+    if ((uc != 0 && ur > flat.size() / uc) || ur * uc != flat.size())
         throw std::runtime_error("regression predictors hold " + std::to_string(flat.size()) +
                                  " values, expected rows * columns = " +
-                                 std::to_string(rows * cols));
+                                 std::to_string(rows) + " * " + std::to_string(cols));
     return numerics::data::regression::LinearRegression(ml::Matrix(rows, cols, flat),
                                                          ml::Vector(yv), intercept);
 }
@@ -76,6 +80,8 @@ inline ToolboxResult run_regression(const std::string& method,
         const std::vector<double>& nd = data_at(data, 2, "regression", method);
         int nrows = options.at("predict_rows").as_int();
         int ncols = options.value_or("columns", 1);
+        if (nrows < 0 || ncols < 0)
+            throw std::invalid_argument("regression predict_rows and columns must be non-negative");
         ml::Matrix xp(nrows, ncols, nd);
         if (method == "predict") {
             r.values = fit.predict(xp);

@@ -70,7 +70,8 @@ class CubicSpline : public Interpolater {
     }
 
     double base_interpolate(double x, int index) const override {
-        if (index < 0 || index >= count()) index = 0;
+        if (count() < 2) throw std::invalid_argument("CubicSpline requires at least 2 points.");
+        if (index < 0 || index >= count() - 1) index = 0;
         int klo = index, khi = index + 1;
         std::size_t uklo = static_cast<std::size_t>(klo), ukhi = static_cast<std::size_t>(khi);
         const std::vector<double>& xv = x_values();

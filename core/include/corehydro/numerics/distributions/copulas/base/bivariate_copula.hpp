@@ -138,6 +138,8 @@ class BivariateCopula {
     // back-transformed through the marginals' InverseCDF when both are set. Matrix2D row i
     // = sample i's (x, y) pair, mirroring the C# `double[,] GenerateRandomValues`.
     math::linalg::Matrix2D generate_random_values(int sample_size, int seed = -1) const {
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
         auto rand = corehydro::numerics::sampling::LatinHypercube::random(sample_size, 2, seed);
         math::linalg::Matrix2D sample(static_cast<std::size_t>(sample_size),
                                        std::vector<double>(2));

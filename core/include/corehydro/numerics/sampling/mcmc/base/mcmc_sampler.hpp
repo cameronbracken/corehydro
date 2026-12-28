@@ -453,8 +453,13 @@ class MCMCSampler {
 
             // Return the last state of each existing chain.
             std::vector<ParameterSet> chain_states(static_cast<std::size_t>(number_of_chains_));
-            for (int i = 0; i < number_of_chains_; ++i)
-                chain_states[static_cast<std::size_t>(i)] = markov_chains_[static_cast<std::size_t>(i)].back();
+            for (int i = 0; i < number_of_chains_; ++i) {
+                if (markov_chains_[static_cast<std::size_t>(i)].empty())
+                    throw std::invalid_argument(
+                        "UserDefined initialization requires every Markov chain to be seeded.");
+                chain_states[static_cast<std::size_t>(i)] =
+                    markov_chains_[static_cast<std::size_t>(i)].back();
+            }
             return chain_states;
         }
 
@@ -555,7 +560,9 @@ class MCMCSampler {
         // OrderByDescending because tied negative-infinity prior draws otherwise make
         // chain initialization implementation dependent.
         std::stable_sort(temp_population.begin(), temp_population.end(),
-                          [](const ParameterSet& a, const ParameterSet& b) { return a.fitness > b.fitness; });
+                          [](const ParameterSet& a, const ParameterSet& b) {
+                              return nan_safe_greater(a.fitness, b.fitness);
+                          });
 
         // Set the initial vectors to the best-performing parameter sets.
         for (int i = 0; i < number_of_chains_; ++i)

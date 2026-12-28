@@ -18,9 +18,13 @@
 // literals (fixture model specs encode plain finite numbers only; the runners' "inf"/"nan"
 // STRING convention applies to assertion values, which never pass through this reader).
 #pragma once
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <cstdlib>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -43,7 +47,15 @@ class JsonValue {
         require(Type::Number, "number");
         return number_;
     }
-    int as_int() const { return static_cast<int>(as_double()); }
+    int as_int() const {
+        const double d = as_double();
+        if (!std::isfinite(d) ||
+            d < static_cast<double>(std::numeric_limits<int>::min()) ||
+            d > static_cast<double>(std::numeric_limits<int>::max())) {
+            throw std::runtime_error("model spec: integer value out of range");
+        }
+        return static_cast<int>(d);
+    }
     const std::string& as_string() const {
         require(Type::String, "string");
         return string_;
@@ -66,18 +78,18 @@ class JsonValue {
         throw std::runtime_error("model spec: missing required key '" + key + "'");
     }
 
-    // Typed defaults for optional keys.
+    // Typed defaults for optional keys (explicit JSON null also falls back to default).
     std::string value_or(const std::string& key, const char* dflt) const {
-        return contains(key) ? at(key).as_string() : std::string(dflt);
+        return contains(key) && !at(key).is_null() ? at(key).as_string() : std::string(dflt);
     }
     double value_or(const std::string& key, double dflt) const {
-        return contains(key) ? at(key).as_double() : dflt;
+        return contains(key) && !at(key).is_null() ? at(key).as_double() : dflt;
     }
     int value_or(const std::string& key, int dflt) const {
-        return contains(key) ? at(key).as_int() : dflt;
+        return contains(key) && !at(key).is_null() ? at(key).as_int() : dflt;
     }
     bool value_or(const std::string& key, bool dflt) const {
-        return contains(key) ? at(key).as_bool() : dflt;
+        return contains(key) && !at(key).is_null() ? at(key).as_bool() : dflt;
     }
 
     // Convenience: a JSON array of numbers -> std::vector<double>.
@@ -175,13 +187,17 @@ class JsonParser {
         }
     }
 
+    static constexpr int kMaxDepth = 512;
+
     JsonValue parse_object() {
+        if (++depth_ > kMaxDepth) fail("maximum JSON nesting depth exceeded");
         expect('{');
         JsonValue v;
         v.type_ = JsonValue::Type::Object;
         skip_ws();
         if (peek() == '}') {
             ++pos_;
+            --depth_;
             return v;
         }
         while (true) {
@@ -197,17 +213,20 @@ class JsonParser {
                 continue;
             }
             expect('}');
+            --depth_;
             return v;
         }
     }
 
     JsonValue parse_array() {
+        if (++depth_ > kMaxDepth) fail("maximum JSON nesting depth exceeded");
         expect('[');
         JsonValue v;
         v.type_ = JsonValue::Type::Array;
         skip_ws();
         if (peek() == ']') {
             ++pos_;
+            --depth_;
             return v;
         }
         while (true) {
@@ -219,6 +238,7 @@ class JsonParser {
                 continue;
             }
             expect(']');
+            --depth_;
             return v;
         }
     }
@@ -238,21 +258,49 @@ class JsonParser {
 
     JsonValue parse_number() {
         std::size_t start = pos_;
-        while (pos_ < s_.size() &&
-               (s_[pos_] == '-' || s_[pos_] == '+' || s_[pos_] == '.' || s_[pos_] == 'e' ||
-                s_[pos_] == 'E' || (s_[pos_] >= '0' && s_[pos_] <= '9')))
+        // Enforce RFC 8259 JSON number syntax: -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
+        if (pos_ < s_.size() && s_[pos_] == '-') ++pos_;
+        if (pos_ >= s_.size()) fail("invalid JSON value");
+        if (s_[pos_] == '0') {
             ++pos_;
-        if (pos_ == start) fail("invalid JSON value");
+            if (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9')
+                fail("invalid number with leading zero");
+        } else if (s_[pos_] >= '1' && s_[pos_] <= '9') {
+            while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') ++pos_;
+        } else {
+            fail("invalid JSON value");
+        }
+        if (pos_ < s_.size() && s_[pos_] == '.') {
+            ++pos_;
+            if (pos_ >= s_.size() || s_[pos_] < '0' || s_[pos_] > '9')
+                fail("invalid number '" + s_.substr(start, pos_ - start) + "'");
+            while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') ++pos_;
+        }
+        if (pos_ < s_.size() && (s_[pos_] == 'e' || s_[pos_] == 'E')) {
+            ++pos_;
+            if (pos_ < s_.size() && (s_[pos_] == '+' || s_[pos_] == '-')) ++pos_;
+            if (pos_ >= s_.size() || s_[pos_] < '0' || s_[pos_] > '9')
+                fail("invalid number '" + s_.substr(start, pos_ - start) + "'");
+            while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') ++pos_;
+        }
         const std::string token = s_.substr(start, pos_ - start);
-        char* end = nullptr;
-        // NOTE (M13 ledger): std::strtod is LC_NUMERIC locale-sensitive -- a host that
-        // setlocale()s a comma-decimal numeric locale would misparse "1.5" (nlohmann/json
-        // works around this; json_lite does not). Acceptable for the fixture-harness path
-        // only: the R runner pins LC_NUMERIC=C and the Python/C++ test hosts never call
-        // setlocale(). Revisit with a locale-independent parse (e.g. std::from_chars)
-        // if json_lite ever leaves the test/spec-builder surface.
-        double value = std::strtod(token.c_str(), &end);
-        if (end != token.c_str() + token.size()) fail("invalid number '" + token + "'");
+        // Parse under std::locale::classic() so comma-decimal LC_NUMERIC locales never break "1.5".
+        // Cross-STL overflow vs. subnormal handling:
+        //   - Overflow ("1e999"): libc++/MSVC set failbit + +-inf; libstdc++ sets failbit + +-DBL_MAX.
+        //   - Exact DBL_MAX ("1.7976931348623157e308"): failbit is clear on every STL.
+        //   - Subnormals / underflow ("4.94e-324", "1e-999"): libc++ sets failbit with |v| < DBL_MAX.
+        // Because the RFC 8259 grammar was validated above, initializing to NaN and checking
+        // non-finite or (failbit && |value| >= DBL_MAX) catches overflow portably without
+        // rejecting valid subnormals or underflow-to-zero.
+        std::istringstream iss(token);
+        iss.imbue(std::locale::classic());
+        double value = std::numeric_limits<double>::quiet_NaN();
+        iss >> value;
+        if (!std::isfinite(value) ||
+            (iss.fail() && std::fabs(value) >= std::numeric_limits<double>::max())) {
+            fail("number out of range '" + token + "'");
+        }
+        if (!iss.eof()) fail("invalid number '" + token + "'");
         JsonValue v;
         v.type_ = JsonValue::Type::Number;
         v.number_ = value;
@@ -309,7 +357,7 @@ class JsonParser {
         }
     }
 
-    void append_unicode_escape(std::string& out) {
+    unsigned int read_hex4() {
         if (pos_ + 4 > s_.size()) fail("truncated \\u escape");
         unsigned int cp = 0;
         for (int i = 0; i < 4; ++i) {
@@ -324,16 +372,34 @@ class JsonParser {
             else
                 fail("invalid \\u escape");
         }
-        if (cp >= 0xD800 && cp <= 0xDFFF)
-            fail("surrogate pairs are not supported (fixture specs are ASCII)");
-        // UTF-8 encode the BMP code point.
+        return cp;
+    }
+
+    void append_unicode_escape(std::string& out) {
+        unsigned int cp = read_hex4();
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+            if (pos_ + 2 > s_.size() || s_[pos_] != '\\' || s_[pos_ + 1] != 'u')
+                fail("unpaired high surrogate in \\u escape");
+            pos_ += 2;
+            unsigned int lo = read_hex4();
+            if (lo < 0xDC00 || lo > 0xDFFF) fail("invalid low surrogate in \\u escape");
+            cp = 0x10000U + (((cp - 0xD800U) << 10) | (lo - 0xDC00U));
+        } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+            fail("unpaired low surrogate in \\u escape");
+        }
+        // UTF-8 encode the Unicode scalar value.
         if (cp < 0x80) {
             out.push_back(static_cast<char>(cp));
         } else if (cp < 0x800) {
             out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
             out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else {
+        } else if (cp < 0x10000) {
             out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
             out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
             out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
         }
@@ -341,6 +407,7 @@ class JsonParser {
 
     const std::string& s_;
     std::size_t pos_ = 0;
+    int depth_ = 0;
 };
 
 inline JsonValue parse_json(const std::string& text) { return JsonParser::parse(text); }
@@ -378,17 +445,22 @@ inline std::string escape_json_string(const std::string& s) {
     return out;
 }
 
+inline std::string format_json_number(double value) {
+    if (!std::isfinite(value)) return "null";
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss << std::setprecision(17) << value;
+    return oss.str();
+}
+
 inline std::string to_json_string(const JsonValue& v) {
     switch (v.type()) {
         case JsonValue::Type::Null:
             return "null";
         case JsonValue::Type::Boolean:
             return v.as_bool() ? "true" : "false";
-        case JsonValue::Type::Number: {
-            char buf[64];
-            std::snprintf(buf, sizeof(buf), "%.17g", v.as_double());
-            return std::string(buf);
-        }
+        case JsonValue::Type::Number:
+            return format_json_number(v.as_double());
         case JsonValue::Type::String:
             return "\"" + escape_json_string(v.as_string()) + "\"";
         case JsonValue::Type::Array: {

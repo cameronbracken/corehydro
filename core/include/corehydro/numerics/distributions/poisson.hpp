@@ -37,7 +37,7 @@ class Poisson : public UnivariateDistributionBase {
     int number_of_parameters() const override { return 1; }
     std::vector<double> get_parameters() const override { return {lambda_}; }
 
-    void set_parameters(const std::vector<double>& p) override {
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
         lambda_           = p[0];
         parameters_valid_ = validate(lambda_);
     }
@@ -63,15 +63,22 @@ class Poisson : public UnivariateDistributionBase {
     // PMF: floor(k) is applied first (mirrors C# PDF(double k) → k = Math.Floor(k)).
     double pdf(double k) const override {
         if (!parameters_valid_) throw std::invalid_argument("Poisson: invalid parameters");
+        if (std::isnan(k)) return kNaN;
+        if (std::isinf(k)) return 0.0;
         k = std::floor(k);
         if (k < minimum() || k > maximum()) return 0.0;
-        return std::exp(-lambda_ + k * std::log(lambda_)
-                        - sf_po::factorial::log_factorial(static_cast<int>(k)));
+        const double log_fact =
+            k <= static_cast<double>(std::numeric_limits<int>::max())
+                ? sf_po::factorial::log_factorial(static_cast<int>(k))
+                : std::lgamma(k + 1.0);
+        return std::exp(-lambda_ + k * std::log(lambda_) - log_fact);
     }
 
     // CDF: floor(k) applied; CDF(k) = UpperIncomplete(k+1, λ).
     double cdf(double k) const override {
         if (!parameters_valid_) throw std::invalid_argument("Poisson: invalid parameters");
+        if (std::isnan(k)) return kNaN;
+        if (std::isinf(k)) return k > 0.0 ? 1.0 : 0.0;
         k = std::floor(k);
         if (k < minimum()) return 0.0;
         if (k > maximum()) return 1.0;
@@ -80,11 +87,13 @@ class Poisson : public UnivariateDistributionBase {
 
     // InverseCDF: integer walk near floor(λ), then search upward.
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (std::isnan(probability) || probability < 0.0 || probability > 1.0)
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
         if (!parameters_valid_) throw std::invalid_argument("Poisson: invalid parameters");
+        if (lambda_ > static_cast<double>(std::numeric_limits<int>::max() - 1))
+            throw std::overflow_error("Poisson: lambda exceeds representable integer quantile range.");
 
         int k = static_cast<int>(std::max(0.0, std::floor(lambda_)));
 

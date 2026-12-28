@@ -156,6 +156,11 @@ class GeneralizedMethodOfMoments {
     using OptimizationStatus = corehydro::numerics::math::optimization::OptimizationStatus;
     using ParameterSet = corehydro::numerics::math::optimization::ParameterSet;
 
+    GeneralizedMethodOfMoments(const GeneralizedMethodOfMoments&) = delete;
+    GeneralizedMethodOfMoments& operator=(const GeneralizedMethodOfMoments&) = delete;
+    GeneralizedMethodOfMoments(GeneralizedMethodOfMoments&&) = delete;
+    GeneralizedMethodOfMoments& operator=(GeneralizedMethodOfMoments&&) = delete;
+
     // Identification status for a GMM specification based on the counts of moment
     // conditions (q) and parameters (p) (C# nested enum, 215).
     enum class GMMIdentificationStatus {

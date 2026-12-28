@@ -495,6 +495,7 @@ class Vegas : public Integrator {
 
             // Refine the grid. The refinement is damped to avoid rapid, destabilizing changes,
             // and compressed in range by the exponent `alpha`.
+            if (current_bin_count_ < 2) continue;
             for (int d = 0; d < dimensions_; ++d) {
                 std::size_t dd = static_cast<std::size_t>(d);
                 double lower_contribution = bin_contributions_[0][dd];
@@ -540,14 +541,20 @@ class Vegas : public Integrator {
     void refine_grid(double total_density, int num_bins, std::vector<double>& bin_densities,
                      std::vector<double>& new_bin_edges, std::vector<std::vector<double>>& grid,
                      int dimension_index) {
+        if (!std::isfinite(total_density) || total_density <= 0.0 || num_bins < 2) return;
+        for (int b = 0; b < num_bins; ++b)
+            if (!std::isfinite(bin_densities[static_cast<std::size_t>(b)]) ||
+                bin_densities[static_cast<std::size_t>(b)] < 0.0)
+                return;
         std::size_t dim = static_cast<std::size_t>(dimension_index);
         int current_bin = 0;
         double cumulative_density = 0.0, upper_edge = 0.0, lower_edge = 0.0;
         for (int i = 0; i < num_bins - 1; ++i) {
             // Accumulate densities until it exceeds the target for the current boundary
-            while (total_density > cumulative_density) {
+            while (total_density > cumulative_density && current_bin < num_bins) {
                 cumulative_density += bin_densities[static_cast<std::size_t>(++current_bin - 1)];
             }
+            if (current_bin < 1) return;
 
             // Compute the new bin edge
             if (current_bin > 1) {

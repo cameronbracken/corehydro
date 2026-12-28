@@ -426,13 +426,20 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
         // BivariateResponse validation.
         int rows = static_cast<int>(bivariate_response_.size());
         int cols = rows > 0 ? static_cast<int>(bivariate_response_[0].size()) : 0;
+        bool rectangular = true;
+        for (int i = 0; i < rows; ++i) {
+            if (static_cast<int>(bivariate_response_[static_cast<std::size_t>(i)].size()) != cols) {
+                rectangular = false;
+                break;
+            }
+        }
         if (rows != static_cast<int>(x_values_.size())) {
             result.is_valid = false;
             result.validation_messages.emplace_back("Bivariate response must have " +
                                                     std::to_string(x_values_.size()) +
                                                     " rows (one per X value).");
         }
-        if (cols != static_cast<int>(y_values_.size())) {
+        if (!rectangular || cols != static_cast<int>(y_values_.size())) {
             result.is_valid = false;
             result.validation_messages.emplace_back("Bivariate response must have " +
                                                     std::to_string(y_values_.size()) +
@@ -453,7 +460,8 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
         }
 
         // Monotonicity checks (only when the dimensions match, matching C# 1092).
-        if (rows == static_cast<int>(x_values_.size()) && cols == static_cast<int>(y_values_.size())) {
+        if (rectangular && rows == static_cast<int>(x_values_.size()) &&
+            cols == static_cast<int>(y_values_.size())) {
             bool column_monotonic = true;
             for (int j = 0; j < cols && column_monotonic; ++j) {
                 for (int i = 1; i < rows; ++i) {

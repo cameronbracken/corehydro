@@ -27,7 +27,7 @@ class Geometric : public UnivariateDistributionBase {
     int number_of_parameters() const override { return 1; }
     std::vector<double> get_parameters() const override { return {p_}; }
 
-    void set_parameters(const std::vector<double>& params) override {
+    void set_parameters(const std::vector<double>& params) override { require_parameter_count(params);
         p_ = params[0];
         parameters_valid_ = validate(p_);
     }

@@ -118,6 +118,7 @@ inline bool distributions_equal(const distributions::UnivariateDistributionBase*
     }
     auto lp = l->get_parameters();
     auto rp = r->get_parameters();
+    if (lp.size() != rp.size()) return false;
     for (std::size_t i = 0; i < lp.size(); ++i) {
         if (std::fabs(lp[i] - rp[i]) > corehydro::numerics::kDoubleMachineEpsilon) return false;
     }

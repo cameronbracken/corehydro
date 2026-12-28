@@ -230,6 +230,16 @@ class DateTime {
     }
 
     static DateTime from_unix_seconds(double seconds) {
+        if (!std::isfinite(seconds))
+            throw std::out_of_range("The date must be finite.");
+        // DateTime spans [0001-01-01T00:00:00, 9999-12-31T23:59:59.9999999]. Guard in double
+        // before multiplying whole seconds by kTicksPerSecond so signed int64_t never overflows.
+        constexpr double kMinUnixSeconds =
+            -static_cast<double>(kUnixEpochTicks) / static_cast<double>(kTicksPerSecond);
+        constexpr double kMaxUnixSeconds =
+            static_cast<double>(kMaxTicks - kUnixEpochTicks) / static_cast<double>(kTicksPerSecond);
+        if (seconds < kMinUnixSeconds - 1.0 || seconds > kMaxUnixSeconds + 1.0)
+            throw std::out_of_range("The date is outside the representable range.");
         double whole = std::floor(seconds);
         double frac = seconds - whole;
         int64_t ticks = kUnixEpochTicks + static_cast<int64_t>(whole) * kTicksPerSecond +

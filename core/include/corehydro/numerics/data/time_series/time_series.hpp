@@ -660,6 +660,8 @@ class TimeSeries : public Series<DateTime, double> {
                                                     bool average = true) const {
         double ts = time_interval_in_hours(time_interval_);
         double new_ts = time_interval_in_hours(time_interval);
+        if (std::isnan(ts) || std::isnan(new_ts)) return std::nullopt;
+        if (count() == 0) return TimeSeries(time_interval);
         int block_duration = static_cast<int>(std::floor(new_ts / ts));
         double n = end_date().subtract_total_hours(start_date()) / new_ts + 1;
 
@@ -812,6 +814,10 @@ class TimeSeries : public Series<DateTime, double> {
     // result.size()-lag, throwing when result.size() <= lag; the result keeps the ORIGINAL start
     // date rather than shifting forward by the lag, because C# rebuilds from `StartDate`.
     TimeSeries difference(int lag = 1, int differences = 1) const {
+        if (lag < 0)
+            throw std::out_of_range("The lag must be non-negative.");
+        if (differences < 0)
+            throw std::out_of_range("The number of differences must be non-negative.");
         std::vector<double> result = values_to_array();
         for (int d = 0; d < differences; ++d) {
             if (static_cast<int>(result.size()) <= lag)
@@ -865,7 +871,7 @@ class TimeSeries : public Series<DateTime, double> {
             std::vector<double> monthly_data;
             for (int j = 0; j < count(); ++j)
                 if ((*this)[j].index().month() == index) monthly_data.push_back((*this)[j].value());
-            std::sort(monthly_data.begin(), monthly_data.end());
+            std::sort(monthly_data.begin(), monthly_data.end(), nan_safe_less);
             if (!monthly_data.empty()) {
                 for (std::size_t j = 0; j < k_values.size(); ++j)
                     result[static_cast<std::size_t>(index - 1)][j] =
@@ -946,9 +952,14 @@ class TimeSeries : public Series<DateTime, double> {
         std::vector<double> values;
         for (const auto& o : series_ordinates_)
             if (!std::isnan(o.value())) values.push_back(o.value());
+        if (values.size() < 2)
+            throw std::invalid_argument(
+                "Need at least 2 finite observations for summary hypothesis tests.");
         int split = split_location < 0
                         ? static_cast<int>(static_cast<double>(values.size()) / 2)
                         : split_location;
+        if (split < 0 || split + 1 >= static_cast<int>(values.size()))
+            throw std::out_of_range("Split location is out of range for the observed values.");
         std::vector<double> v1 = utilities::subset(values, 0, split);
         std::vector<double> v2 =
             utilities::subset(values, split + 1, static_cast<int>(values.size()) - 1);
@@ -1244,6 +1255,8 @@ class TimeSeries : public Series<DateTime, double> {
     TimeSeries resample_with_block_bootstrap(int time_steps, int block_size,
                                              int seed = 12345) const {
         if (count() < 2) throw std::invalid_argument("Need at least 2 points for resampling.");
+        if (block_size < 1)
+            throw std::invalid_argument("Block size must be at least 1.");
         if (count() < block_size)
             throw std::invalid_argument("Block size is too large for this time series data.");
         if (time_steps < 1)

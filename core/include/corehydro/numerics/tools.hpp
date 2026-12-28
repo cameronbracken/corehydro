@@ -69,6 +69,17 @@ inline double expm1(double x) {
 // Returns true iff x is neither NaN nor +-infinity (mirrors Tools.IsFinite).
 inline bool is_finite(double x) { return !(std::isnan(x) || std::isinf(x)); }
 
+// NaN-safe strict weak ordering matching C# double.CompareTo (NaN < all numbers, NaN == NaN).
+inline int compare_double_total(double a, double b) {
+    const bool a_nan = std::isnan(a);
+    const bool b_nan = std::isnan(b);
+    if (a_nan || b_nan) return a_nan == b_nan ? 0 : (a_nan ? -1 : 1);
+    return a < b ? -1 : (a > b ? 1 : 0);
+}
+
+inline bool nan_safe_less(double a, double b) { return compare_double_total(a, b) < 0; }
+inline bool nan_safe_greater(double a, double b) { return compare_double_total(a, b) > 0; }
+
 // Returns true iff n is a positive power of two (mirrors Tools.IsPowerOfTwo).
 inline bool is_power_of_two(int n) { return n > 0 && (n & (n - 1)) == 0; }
 

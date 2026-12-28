@@ -235,6 +235,8 @@ class UnivariateDistributionBase {
     // fresh MersenneTwister deterministically; otherwise a clock-seeded one is used (mirrors
     // C# `GenerateRandomValues(int sampleSize, int seed = -1)` -- see file header).
     virtual std::vector<double> generate_random_values(int sample_size, int seed = -1) const {
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
         sampling::MersenneTwister rnd = seed > 0 ? sampling::MersenneTwister(static_cast<std::uint32_t>(seed))
                                                   : sampling::MersenneTwister();
         std::vector<double> sample(static_cast<std::size_t>(sample_size));
@@ -246,6 +248,13 @@ class UnivariateDistributionBase {
     virtual std::unique_ptr<UnivariateDistributionBase> clone() const = 0;
 
    protected:
+    void require_parameter_count(const std::vector<double>& p) const {
+        if (static_cast<int>(p.size()) < number_of_parameters()) {
+            throw std::invalid_argument(
+                "Parameter vector length is smaller than the number of distribution parameters.");
+        }
+    }
+
     static constexpr double kNearZero = 1E-4;  // assessing if a parameter is near zero
     static constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
     static constexpr double kInf = std::numeric_limits<double>::infinity();

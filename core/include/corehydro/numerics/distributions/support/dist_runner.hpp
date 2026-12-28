@@ -60,6 +60,24 @@ inline double arg_at(const JsonValue& args, std::size_t i, const char* method) {
     return v[i].as_double();
 }
 
+inline int arg_int(const JsonValue& args, std::size_t i, const char* method) {
+    const auto& v = args.items();
+    if (i >= v.size())
+        throw std::runtime_error(std::string("distribution method '") + method + "' needs " +
+                                 std::to_string(i + 1) + " argument(s)");
+    return v[i].as_int();
+}
+
+inline int double_to_int(double v, const char* method) {
+    if (!std::isfinite(v) ||
+        v < static_cast<double>(std::numeric_limits<int>::min()) ||
+        v > static_cast<double>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument(std::string("distribution method '") + method +
+                                    "': integer argument out of range");
+    }
+    return static_cast<int>(v);
+}
+
 }  // namespace detail
 
 // Evaluates `method` against the univariate distribution described by `spec_json`.
@@ -117,8 +135,8 @@ inline DistResult run_dist(const std::string& spec_json, const std::string& meth
     if (method == "minimum") { r.values = {d->minimum()}; return r; }
     if (method == "maximum") { r.values = {d->maximum()}; return r; }
     if (method == "random") {
-        int n = static_cast<int>(detail::arg_at(args, 0, "random"));
-        int seed = static_cast<int>(detail::arg_at(args, 1, "random"));
+        int n = detail::arg_int(args, 0, "random");
+        int seed = detail::arg_int(args, 1, "random");
         r.values = d->generate_random_values(n, seed);
         return r;
     }
@@ -143,7 +161,7 @@ inline DistResult run_dist(const std::string& spec_json, const std::string& meth
         const auto mle = ParameterEstimationMethod::MaximumLikelihood;
         if (method == "parameter_covariance") {
             auto cov = se->parameter_covariance(
-                static_cast<int>(detail::arg_at(args, 0, "parameter_covariance")), mle);
+                detail::arg_int(args, 0, "parameter_covariance"), mle);
             for (const auto& row : cov)
                 for (double v : row) r.values.push_back(v);
             return r;
@@ -151,7 +169,7 @@ inline DistResult run_dist(const std::string& spec_json, const std::string& meth
         if (method == "quantile_variance") {
             r.values = {se->quantile_variance(
                 detail::arg_at(args, 0, "quantile_variance"),
-                static_cast<int>(detail::arg_at(args, 1, "quantile_variance")), mle)};
+                detail::arg_int(args, 1, "quantile_variance"), mle)};
             return r;
         }
         r.values = se->quantile_gradient(detail::arg_at(args, 0, "quantile_gradient"));
@@ -262,8 +280,8 @@ inline DistResult run_copula(const std::string& spec_json, const std::string& me
     if (method == "parameters") { r.values = c->get_copula_parameters(); return r; }
     if (method == "parameters_valid") { r.values = {c->parameters_valid() ? 1.0 : 0.0}; return r; }
     if (method == "random") {
-        int n = static_cast<int>(detail::arg_at(args, 0, "random"));
-        int seed = static_cast<int>(detail::arg_at(args, 1, "random"));
+        int n = detail::arg_int(args, 0, "random");
+        int seed = detail::arg_int(args, 1, "random");
         auto m = c->generate_random_values(n, seed);
         for (const auto& row : m) r.values.push_back(row[0]);
         for (const auto& row : m) r.values.push_back(row[1]);
@@ -406,7 +424,8 @@ inline DistResult run_mvdist(const std::string& spec_json, const std::string& me
     }
     if (method == "marginal") {
         std::vector<int> idx;
-        for (double v : detail::arg_numbers(args)) idx.push_back(static_cast<int>(v));
+        for (double v : detail::arg_numbers(args))
+            idx.push_back(detail::double_to_int(v, "marginal"));
         MultivariateNormal child = mvn->marginal(idx);
         r.spec = mvn_spec_string(child, spec);
         return r;
@@ -417,7 +436,8 @@ inline DistResult run_mvdist(const std::string& spec_json, const std::string& me
             throw std::runtime_error("'conditional' needs indices then the same number of values");
         std::size_t h = all.size() / 2;
         std::vector<int> idx;
-        for (std::size_t i = 0; i < h; ++i) idx.push_back(static_cast<int>(all[i]));
+        for (std::size_t i = 0; i < h; ++i)
+            idx.push_back(detail::double_to_int(all[i], "conditional"));
         std::vector<double> vals(all.begin() + h, all.end());
         MultivariateNormal child = mvn->conditional(idx, vals);
         r.spec = mvn_spec_string(child, spec);
@@ -529,8 +549,8 @@ inline DistResult run_mvdist(const std::string& spec_json, const std::string& me
         return no_such("covariance");
     }
     if (method == "random" || method == "random_lhs") {
-        int n = static_cast<int>(detail::arg_at(args, 0, method.c_str()));
-        int seed = static_cast<int>(detail::arg_at(args, 1, method.c_str()));
+        int n = detail::arg_int(args, 0, method.c_str());
+        int seed = detail::arg_int(args, 1, method.c_str());
         if (method == "random_lhs") {
             if (mvn) flatten(mvn->latin_hypercube_random_values(n, seed));
             else if (mvt) flatten(mvt->latin_hypercube_random_values(n, seed));

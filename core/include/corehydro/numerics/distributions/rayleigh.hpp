@@ -34,7 +34,7 @@ class Rayleigh : public UnivariateDistributionBase, public IEstimation {
         sigma_ = scale;
         parameters_valid_ = validate(scale);
     }
-    void set_parameters(const std::vector<double>& p) override { set_parameters(p[0]); }
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p); set_parameters(p[0]); }
 
     // --- Moments / support ---
     double mean() const override { return sigma_ * std::sqrt(kPi / 2.0); }

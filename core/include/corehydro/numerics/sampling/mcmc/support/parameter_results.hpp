@@ -38,7 +38,7 @@ class ParameterResults {
 
     // Constructs new parameter results. `alpha`: confidence level (default 0.1 -> 90% CI).
     explicit ParameterResults(std::vector<double> values, double alpha = 0.1, bool sorted = false) {
-        if (!sorted) std::sort(values.begin(), values.end());
+        if (!sorted) std::sort(values.begin(), values.end(), nan_safe_less);
 
         // Create Kernel Density Estimate (sample mean/sd only -- see file header).
         distributions::KernelDensity kde(values);

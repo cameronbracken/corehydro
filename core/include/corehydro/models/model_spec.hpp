@@ -693,6 +693,30 @@ class OwningBivariateDistribution : public BivariateDistribution {
    public:
     OwningBivariateDistribution() = default;
     OwningBivariateDistribution(OwningBivariateDistribution&&) noexcept = default;
+    OwningBivariateDistribution& operator=(OwningBivariateDistribution&&) noexcept = default;
+
+    // Deep-clones the owned marginals so the cloned model never holds dangling raw pointers
+    // into the original OwningBivariateDistribution.
+    OwningBivariateDistribution clone() const {
+        OwningBivariateDistribution out;
+        if (owned_marginal_x)
+            out.owned_marginal_x =
+                std::make_unique<UnivariateDistributionModel>(owned_marginal_x->clone());
+        if (owned_marginal_y)
+            out.owned_marginal_y =
+                std::make_unique<UnivariateDistributionModel>(owned_marginal_y->clone());
+        out.set_use_default_flat_priors(false);
+        out.set_marginal_x(out.owned_marginal_x.get());
+        out.set_marginal_y(out.owned_marginal_y.get());
+        out.set_copula(copula().clone());
+        out.set_use_default_flat_priors(use_default_flat_priors());
+        out.parameters().clear();
+        for (const auto& p : parameters()) out.parameters().push_back(p.clone());
+        out.set_copula_estimation_method(copula_estimation_method());
+        out.set_sample_data();
+        return out;
+    }
+
     std::unique_ptr<UnivariateDistributionModel> owned_marginal_x;
     std::unique_ptr<UnivariateDistributionModel> owned_marginal_y;
 };

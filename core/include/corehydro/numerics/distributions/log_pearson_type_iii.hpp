@@ -70,7 +70,7 @@ class LogPearsonTypeIII : public UnivariateDistributionBase,
         sigma_ = sd_of_log;
         gamma_ = skew_of_log;
     }
-    void set_parameters(const std::vector<double>& p) override {
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
         set_parameters(p[0], p[1], p[2]);
     }
 

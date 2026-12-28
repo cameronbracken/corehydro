@@ -52,12 +52,16 @@ class Binomial : public UnivariateDistributionBase {
     }
 
     void set_parameters(const std::vector<double>& params) override {
+        if (params.size() != 2)
+            throw std::invalid_argument("Binomial requires exactly 2 parameters.");
         p_ = params[0];
-        // Guard the truncating cast: static_cast<int> of a non-finite double is undefined
-        // behavior. Leave n_ unchanged when params[1] is non-finite (parameters_valid_
-        // below will be false either way, so the stale value is never consulted).
-        n_ = std::isfinite(params[1]) ? static_cast<int>(params[1]) : n_;
-        parameters_valid_ = validate(p_, params[1]);
+        // Guard the truncating cast: static_cast<int> of a non-finite or out-of-range double is
+        // undefined behavior.
+        const bool in_range = std::isfinite(params[1]) &&
+                              params[1] >= static_cast<double>(std::numeric_limits<int>::min()) &&
+                              params[1] <= static_cast<double>(std::numeric_limits<int>::max());
+        n_ = in_range ? static_cast<int>(params[1]) : n_;
+        parameters_valid_ = in_range && validate(p_, params[1]);
     }
 
     // --- Moments / support ---

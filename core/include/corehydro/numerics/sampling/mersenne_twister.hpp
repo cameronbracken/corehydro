@@ -172,6 +172,8 @@ class MersenneTwister {
 
     // Initialize by an array of seeds (reference init_by_array).
     void initialize_by_array(const std::vector<std::uint32_t>& init_key) {
+        if (init_key.empty())
+            throw std::invalid_argument("MersenneTwister seed array must not be empty.");
         const int key_length = static_cast<int>(init_key.size());
         initialize(19650218U);
         int i = 1, j = 0;

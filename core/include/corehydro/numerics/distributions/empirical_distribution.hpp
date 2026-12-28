@@ -187,10 +187,16 @@ class EmpiricalDistribution : public UnivariateDistributionBase {
     // --- Support -----------------------------------------------------------------------
 
     /// Mirrors C# Minimum = XValues.First().
-    double minimum() const override { return x_.front(); }
+    double minimum() const override {
+        if (x_.empty()) throw std::out_of_range("EmpiricalDistribution: no values are defined.");
+        return x_.front();
+    }
 
     /// Mirrors C# Maximum = XValues.Last().
-    double maximum() const override { return x_.back(); }
+    double maximum() const override {
+        if (x_.empty()) throw std::out_of_range("EmpiricalDistribution: no values are defined.");
+        return x_.back();
+    }
 
     // --- Moments -----------------------------------------------------------------------
 

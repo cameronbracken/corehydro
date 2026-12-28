@@ -160,7 +160,7 @@ class RandomForest {
             for (int tree = 0; tree < number_of_trees_; ++tree)
                 values[static_cast<std::size_t>(tree)] =
                     boot_results[static_cast<std::size_t>(tree)][static_cast<std::size_t>(idx)];
-            std::sort(values.begin(), values.end());
+            std::sort(values.begin(), values.end(), nan_safe_less);
 
             if (is_regression_) {
                 for (int j = 0; j < 3; j++)

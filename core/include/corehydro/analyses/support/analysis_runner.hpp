@@ -359,13 +359,19 @@ inline ExtendedAnalysisResult run_coincident(const models::spec::JsonValue& cons
     std::vector<double> y_values = construct.at("y_values").as_double_vector();
     int rows = construct.at("response_rows").as_int();
     int cols = construct.at("response_cols").as_int();
+    if (rows < 0 || cols < 0)
+        throw std::invalid_argument("CoincidentFrequencyAnalysis: response_rows and response_cols must be non-negative.");
     std::vector<double> flat = construct.at("response").as_double_vector();
-    std::vector<std::vector<double>> response(static_cast<std::size_t>(rows),
-                                              std::vector<double>(static_cast<std::size_t>(cols)));
-    for (int i = 0; i < rows; ++i)
-        for (int j = 0; j < cols; ++j)
-            response[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] =
-                flat[static_cast<std::size_t>(i * cols + j)];
+    const std::size_t urows = static_cast<std::size_t>(rows);
+    const std::size_t ucols = static_cast<std::size_t>(cols);
+    if (ucols != 0 && urows > flat.size() / ucols)
+        throw std::invalid_argument("CoincidentFrequencyAnalysis: response length does not match response_rows * response_cols.");
+    if (urows * ucols != flat.size())
+        throw std::invalid_argument("CoincidentFrequencyAnalysis: response length does not match response_rows * response_cols.");
+    std::vector<std::vector<double>> response(urows, std::vector<double>(ucols));
+    for (std::size_t i = 0; i < urows; ++i)
+        for (std::size_t j = 0; j < ucols; ++j)
+            response[i][j] = flat[i * ucols + j];
 
     bivariate::CoincidentFrequencyAnalysis cfa(biv.get(), x_values, y_values, response);
     if (construct.contains("number_of_bins"))

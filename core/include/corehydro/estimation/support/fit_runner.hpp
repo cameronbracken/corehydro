@@ -266,9 +266,7 @@ inline std::string fitted_spec(const corehydro::models::spec::JsonValue& model_s
     out += "\"parameter_values\":[";
     for (std::size_t i = 0; i < values.size(); ++i) {
         if (i != 0) out += ",";
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "%.17g", values[i]);
-        out += buf;
+        out += corehydro::models::spec::format_json_number(values[i]);
     }
     out += "]}";
     return out;

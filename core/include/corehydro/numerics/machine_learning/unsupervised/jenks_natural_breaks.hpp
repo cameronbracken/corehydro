@@ -53,7 +53,7 @@ class JenksNaturalBreaks {
 
         // Sort the data in numerical order.
         sorted_data_ = data;
-        if (!is_data_sorted) std::sort(sorted_data_.begin(), sorted_data_.end());
+        if (!is_data_sorted) std::sort(sorted_data_.begin(), sorted_data_.end(), nan_safe_less);
         if (number_of_clusters > 1 && sorted_data_.front() == sorted_data_.back())
             throw std::invalid_argument(
                 "The data must contain at least two distinct values to form more than one cluster.");

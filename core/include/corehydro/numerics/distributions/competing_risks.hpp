@@ -400,6 +400,8 @@ class CompetingRisks : public UnivariateDistributionBase,
     // shared Mersenne Twister stream, j-major within each i), then take the minimum (min-rule)
     // or maximum (max-rule). This is not the base class's composite inverse-CDF sampler.
     std::vector<double> generate_random_values(int sample_size, int seed = -1) const override {
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
         // Create PRNG for generating random numbers.
         sampling::MersenneTwister rnd =
             seed > 0 ? sampling::MersenneTwister(static_cast<std::uint32_t>(seed))
@@ -423,6 +425,8 @@ class CompetingRisks : public UnivariateDistributionBase,
 
     std::vector<double> generate_random_values_with_dependency(
         int sample_size, int seed = -1) const {
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
         if (dependency_ == prob::DependencyType::Independent)
             return generate_random_values(sample_size, seed);
         std::vector<double> sample(static_cast<std::size_t>(sample_size));

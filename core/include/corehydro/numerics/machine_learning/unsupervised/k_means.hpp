@@ -105,6 +105,8 @@ class KMeans {
     static std::vector<std::vector<double>> initialize(const math::linalg::Matrix& x, int k,
                                                        int seed = -1,
                                                        bool k_means_plus_plus = true) {
+        if (k < 1 || k > x.number_of_rows())
+            throw std::out_of_range("k must be between 1 and the number of observations.");
         std::vector<std::vector<double>> centroids(
             static_cast<std::size_t>(k),
             std::vector<double>(static_cast<std::size_t>(x.number_of_columns()), 0.0));
