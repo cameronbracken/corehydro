@@ -4497,7 +4497,9 @@ static AnalysisData BuildAndRunAnalysis(string target, JsonElement construct,
         if (construct.TryGetProperty("seed", out var seEl)) ba.PRNGSeed = seEl.GetInt32();
         if (construct.TryGetProperty("output_length", out var olEl)) ba.OutputLength = olEl.GetInt32();
         analysis.RunAsync().GetAwaiter().GetResult();
-        var ci = analysis.ComputeCohnStyleConfidenceIntervals();
+        BestFitAnalyses.CohnConfidenceIntervalResult? ci = null;
+        try { ci = analysis.ComputeCohnStyleConfidenceIntervals(); }
+        catch (NotSupportedException) { ci = null; }
         if (ci != null)
         {
             r.Exceedance.AddRange(ci.ExceedanceProbabilities);
