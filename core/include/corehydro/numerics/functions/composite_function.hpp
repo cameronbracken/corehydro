@@ -133,6 +133,7 @@ class CompositeFunction : public IUnivariateFunction {
     }
 
     double inverse_function(double y) const override {
+        if (!parameters_valid_) validate_parameters(weights_, true);
         if (!std::isfinite(y)) throw std::out_of_range("The inverse value must be finite.");
         if (mode_ == CompositeFunctionMode::Mixture && !is_deterministic() &&
             confidence_level_ >= 0.0 && confidence_level_ <= 1.0) {
@@ -143,8 +144,16 @@ class CompositeFunction : public IUnivariateFunction {
         double lower = minimum(), upper = maximum();
         if (!std::isfinite(lower) || lower == std::numeric_limits<double>::lowest()) lower = -1.0;
         if (!std::isfinite(upper) || upper == std::numeric_limits<double>::max()) upper = 1.0;
-        for (int i = 0; function(lower) > y && i < 128; ++i) lower = lower < 0 ? 2 * lower : 2 * (lower - 1);
-        for (int i = 0; function(upper) < y && i < 128; ++i) upper = upper > 0 ? 2 * upper : 2 * (upper + 1);
+        for (int i = 0; function(lower) > y && i < 128; ++i) {
+            double candidate = lower < 0.0 ? lower * 2.0 : (lower - 1.0) * 2.0;
+            if (!std::isfinite(candidate)) break;
+            lower = candidate;
+        }
+        for (int i = 0; function(upper) < y && i < 128; ++i) {
+            double candidate = upper > 0.0 ? upper * 2.0 : (upper + 1.0) * 2.0;
+            if (!std::isfinite(candidate)) break;
+            upper = candidate;
+        }
         if (function(lower) > y || function(upper) < y)
             throw std::out_of_range("The value is outside the invertible range.");
         return math::rootfinding::solve([&](double x) { return function(x) - y; }, lower, upper);
@@ -160,12 +169,17 @@ class CompositeFunction : public IUnivariateFunction {
     double weighted_configured(double value, bool inverse) const {
         double result = 0.0;
         for (std::size_t i = 0; i < functions_.size(); ++i) {
+            if (functions_[i]->is_deterministic()) {
+                result += weights_[i] * (inverse ? functions_[i]->inverse_function(value)
+                                                 : functions_[i]->function(value));
+                continue;
+            }
             auto child = functions_[i]->clone();
             if (child) {
                 result += weights_[i] *
                           (inverse ? child->inverse_function(value) : child->function(value));
             } else {
-                std::lock_guard<std::mutex> lock(external_child_mutex_);
+                std::lock_guard<std::recursive_mutex> lock(external_child_mutex_);
                 result += weights_[i] * (inverse ? functions_[i]->inverse_function(value)
                                                 : functions_[i]->function(value));
             }
@@ -174,12 +188,16 @@ class CompositeFunction : public IUnivariateFunction {
     }
 
     double evaluate_child(std::size_t index, double level, double value, bool inverse) const {
+        if (functions_[index]->is_deterministic()) {
+            return inverse ? functions_[index]->inverse_function(value)
+                           : functions_[index]->function(value);
+        }
         auto child = functions_[index]->clone();
         if (child) {
             child->set_confidence_level(level);
             return inverse ? child->inverse_function(value) : child->function(value);
         }
-        std::lock_guard<std::mutex> lock(external_child_mutex_);
+        std::lock_guard<std::recursive_mutex> lock(external_child_mutex_);
         double previous = functions_[index]->confidence_level();
         functions_[index]->set_confidence_level(level);
         try {
@@ -195,16 +213,22 @@ class CompositeFunction : public IUnivariateFunction {
 
     std::size_t select_child(double level, double& remainder) const {
         double cumulative = 0.0;
+        int last_positive = -1;
         for (std::size_t i = 0; i < weights_.size(); ++i) {
+            if (weights_[i] <= 0.0) continue;
+            last_positive = static_cast<int>(i);
             double next = cumulative + weights_[i];
-            if (weights_[i] > 0.0 && (level <= next || i + 1 == weights_.size())) {
+            if (level <= next) {
                 remainder = (level - cumulative) / weights_[i];
                 remainder = std::clamp(remainder, 0.0, 1.0);
                 return i;
             }
             cumulative = next;
         }
-        throw std::runtime_error("Composite mixture has no reachable child.");
+        if (last_positive < 0)
+            throw std::runtime_error("Composite mixture has no reachable child.");
+        remainder = 1.0;
+        return static_cast<std::size_t>(last_positive);
     }
 
     std::vector<std::unique_ptr<IUnivariateFunction>> functions_;
@@ -212,7 +236,7 @@ class CompositeFunction : public IUnivariateFunction {
     CompositeFunctionMode mode_ = CompositeFunctionMode::WeightedAverage;
     double confidence_level_ = -1.0;
     bool parameters_valid_ = true;
-    inline static std::mutex external_child_mutex_;
+    inline static std::recursive_mutex external_child_mutex_;
 };
 
 }  // namespace corehydro::numerics::functions

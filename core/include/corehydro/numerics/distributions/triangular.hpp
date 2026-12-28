@@ -83,8 +83,8 @@ class Triangular : public UnivariateDistributionBase,
 
     // --- Distribution functions ---
     double pdf(double x) const override {
-        // Degenerate case: all three parameters equal
-        if (std::fabs(min_ - max_) < kNearZero && std::fabs(min_ - mode_) < kNearZero)
+        // Degenerate case: all three parameters equal (C# AlmostEquals default tolerance 1e-15)
+        if (std::fabs(min_ - max_) <= 1e-15 && std::fabs(min_ - mode_) <= 1e-15)
             return 0.0;
         if (x < minimum() || x > maximum()) return 0.0;
         if (x >= min_ && x < mode_) {
@@ -99,7 +99,7 @@ class Triangular : public UnivariateDistributionBase,
 
     double cdf(double x) const override {
         // Degenerate case
-        if (std::fabs(min_ - max_) < kNearZero && std::fabs(min_ - mode_) < kNearZero)
+        if (std::fabs(min_ - max_) <= 1e-15 && std::fabs(min_ - mode_) <= 1e-15)
             return 1.0;
         if (x <= minimum()) return 0.0;
         if (x >= maximum()) return 1.0;
@@ -115,7 +115,7 @@ class Triangular : public UnivariateDistributionBase,
         if (probability < 0.0 || probability > 1.0)
             throw std::out_of_range("probability must be between 0 and 1");
         // Degenerate case
-        if (std::fabs(min_ - max_) < kNearZero && std::fabs(min_ - mode_) < kNearZero)
+        if (std::fabs(min_ - max_) <= 1e-15 && std::fabs(min_ - mode_) <= 1e-15)
             return min_;
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();

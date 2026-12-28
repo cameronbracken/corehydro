@@ -201,7 +201,7 @@ inline double negative_joint_probability(const std::vector<double>& probabilitie
         throw std::invalid_argument("probabilities must have a length greater than 0");
     double s = 0.0;
     for (double v : probabilities) s += v;
-    return detail::nan_max(0.0, detail::nan_min(1.0, s) - 1.0);
+    return detail::clamp(s - static_cast<double>(probabilities.size() - 1), 0.0, 1.0);
 }
 
 // Mirrors Probability.JointProbability(IList<double>, DependencyType = Independent).
@@ -245,7 +245,11 @@ inline double negative_joint_probability(const std::vector<double>& probabilitie
     if (indicators.empty()) throw std::invalid_argument("indicators must have at least one row");
     if (probabilities.size() != indicators.size())
         throw std::invalid_argument("probabilities and indicators must have the same length");
-    return detail::nan_max(0.0, detail::nan_min(1.0, detail::sum(probabilities, indicators)) - 1.0);
+    int indicated = 0;
+    for (int ind : indicators)
+        if (ind == 1) ++indicated;
+    return detail::clamp(detail::sum(probabilities, indicators) - static_cast<double>(indicated - 1),
+                         0.0, 1.0);
 }
 
 // Computes the joint probability of multiple events with dependency, using Haden Smith's
@@ -655,7 +659,7 @@ inline ExclusiveEnumerationResult positively_dependent_exclusive_lazy(
 inline double positively_dependent_union(const std::vector<double>& probabilities) {
     if (probabilities.empty())
         throw std::invalid_argument("probabilities must have a length greater than 0");
-    if (probabilities.size() == 1) return probabilities[0];
+    if (probabilities.size() == 1) return detail::clamp(probabilities[0], 0.0, 1.0);
     double m = detail::max_value(probabilities);
     return detail::clamp(m, 0.0, 1.0);
 }
@@ -664,7 +668,7 @@ inline double positively_dependent_union(const std::vector<double>& probabilitie
 inline double negatively_dependent_union(const std::vector<double>& probabilities) {
     if (probabilities.empty())
         throw std::invalid_argument("probabilities must have a length greater than 0");
-    if (probabilities.size() == 1) return probabilities[0];
+    if (probabilities.size() == 1) return detail::clamp(probabilities[0], 0.0, 1.0);
     double s = 0.0;
     for (double p : probabilities) s += p;
     return detail::clamp(s, 0.0, 1.0);
@@ -917,8 +921,8 @@ inline double union_pcm(const std::vector<double>& probabilities,
             }
             double diff = std::fabs(inc - exc);
             if (j > 0 && j < binomial_combinations.size() && diff <= absolute_tolerance &&
-                diff <= relative_tolerance * std::min(inc, exc)) {
-                return result + 0.5 * diff;
+                diff <= relative_tolerance * detail::nan_min(inc, exc)) {
+                return detail::clamp(result + 0.5 * diff, 0.0, 1.0);
             }
             s *= -1.0;
             ++j;
@@ -930,7 +934,7 @@ inline double union_pcm(const std::vector<double>& probabilities,
             result += s * joint_probability(probabilities, indicators[i], &correlation_matrix);
         }
     }
-    return result;
+    return detail::clamp(result, 0.0, 1.0);
 }
 
 // Mirrors the 2-arg Probability.UnionPCM(IList<double>, double[,], double, double)

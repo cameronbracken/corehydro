@@ -119,7 +119,12 @@ inline void apply_runner_bayes_knobs(corehydro::estimation::BayesianAnalysis& ba
     if (construct.contains("iterations") && construct.at("iterations").as_int() > 0) {
         int it = construct.at("iterations").as_int();
         ba.set_iterations(it);
-        ba.set_warmup_iterations(std::max(50, it / 2));
+        if (!construct.contains("warmup_iterations")) {
+            ba.set_warmup_iterations(it >= 100 ? std::max(50, it / 2) : std::max(1, it / 2));
+        }
+    }
+    if (construct.contains("warmup_iterations")) {
+        ba.set_warmup_iterations(construct.at("warmup_iterations").as_int());
     }
     if (construct.contains("thinning_interval") && construct.at("thinning_interval").as_int() > 0)
         ba.set_thinning_interval(construct.at("thinning_interval").as_int());
@@ -221,17 +226,34 @@ inline ExtendedAnalysisResult run_composite(const models::spec::JsonValue& const
         composite.analyses().push_back(WeightedUnivariateAnalysis(c.get(), 0.0));
 
     std::string ct = construct.value_or("composite_type", "CompetingRisks");
-    CompositeType composite_type = ct == "Mixture"        ? CompositeType::Mixture
-                                   : ct == "ModelAverage" ? CompositeType::ModelAverage
-                                                          : CompositeType::CompetingRisks;
+    CompositeType composite_type;
+    if (ct == "Mixture")
+        composite_type = CompositeType::Mixture;
+    else if (ct == "ModelAverage")
+        composite_type = CompositeType::ModelAverage;
+    else if (ct == "CompetingRisks")
+        composite_type = CompositeType::CompetingRisks;
+    else
+        throw std::runtime_error("unknown composite_type '" + ct + "'");
+
     std::string am = construct.value_or("average_method", "AIC");
-    AverageMethod average_method = am == "BIC"     ? AverageMethod::BIC
-                                   : am == "DIC"   ? AverageMethod::DIC
-                                   : am == "WAIC"  ? AverageMethod::WAIC
-                                   : am == "LOOIC" ? AverageMethod::LOOIC
-                                   : am == "Equal" ? AverageMethod::Equal
-                                   : am == "RMSE"  ? AverageMethod::RMSE
-                                                   : AverageMethod::AIC;
+    AverageMethod average_method;
+    if (am == "AIC")
+        average_method = AverageMethod::AIC;
+    else if (am == "BIC")
+        average_method = AverageMethod::BIC;
+    else if (am == "DIC")
+        average_method = AverageMethod::DIC;
+    else if (am == "WAIC")
+        average_method = AverageMethod::WAIC;
+    else if (am == "LOOIC")
+        average_method = AverageMethod::LOOIC;
+    else if (am == "Equal")
+        average_method = AverageMethod::Equal;
+    else if (am == "RMSE")
+        average_method = AverageMethod::RMSE;
+    else
+        throw std::runtime_error("unknown average_method '" + am + "'");
     composite.set_model_average_method(average_method);
     composite.set_composite_distribution_type(composite_type);
     apply_ordinates(composite.probability_ordinates(), runner_ordinates(construct));

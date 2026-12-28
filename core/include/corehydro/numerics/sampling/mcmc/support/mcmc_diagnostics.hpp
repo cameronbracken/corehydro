@@ -289,6 +289,19 @@ inline int minimum_sample_size(double quantile, double tolerance, double probabi
     const double n = quantile * (1.0 - quantile) *
                      std::pow(distributions::Normal::standard_z(0.5 * (probability + 1.0)), 2.0) /
                      std::pow(tolerance, 2.0);
-    return static_cast<int>(std::round(n / 100.0)) * 100;
+    // Round-half-to-even (banker's rounding) matching C# Math.Round(double).
+    const double scaled = n / 100.0;
+    const double fl = std::floor(scaled);
+    const double diff = scaled - fl;
+    double rounded = scaled;
+    if (std::isfinite(scaled)) {
+        if (diff < 0.5)
+            rounded = fl;
+        else if (diff > 0.5)
+            rounded = fl + 1.0;
+        else
+            rounded = (std::fmod(fl, 2.0) == 0.0) ? fl : fl + 1.0;
+    }
+    return static_cast<int>(rounded) * 100;
 }
 }  // namespace corehydro::numerics::sampling::mcmc

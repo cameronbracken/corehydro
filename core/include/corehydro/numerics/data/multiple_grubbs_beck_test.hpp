@@ -49,13 +49,18 @@ class MultipleGrubbsBeckTest {
         std::vector<double> zt(static_cast<std::size_t>(n));
         std::vector<double> pvaluew(static_cast<std::size_t>(n));
         for (int i = 0; i < n; i++) {
-            zt[static_cast<std::size_t>(i)] =
-                std::log10(std::max(1.0e-88, x[static_cast<std::size_t>(i)]));
+            double xi = x[static_cast<std::size_t>(i)];
+            double clamped = std::isnan(xi) ? xi : std::max(1.0e-88, xi);
+            zt[static_cast<std::size_t>(i)] = std::log10(clamped);
             pvaluew[static_cast<std::size_t>(i)] = -99.0;
         }
 
-        // sort log flows from smallest to largest
-        std::sort(zt.begin(), zt.end());
+        // sort log flows from smallest to largest (NaN-safe, matching C# Array.Sort total order)
+        std::sort(zt.begin(), zt.end(), [](double a, double b) {
+            if (std::isnan(a)) return !std::isnan(b);
+            if (std::isnan(b)) return false;
+            return a < b;
+        });
 
         // set starting point for MGBT search at approximate median position (1/2 N)
         int n2 = static_cast<int>(n * max_frac_lo);

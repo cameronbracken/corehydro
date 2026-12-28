@@ -127,8 +127,9 @@ class NaiveBayes {
                 if (n <= 1) {
                     standard_deviations_[is][js] = 1e-6;
                 } else {
+                    double variance = (u2 - std::pow(u1, 2.0)) * (n / (n - 1));
                     standard_deviations_[is][js] =
-                        std::sqrt(std::max(0.0, (u2 - std::pow(u1, 2.0)) * (n / (n - 1))));
+                        std::isnan(variance) ? variance : std::sqrt(std::max(0.0, variance));
                 }
             }
         }

@@ -305,11 +305,11 @@ class BootstrapAnalysis {
         double maxY = quants[0];
         std::vector<double> yVals{quants[0]};
         std::vector<double> xVals{expected[0]};
-        for (std::size_t i = 1; i < quantiles.size(); ++i) {
+        for (std::size_t i = 1; i < quants.size(); ++i) {
             if (expected[i] > xVals.back()) {
-                minY = std::min(minY, quantiles[i]);
-                maxY = std::max(maxY, quantiles[i]);
-                yVals.push_back(quantiles[i]);
+                minY = std::min(minY, quants[i]);
+                maxY = std::max(maxY, quants[i]);
+                yVals.push_back(quants[i]);
                 xVals.push_back(expected[i]);
             }
         }

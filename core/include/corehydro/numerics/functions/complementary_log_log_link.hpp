@@ -19,6 +19,7 @@ class ComplementaryLogLogLink : public ILinkFunction {
     double link(double x) const override {
         if (x <= 0.0 || x >= 1.0)
             throw std::out_of_range("ComplementaryLogLogLink requires x in (0, 1).");
+        if (std::isnan(x)) return x;
         x = std::max(kMinX, std::min(kMaxX, x));
         return std::log(-std::log(1.0 - x));
     }
@@ -28,11 +29,14 @@ class ComplementaryLogLogLink : public ILinkFunction {
     double d_link(double x) const override {
         if (x <= 0.0 || x >= 1.0)
             throw std::out_of_range("ComplementaryLogLogLink derivative requires x in (0, 1).");
+        if (std::isnan(x)) return x;
         x = std::max(kMinX, std::min(kMaxX, x));
         // h'(x) = 1 / ((1 - x) * (-log(1 - x)))
         double one_minus_x = 1.0 - x;
         double neg_log_one_minus_x = -std::log(one_minus_x);
-        return 1.0 / std::max(one_minus_x * neg_log_one_minus_x, 1e-16);
+        double denom = one_minus_x * neg_log_one_minus_x;
+        if (std::isnan(denom)) return denom;
+        return 1.0 / std::max(denom, 1e-16);
     }
 
    private:

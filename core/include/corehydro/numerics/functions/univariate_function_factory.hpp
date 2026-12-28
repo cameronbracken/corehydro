@@ -48,7 +48,9 @@ inline UnivariateFunctionType function_type(const IUnivariateFunction& function)
 inline std::unique_ptr<IUnivariateFunction> build_function_spec(
     const models::spec::JsonValue& spec, bool force_uncertain = false) {
     const std::string type = spec.at("type").as_string();
-    const bool deterministic = force_uncertain ? false : spec.value_or("is_deterministic", true);
+    const bool deterministic = spec.contains("is_deterministic")
+                                   ? spec.at("is_deterministic").as_bool()
+                                   : !force_uncertain;
     const double confidence = spec.value_or("confidence_level", -1.0);
 
     if (type == "linear") {

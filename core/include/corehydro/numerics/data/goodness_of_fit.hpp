@@ -71,11 +71,11 @@ struct Histogram {
                 bins.back().upper_bound = v;
                 bins.back().frequency++;
             } else {
-                // Binary search for the bin
+                // Binary search for the bin (left-closed [lower, upper), matching Histogram.cs)
                 int lo = 0, hi = number_of_bins - 1;
                 while (lo < hi) {
                     int mid = (lo + hi) / 2;
-                    if (bins[static_cast<std::size_t>(mid)].upper_bound < v)
+                    if (bins[static_cast<std::size_t>(mid)].upper_bound <= v)
                         lo = mid + 1;
                     else
                         hi = mid;
@@ -229,7 +229,7 @@ class GoodnessOfFit {
         double sum_pct = 0.0;
         for (int i = 0; i < n; ++i) {
             if (std::fabs(observed[static_cast<std::size_t>(i)]) <
-                std::numeric_limits<double>::epsilon())
+                std::numeric_limits<double>::denorm_min())
                 throw std::invalid_argument(
                     "MAPE cannot be calculated when observed values contain zero or near-zero values.");
             sum_pct += std::fabs((observed[static_cast<std::size_t>(i)] -
@@ -249,7 +249,7 @@ class GoodnessOfFit {
         for (int i = 0; i < n; ++i) {
             std::size_t idx = static_cast<std::size_t>(i);
             double denom = std::fabs(observed[idx]) + std::fabs(modeled[idx]);
-            if (denom < std::numeric_limits<double>::epsilon())
+            if (denom < std::numeric_limits<double>::denorm_min())
                 throw std::invalid_argument(
                     "sMAPE cannot be calculated when both observed and modeled values are zero.");
             sum_sym += std::fabs(observed[idx] - modeled[idx]) / denom;
@@ -325,8 +325,8 @@ class GoodnessOfFit {
         }
         double obs_sd = std::sqrt(var_obs / (n - 1));
         double mod_sd = std::sqrt(var_mod / (n - 1));
-        if (obs_sd < std::numeric_limits<double>::epsilon() ||
-            mod_sd < std::numeric_limits<double>::epsilon())
+        if (obs_sd < std::numeric_limits<double>::denorm_min() ||
+            mod_sd < std::numeric_limits<double>::denorm_min())
             return -10.0;
         double r = cov / (n - 1) / (obs_sd * mod_sd);
         double alpha = mod_sd / obs_sd;
@@ -359,8 +359,8 @@ class GoodnessOfFit {
         }
         double obs_sd = std::sqrt(var_obs / (n - 1));
         double mod_sd = std::sqrt(var_mod / (n - 1));
-        if (obs_sd < std::numeric_limits<double>::epsilon() ||
-            mod_sd < std::numeric_limits<double>::epsilon())
+        if (obs_sd < std::numeric_limits<double>::denorm_min() ||
+            mod_sd < std::numeric_limits<double>::denorm_min())
             return -10.0;
         double r = cov / (n - 1) / (obs_sd * mod_sd);
         double gamma = (mod_sd / mod_mean) / (obs_sd / obs_mean);
@@ -519,7 +519,7 @@ class GoodnessOfFit {
             sum_abs_err += std::fabs(modeled[i] - observed[i]);
             sum_abs_obs += std::fabs(observed[i]);
         }
-        if (std::fabs(sum_abs_obs) < std::numeric_limits<double>::epsilon())
+        if (std::fabs(sum_abs_obs) < std::numeric_limits<double>::denorm_min())
             throw std::invalid_argument(
                 "VE cannot be calculated when sum of absolute observed values is zero.");
         return 1.0 - (sum_abs_err / sum_abs_obs);

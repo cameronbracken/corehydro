@@ -149,7 +149,6 @@ inline ToolboxResult run_functions(const std::string& method,
             f = numerics::functions::build_function_spec(spec, has_confidence);
         }
         if (has_confidence) {
-            f->set_is_deterministic(false);
             f->set_confidence_level(options.at("confidence_level").as_double());
         }
     } else if (options.contains("function")) {

@@ -250,7 +250,8 @@ inline double mann_whitney_test(const std::vector<double>& sample1, const std::v
     sample.insert(sample.end(), sample2.begin(), sample2.end());
 
     double R = 0, T = 0;
-    auto ranks = data::ranks_in_place(sample);
+    std::vector<double> ignored_ties;
+    auto ranks = data::ranks_in_place(sample, ignored_ties);
 
     for (std::size_t i = 0; i < sample1.size(); ++i) R += ranks[i];
     for (double group_size : detail::tie_group_sizes(sample)) {
