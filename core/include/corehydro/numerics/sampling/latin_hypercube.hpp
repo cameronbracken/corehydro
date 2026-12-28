@@ -31,6 +31,10 @@ class LatinHypercube {
     // Generate Latin Hypercube samples with uniform stratified sampling.
     // Returns an [sample_size x dimension] matrix (rows = samples, cols = dimensions).
     static math::linalg::Matrix2D random(int sample_size, int dimension = 1, int seed = -1) {
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
+        if (dimension < 1)
+            throw std::out_of_range("Dimension must be at least 1.");
         math::linalg::Matrix2D lhs(static_cast<std::size_t>(sample_size),
                                     std::vector<double>(static_cast<std::size_t>(dimension)));
         MersenneTwister rnd_master = make_master(seed);
@@ -59,6 +63,10 @@ class LatinHypercube {
 
     // Generate Latin Hypercube samples using median bin locations.
     static math::linalg::Matrix2D median(int sample_size, int dimension = 1, int seed = -1) {
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
+        if (dimension < 1)
+            throw std::out_of_range("Dimension must be at least 1.");
         math::linalg::Matrix2D lhs(static_cast<std::size_t>(sample_size),
                                     std::vector<double>(static_cast<std::size_t>(dimension)));
         MersenneTwister rnd_master = make_master(seed);

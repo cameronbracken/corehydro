@@ -112,7 +112,13 @@ plotting_positions <- function(
   method = c("weibull", "median", "blom", "cunnane", "gringorten", "hazen"),
   alpha = NULL
 ) {
+  if (!is.numeric(n) || length(n) != 1L || !is.finite(n) || n < 0 || n != trunc(n)) {
+    stop("`n` must be a single non-negative whole number", call. = FALSE)
+  }
   if (!is.null(alpha)) {
+    if (!is.numeric(alpha) || length(alpha) != 1L || !is.finite(alpha)) {
+      stop("`alpha` must be a single finite number", call. = FALSE)
+    }
     return(ch_plotting_positions_alpha_(as.integer(n), as.double(alpha)))
   }
   method <- match.arg(method)
@@ -138,7 +144,18 @@ plotting_positions <- function(
 #' @examples
 #' latin_hypercube(5, 2, seed = 12345)
 latin_hypercube <- function(n, dimension = 1, seed = NULL, median = FALSE) {
+  if (!is.numeric(n) || length(n) != 1L || !is.finite(n) || n < 0 || n != trunc(n)) {
+    stop("`n` must be a single non-negative whole number", call. = FALSE)
+  }
+  if (!is.numeric(dimension) || length(dimension) != 1L || !is.finite(dimension) ||
+      dimension < 1 || dimension != trunc(dimension)) {
+    stop("`dimension` must be a single positive whole number", call. = FALSE)
+  }
+  if (!is.null(seed) && (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed) ||
+                         seed != trunc(seed))) {
+    stop("`seed` must be a single whole number or NULL", call. = FALSE)
+  }
   seed <- if (is.null(seed)) -1L else as.integer(seed)
   flat <- ch_latin_hypercube_(as.integer(n), as.integer(dimension), seed, isTRUE(median))
-  matrix(flat, nrow = n, ncol = dimension, byrow = TRUE)
+  matrix(flat, nrow = as.integer(n), ncol = as.integer(dimension), byrow = TRUE)
 }

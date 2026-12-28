@@ -46,9 +46,9 @@ inline UnivariateFunctionType function_type(const IUnivariateFunction& function)
 }
 
 inline std::unique_ptr<IUnivariateFunction> build_function_spec(
-    const models::spec::JsonValue& spec) {
+    const models::spec::JsonValue& spec, bool force_uncertain = false) {
     const std::string type = spec.at("type").as_string();
-    const bool deterministic = spec.value_or("is_deterministic", true);
+    const bool deterministic = force_uncertain ? false : spec.value_or("is_deterministic", true);
     const double confidence = spec.value_or("confidence_level", -1.0);
 
     if (type == "linear") {
@@ -76,6 +76,7 @@ inline std::unique_ptr<IUnivariateFunction> build_function_spec(
         auto result = std::make_unique<SegmentedPowerFunction>(
             static_cast<int>((parameters.size() - 1) / 3));
         result->set_is_deterministic(deterministic);
+        result->validate_parameters(parameters, true);
         result->set_parameters(parameters);
         result->set_confidence_level(confidence);
         if (spec.contains("maximum")) result->set_maximum(spec.at("maximum").as_double());
@@ -84,7 +85,7 @@ inline std::unique_ptr<IUnivariateFunction> build_function_spec(
     if (type == "composite") {
         std::vector<std::unique_ptr<IUnivariateFunction>> children;
         for (const auto& child : spec.at("functions").items())
-            children.push_back(build_function_spec(child));
+            children.push_back(build_function_spec(child, force_uncertain));
         std::unique_ptr<CompositeFunction> result;
         if (spec.contains("weights"))
             result = std::make_unique<CompositeFunction>(

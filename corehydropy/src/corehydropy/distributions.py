@@ -19,6 +19,7 @@ import json
 import numpy as np
 
 from . import _core
+from ._json import dumps_spec
 
 __all__ = [
     "Distribution",
@@ -162,6 +163,12 @@ class Distribution:
     @property
     def parameter_names(self) -> dict[str, list[str]]:
         """dict: Parameter names, keys ``"full"`` and ``"short"``."""
+        if self._spec is not None:
+            full = _core.dist_spec_run(self.to_json(), "parameter_names", "[]")["names"]
+            short = _core.dist_spec_run(
+                self.to_json(), "parameter_names_short_form", "[]"
+            )["names"]
+            return {"full": list(full), "short": list(short)}
         return _core.dist_parameter_names(self._family)
 
     @property
@@ -286,8 +293,8 @@ class Distribution:
             Observations.
         """
         if self._spec is not None:
-            vals, _ = self._run_spec("log_likelihood", _as_list(data))
-            return float(vals[0])
+            res = _core.dist_spec_eval(self.to_json(), "log_likelihood", _as_list(data))
+            return float(res["values"][0])
         return _core.dist_log_likelihood(self._family, self._params, _as_list(data))
 
     # -- estimation -----------------------------------------------------------------------
@@ -335,8 +342,8 @@ class Distribution:
             The spec JSON.
         """
         if self._spec is not None:
-            return json.dumps(self._spec)
-        return json.dumps({"family": self._family, "parameters": list(self._params)})
+            return dumps_spec(self._spec)
+        return dumps_spec({"family": self._family, "parameters": list(self._params)})
 
     # -- misc -------------------------------------------------------------------------------
 
@@ -363,13 +370,15 @@ class Distribution:
     def _run_spec(self, method: str, args=()):
         """Internal: run one method against a composite spec through the shared runner. `args`
         is always serialized as a JSON array, even when it has length one."""
-        res = _core.dist_spec_run(self.to_json(), method, json.dumps([float(a) for a in args]))
+        res = _core.dist_spec_run(self.to_json(), method, dumps_spec([float(a) for a in args]))
         return res["values"], res["names"]
 
     def _vectorized_spec(self, method: str, values):
         arr = np.asarray(values, dtype=float)
-        vals, _ = self._run_spec(method, [float(v) for v in arr.ravel()])
-        out = np.asarray(vals)
+        res = _core.dist_spec_eval(
+            self.to_json(), method, [float(v) for v in arr.ravel()]
+        )
+        out = np.asarray(res["values"])
         if arr.ndim == 0:
             return float(out[0])
         return out.reshape(arr.shape)
@@ -444,9 +453,9 @@ def dist_truncated(d: Distribution, min: float, max: float) -> Distribution:
     """
     if not isinstance(d, Distribution):
         raise TypeError("`d` must be a Distribution")
-    message = "`min` and `max` must each be a single number"
-    min = _single_number(min, message, finite=False)
-    max = _single_number(max, message, finite=False)
+    message = "`min` and `max` must each be a single finite number"
+    min = _single_number(min, message, finite=True)
+    max = _single_number(max, message, finite=True)
     if min >= max:
         raise ValueError("`min` must be less than `max`")
     spec = {"family": "TruncatedDistribution", "base": _as_spec(d), "bounds": [min, max]}

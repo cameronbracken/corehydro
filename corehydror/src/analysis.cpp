@@ -11,6 +11,7 @@
 #include <cpp11.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -115,17 +116,22 @@ list ch_analysis_univariate_run_(std::string model_json, doubles dataset, std::s
 
     est::BayesianAnalysis& ba = analysis.bayesian_analysis();
     ba.set_type(parse_analysis_sampler(sampler));
-    if (credible_level > 0.0 && credible_level < 1.0) ba.set_credible_interval_width(credible_level);
-    if (seed >= 0) ba.set_prng_seed(seed);
-    if (output_length > 0) ba.set_output_length(output_length);
-    if (iterations > 0) {
-        ba.set_iterations(iterations);
-        ba.set_warmup_iterations(std::max(50, iterations / 2));
+    if (!std::isfinite(credible_level) || credible_level <= 0.0 || credible_level >= 1.0)
+        stop("`credible_level` must be finite and strictly between 0 and 1");
+    ba.set_credible_interval_width(credible_level);
+    if (seed < 0) stop("`seed` must be a non-negative integer");
+    ba.set_prng_seed(seed);
+    if (output_length <= 0) stop("`output_length` must be a positive integer");
+    ba.set_output_length(output_length);
+    if (iterations <= 0) stop("`iterations` must be a positive integer");
+    ba.set_iterations(iterations);
+    ba.set_warmup_iterations(std::max(50, iterations / 2));
+    // Optional explicit thinning (A11): -1 keeps the sampler's own default.
+    if (thinning_interval != -1) {
+        if (thinning_interval <= 0)
+            stop("`thinning_interval` must be a positive integer (or -1 for default)");
+        ba.set_thinning_interval(thinning_interval);
     }
-    // Optional explicit thinning (A11): the SetDefaultSimulationOptions default (thinning=20 for a
-    // 2-parameter DEMCzs run) exposes a C#-vs-C++ divergence in the thinned population-sampler
-    // stream (see docs/upstream-csharp-issues.md); passing 1 lands on the proven bit-identical path.
-    if (thinning_interval > 0) ba.set_thinning_interval(thinning_interval);
 
     analysis.run();
 
@@ -222,10 +228,13 @@ list ch_analysis_b17c_run_(std::string model_json, doubles dataset, std::string 
     set_ordinates(analysis.probability_ordinates(), exceedance_probabilities);
 
     est::BayesianAnalysis& ba = analysis.bayesian_analysis();
-    if (confidence_level > 0.0 && confidence_level < 1.0)
-        ba.set_credible_interval_width(confidence_level);
-    if (seed >= 0) ba.set_prng_seed(seed);
-    if (output_length > 0) ba.set_output_length(output_length);
+    if (!std::isfinite(confidence_level) || confidence_level <= 0.0 || confidence_level >= 1.0)
+        stop("`confidence_level` must be finite and strictly between 0 and 1");
+    ba.set_credible_interval_width(confidence_level);
+    if (seed < 0) stop("`seed` must be a non-negative integer");
+    ba.set_prng_seed(seed);
+    if (output_length <= 0) stop("`output_length` must be a positive integer");
+    ba.set_output_length(output_length);
 
     analysis.run();
 
@@ -343,16 +352,26 @@ struct FamilyRunResult {
 
 static void apply_family_bayes_knobs(est::BayesianAnalysis& ba, const std::string& sampler,
                                      int iterations, int output_length, double credible_level,
-                                     int seed, int thinning_interval) {
+                                     int seed, int thinning_interval,
+                                     bool apply_credible = true) {
     ba.set_type(parse_analysis_sampler(sampler));
-    if (credible_level > 0.0 && credible_level < 1.0) ba.set_credible_interval_width(credible_level);
-    if (seed >= 0) ba.set_prng_seed(seed);
-    if (output_length > 0) ba.set_output_length(output_length);
-    if (iterations > 0) {
-        ba.set_iterations(iterations);
-        ba.set_warmup_iterations(std::max(50, iterations / 2));
+    if (apply_credible) {
+        if (!std::isfinite(credible_level) || credible_level <= 0.0 || credible_level >= 1.0)
+            stop("`credible_level` must be finite and strictly between 0 and 1");
+        ba.set_credible_interval_width(credible_level);
     }
-    if (thinning_interval > 0) ba.set_thinning_interval(thinning_interval);
+    if (seed < 0) stop("`seed` must be a non-negative integer");
+    ba.set_prng_seed(seed);
+    if (output_length <= 0) stop("`output_length` must be a positive integer");
+    ba.set_output_length(output_length);
+    if (iterations <= 0) stop("`iterations` must be a positive integer");
+    ba.set_iterations(iterations);
+    ba.set_warmup_iterations(std::max(50, iterations / 2));
+    if (thinning_interval != -1) {
+        if (thinning_interval <= 0)
+            stop("`thinning_interval` must be a positive integer (or -1 for default)");
+        ba.set_thinning_interval(thinning_interval);
+    }
 }
 
 // Mixture / CompetingRisk / PointProcess: same shape as UnivariateAnalysis (point-estimate
@@ -403,12 +422,16 @@ static FamilyRunResult run_time_series_family(std::unique_ptr<models::ModelBase>
     if (raw == nullptr) stop("time_series model spec does not match the requested analysis type");
     base.release();
     std::unique_ptr<ModelT> model(raw);
-    if (training_time_steps > 0) {
+    if (training_time_steps != -1) {
+        if (training_time_steps <= 0)
+            stop("`training_time_steps` must be a positive integer (or -1 for default)");
         model->set_use_default_training_steps(false);
         model->set_training_time_steps(training_time_steps);
     }
     AnalysisT analysis(std::move(model));
-    if (forecasting_time_steps >= 0) analysis.set_forecasting_time_steps(forecasting_time_steps);
+    if (forecasting_time_steps < 0)
+        stop("`forecasting_time_steps` must be a non-negative integer");
+    analysis.set_forecasting_time_steps(forecasting_time_steps);
     apply_family_bayes_knobs(analysis.bayesian_analysis(), sampler, iterations, output_length,
                              credible_level, seed, thinning_interval);
     analysis.run();
@@ -515,7 +538,9 @@ list ch_analysis_diagnostics_run_(std::string model_json, doubles dataset, std::
     est::BayesianAnalysis ba(model);
     ba.set_use_simulation_defaults(false);
     ba.set_use_advanced_simulation_defaults(false);
-    apply_family_bayes_knobs(ba, sampler, iterations, output_length, 0.0, seed, thinning_interval);
+    apply_family_bayes_knobs(ba, sampler, iterations, output_length, 0.9, seed, thinning_interval,
+                             false);
+    if (thin_every <= 0) stop("`thin_every` must be a positive integer");
     if (!ba.estimate()) stop("BayesianAnalysis::estimate() failed for the diagnostics fit");
 
     auto lev = ba.compute_leverage_diagnostics();

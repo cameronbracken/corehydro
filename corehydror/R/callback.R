@@ -290,11 +290,11 @@ quadrature <- function(f, lower, upper,
     opts$max_function_evaluations <- as.integer(max_function_evaluations)
   }
   if (!is.null(steps)) {
-    if (!method %in% fixed_methods) {
+    if (!method %in% c("simpsons_fixed", "trapezoidal_fixed", "midpoint")) {
       stop("`steps` only applies to method = \"simpsons_fixed\", \"trapezoidal_fixed\", or ",
            "\"midpoint\"", call. = FALSE)
     }
-    if (!is.numeric(steps) || length(steps) != 1L || steps < 1) {
+    if (!is.numeric(steps) || length(steps) != 1L || !is.finite(steps) || steps < 1) {
       stop("`steps` must be a single positive integer", call. = FALSE)
     }
     opts$steps <- as.integer(steps)
@@ -648,7 +648,7 @@ quadrature_nd <- function(f, min, max,
     stop("every `max` entry must be above the matching `min` entry", call. = FALSE)
   }
   dimension <- length(min)
-  opts <- list(min = as.double(min), max = as.double(max))
+  opts <- list(min = spec_array(as.double(min)), max = spec_array(as.double(max)))
   if (method != "monte_carlo") {
     opts$method <- method
   }

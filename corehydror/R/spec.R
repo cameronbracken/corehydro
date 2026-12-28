@@ -30,11 +30,25 @@ spec_number <- function(x) {
 }
 
 spec_string <- function(x) {
-  x <- gsub("\\", "\\\\", as.character(x), fixed = TRUE)
+  if (length(x) != 1L || is.na(x)) {
+    stop("spec string values must not be NA", call. = FALSE)
+  }
+  x <- as.character(x)
+  x <- gsub("\\", "\\\\", x, fixed = TRUE)
   x <- gsub("\"", "\\\"", x, fixed = TRUE)
+  x <- gsub("\b", "\\b", x, fixed = TRUE)
+  x <- gsub("\f", "\\f", x, fixed = TRUE)
   x <- gsub("\n", "\\n", x, fixed = TRUE)
   x <- gsub("\t", "\\t", x, fixed = TRUE)
   x <- gsub("\r", "\\r", x, fixed = TRUE)
+  # Escape any remaining ASCII control characters (0x00..0x1F) per RFC 8259.
+  if (grepl("[\\x01-\\x1f]", x, perl = TRUE)) {
+    codes <- utf8ToInt(x)
+    parts <- vapply(codes, function(cp) {
+      if (cp >= 0L && cp < 32L) sprintf("\\u%04x", cp) else intToUtf8(cp)
+    }, character(1))
+    x <- paste0(parts, collapse = "")
+  }
   paste0("\"", x, "\"")
 }
 

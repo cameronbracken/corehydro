@@ -291,10 +291,16 @@ inline std::vector<double> plotting_positions(const std::vector<double>& sample)
 // optimized against a standard Normal(0, 1) instead of against the data -- a wrong answer with
 // no error. Full MLE re-estimates the marginals itself, so the pre-fit only supplies the
 // starting object there; MPL ignores the marginals and `tau` does not use them.
+inline bool is_composite_family(const std::string& family) {
+    return family == "TruncatedDistribution" || family == "Mixture" ||
+           family == "CompetingRisks" || family == "Empirical" || family == "KernelDensity";
+}
+
 inline void prefit_marginal(UnivariateDistributionBase* marginal, const JsonValue& margin_spec,
                             const std::vector<double>& sample, const char* which) {
     if (marginal == nullptr) return;
-    if (!spec_parameters(margin_spec).empty()) return;  // used exactly as given
+    if (!spec_parameters(margin_spec).empty() || is_composite_family(spec_family(margin_spec)))
+        return;  // already parameterized (flat parameters or composite spec); used as given
     auto* est = dynamic_cast<IEstimation*>(marginal);
     if (est == nullptr)
         throw std::runtime_error(std::string("copula fit: ") + which + " names '" +

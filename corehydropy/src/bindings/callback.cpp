@@ -66,44 +66,66 @@ int as_whole_number(const py::object& v, const char* message) {
     // a Python `int` of -2147483648 casts to `int` without complaint and would otherwise slip
     // past the float check that catches the same value written as a literal -2147483648.0.
     constexpr double kIntMin = -2147483647.0, kIntMax = 2147483647.0;
-    if (py::isinstance<py::bool_>(v)) throw py::type_error(message);
-    if (py::isinstance<py::float_>(v)) {
-        const double d = v.cast<double>();
+    if (py::isinstance<py::bool_>(v) || py::isinstance<py::str>(v) || py::isinstance<py::bytes>(v))
+        throw py::type_error(message);
+    // Reject multi-element arrays/sequences; accept scalars and 0-D NumPy scalars/arrays.
+    if (py::hasattr(v, "ndim")) {
+        int nd = -1;
+        try {
+            nd = v.attr("ndim").cast<int>();
+        } catch (const std::exception&) {
+            throw py::type_error(message);
+        }
+        if (nd != 0) throw py::type_error(message);
+    }
+    if (PyIndex_Check(v.ptr())) {
+        int out;
+        try {
+            out = v.cast<int>();
+        } catch (const py::cast_error&) {
+            throw py::type_error(message);
+        }
+        if (static_cast<double>(out) < kIntMin) throw py::type_error(message);
+        return out;
+    }
+    if (py::isinstance<py::float_>(v) || PyNumber_Check(v.ptr())) {
+        if (PyComplex_Check(v.ptr())) throw py::type_error(message);
+        double d;
+        try {
+            d = v.cast<double>();
+        } catch (const std::exception&) {
+            throw py::type_error(message);
+        }
         if (!std::isfinite(d) || d != std::trunc(d) || d < kIntMin || d > kIntMax)
             throw py::type_error(message);
         return static_cast<int>(d);
     }
-    if (!PyIndex_Check(v.ptr())) throw py::type_error(message);
-    int out;
-    try {
-        out = v.cast<int>();
-    } catch (const py::cast_error&) {
-        throw py::type_error(message);
-    }
-    if (static_cast<double>(out) < kIntMin) throw py::type_error(message);
-    return out;
+    throw py::type_error(message);
 }
 
-// A callback's return read as a sequence of numbers, ACCEPTING A BARE NUMBER as the length-one
-// sequence it stands for. R has no scalar type -- `acc / length(data)` there IS a numeric of
-// length one -- so without this fallback every length-one return has to be written `[x]` in Python
-// and `x` in R, and the two packages' own documented examples cannot be transliterations of each
-// other. (corehydror's `bootstrap_custom` example fits the mean with `acc / length(data)`; the
-// Python docstring had to spell the same line `[acc / len(data)]` to work at all.) The precedent is
-// row_major_matrix() below, which has always accepted a bare number as the 1 x 1 matrix a
-// one-moment-condition model has.
-//
-// A numpy 0-d array and a numpy scalar both reach the `double` cast, so they are accepted too. A
-// string is not: pybind refuses `str -> double`, and the message names what came back.
+// True when `obj` is a genuine 1-D+ sequence (not a string/bytes, and not a 0-D NumPy array
+// whose PySequence_Check is 1 but whose len() raises TypeError).
+bool is_non_scalar_sequence(const py::object& obj) {
+    if (py::isinstance<py::str>(obj) || py::isinstance<py::bytes>(obj)) return false;
+    if (py::hasattr(obj, "ndim")) {
+        try {
+            if (obj.attr("ndim").cast<int>() == 0) return false;
+        } catch (const std::exception&) {
+        }
+    }
+    return PySequence_Check(obj.ptr()) != 0;
+}
+
 std::vector<double> as_number_sequence(const py::object& out, const std::string& message) {
+    if (!is_non_scalar_sequence(out)) {
+        try {
+            return std::vector<double>{out.cast<double>()};
+        } catch (const std::exception&) {
+        }
+        throw std::runtime_error(message + "; got " + std::string(py::str(out)));
+    }
     try {
         return out.cast<std::vector<double>>();
-    } catch (const py::cast_error&) {
-    }
-    // Deliberately NOT `py::isinstance<py::float_>`: an int, a numpy float64 and a 0-d array all
-    // have to work, and each of them casts to double while none of them is a Python float.
-    try {
-        return std::vector<double>{out.cast<double>()};
     } catch (const py::cast_error&) {
     }
     throw std::runtime_error(message + "; got " + std::string(py::str(out)));
@@ -341,19 +363,27 @@ std::pair<std::vector<double>, std::vector<int>> row_major_matrix(const py::obje
                                                                  const std::string& what,
                                                                  bool allow_nan = false) {
     std::vector<std::vector<double>> rows;
-    bool nested = true;
-    try {
-        rows = value.cast<std::vector<std::vector<double>>>();
-    } catch (const py::cast_error&) {
-        nested = false;
+    bool nested = false;
+    if (is_non_scalar_sequence(value)) {
+        nested = true;
+        try {
+            rows = value.cast<std::vector<std::vector<double>>>();
+        } catch (const py::cast_error&) {
+            nested = false;
+        }
     }
     if (!nested) {
         std::vector<double> flat;
-        try {
-            flat = value.cast<std::vector<double>>();
-        } catch (const py::cast_error&) {
+        if (!is_non_scalar_sequence(value)) {
             try {
                 flat = {value.cast<double>()};
+            } catch (const std::exception&) {
+                throw std::runtime_error(what + " must be a matrix -- a sequence of rows; got " +
+                                         std::string(py::str(value)));
+            }
+        } else {
+            try {
+                flat = value.cast<std::vector<double>>();
             } catch (const py::cast_error&) {
                 throw std::runtime_error(what + " must be a matrix -- a sequence of rows; got " +
                                          std::string(py::str(value)));
@@ -409,20 +439,12 @@ std::function<sup::FitWithCovarianceReturn(const std::vector<double>&)> as_fit_w
             parameters = d["parameters"];
             covariance = d["covariance"];
         } else {
-            // PySequence_Check rather than a cast, for the reason the moment function gives.
-            if (!PySequence_Check(out.ptr())) throw std::runtime_error(kFitCovarianceShape);
+            if (!is_non_scalar_sequence(out)) throw std::runtime_error(kFitCovarianceShape);
             py::sequence pair = out.cast<py::sequence>();
             if (py::len(pair) != 2) throw std::runtime_error(kFitCovarianceShape);
             parameters = pair[0];
             covariance = pair[1];
-            // THE ONE AMBIGUOUS RETURN on this surface, refused rather than guessed at, exactly as
-            // the moment function refuses its own: `[mu, sigma]` -- the likeliest mistake, a
-            // two-parameter fit written without its covariance -- is indistinguishable from the
-            // pair (parameters, covariance) of a ONE-parameter model, both being two bare numbers.
-            // Reading the mistake as a one-parameter fit would bootstrap a different model in
-            // silence. R cannot reach this at all: its fit returns a NAMED list, and a bare
-            // `c(mu, sigma)` is refused by the same sentence.
-            if (!PySequence_Check(parameters.ptr()) && !PySequence_Check(covariance.ptr()))
+            if (!is_non_scalar_sequence(parameters) && !is_non_scalar_sequence(covariance))
                 throw std::runtime_error(
                     std::string(kFitCovarianceShape) +
                     ". Both came back as bare numbers, which cannot be told apart from a fitted "
@@ -457,26 +479,12 @@ std::function<sup::MomentConditionReturn(const std::vector<double>&)> as_moment_
             g_object = d["g"];
             s_object = d["s"];
         } else {
-            // PySequence_Check rather than a cast: `out.cast<py::sequence>()` raises pybind11's own
-            // TypeError for a non-sequence, which would escape past the check below and reach the
-            // user as "Object of type 'float' is not an instance of 'sequence'" instead of the one
-            // sentence that names both elements.
-            if (!PySequence_Check(out.ptr())) throw std::runtime_error(kMomentShape);
+            if (!is_non_scalar_sequence(out)) throw std::runtime_error(kMomentShape);
             py::sequence pair = out.cast<py::sequence>();
             if (py::len(pair) != 2) throw std::runtime_error(kMomentShape);
             g_object = pair[0];
             s_object = pair[1];
-            // THE ONE AMBIGUOUS RETURN on this surface, refused rather than guessed at. Both `g`
-            // and `s` may be written as bare numbers -- `g` because R's `c(x)` is a bare number
-            // there too, `s` because row_major_matrix() reads one as the 1 x 1 matrix a
-            // one-moment-condition model has -- so `(number, number)` could be a q == 1 model, or
-            // it could be `return [g0, g1]`, the likeliest mistake when q == 2, where a flat pair
-            // of numbers looks like just the moment vector. Nothing downstream can tell them
-            // apart, and reading the mistake as a q == 1 model would fit a different model in
-            // silence. The dict form names both elements and is never ambiguous; so is
-            // `([g0], s)`. R cannot reach this at all: its moment function returns a NAMED list,
-            // and a bare `c(g0, g1)` is refused by the same sentence.
-            if (!PySequence_Check(g_object.ptr()) && !PySequence_Check(s_object.ptr()))
+            if (!is_non_scalar_sequence(g_object) && !is_non_scalar_sequence(s_object))
                 throw std::runtime_error(
                     std::string(kMomentShape) +
                     ". Both came back as bare numbers, which cannot be told apart from a flat "

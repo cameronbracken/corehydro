@@ -10,6 +10,7 @@ so a change here is not one-sided.
 
 from __future__ import annotations
 
+import secrets
 import numpy as np
 
 from .toolbox import _toolbox_run
@@ -79,6 +80,21 @@ def _choice(value, choices, what: str) -> str:
     return str(value)
 
 
+def _ml_resolve_seed(seed: int | None) -> int:
+    """Resolve ONE positive PRNG seed shared across multi-call stateless ML verbs.
+
+    Passing seed <= 0 (including None -> -1) to separate _toolbox_run() calls invokes C++'s
+    clock-seeded MersenneTwister with a different counter on each call, returning means,
+    labels, and sigmas from independent fits.
+    """
+    if seed is None:
+        return secrets.randbelow(2147483647) + 1
+    if isinstance(seed, bool):
+        raise TypeError("`seed` must be an integer or None")
+    s = int(seed)
+    return (secrets.randbelow(2147483647) + 1) if s <= 0 else s
+
+
 def ml_kmeans(x, k: int, seed: int | None = None, kmeans_plus_plus: bool = True,
               max_iterations: int = 1000) -> dict:
     """k-means clustering.
@@ -124,7 +140,7 @@ def ml_kmeans(x, k: int, seed: int | None = None, kmeans_plus_plus: bool = True,
     xa = _ml_matrix(x)
     options = {
         "rows": int(xa.shape[0]), "columns": int(xa.shape[1]), "k": int(k),
-        "seed": int(-1 if seed is None else seed),
+        "seed": _ml_resolve_seed(seed),
         "kmeans_plus_plus": bool(kmeans_plus_plus),
         "max_iterations": int(max_iterations),
     }
@@ -182,7 +198,7 @@ def ml_gaussian_mixture(x, k: int, seed: int | None = None, kmeans_plus_plus: bo
     xa = _ml_matrix(x)
     options = {
         "rows": int(xa.shape[0]), "columns": int(xa.shape[1]), "k": int(k),
-        "seed": int(-1 if seed is None else seed),
+        "seed": _ml_resolve_seed(seed),
         "kmeans_plus_plus": bool(kmeans_plus_plus),
         "max_iterations": int(max_iterations),
         "tolerance": float(tolerance),

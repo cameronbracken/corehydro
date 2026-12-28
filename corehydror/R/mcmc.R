@@ -63,12 +63,17 @@ mcmc_sample <- function(
   # match.arg.
   sampler <- check_choice(sampler, setdiff(mcmc_sampler_names, "Gibbs"), "sampler")
   initialize <- check_choice(initialize, c("MAP", "Randomize"), "chain initialization")
+  if (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed) || seed != trunc(seed)) {
+    stop("`seed` must be a single finite whole number", call. = FALSE)
+  }
   settings <- list(prng_seed = as.integer(seed), initialize = initialize)
   if (!is.null(iterations)) {
     settings$iterations <- as.integer(iterations)
-    # The sampler requires warmup <= iterations / 2; when only iterations is
-    # given, follow the analysis wrappers' auto rule.
-    if (is.null(warmup)) warmup <- max(50L, as.integer(iterations) %/% 2L)
+    # The sampler requires warmup <= iterations / 2 (and SNIS requires warmup == 0);
+    # when only iterations is given, follow each sampler's auto rule.
+    if (is.null(warmup)) {
+      warmup <- if (identical(sampler, "SNIS")) 0L else max(50L, as.integer(iterations) %/% 2L)
+    }
   }
   if (!is.null(warmup)) settings$warmup_iterations <- as.integer(warmup)
   if (!is.null(chains)) settings$number_of_chains <- as.integer(chains)

@@ -140,12 +140,19 @@ check_dist <- function(d) {
 #' dist_random(d, 5, seed = 123)
 NULL
 
+dist_eval <- function(d, method, args) {
+  res <- ch_dist_spec_eval_(to_spec_json(d), method, as.double(args))
+  out <- res$values
+  if (length(res$names)) names(out) <- res$names
+  out
+}
+
 #' @rdname dist
 #' @export
 dist_pdf <- function(d, x) {
   check_dist(d)
   if (is.null(d$spec)) return(ch_dist_pdf_v_(d$family, d$params, as.double(x)))
-  dist_run(d, "pdf", as.double(x))
+  dist_eval(d, "pdf", as.double(x))
 }
 
 #' @rdname dist
@@ -153,7 +160,7 @@ dist_pdf <- function(d, x) {
 dist_log_pdf <- function(d, x) {
   check_dist(d)
   if (is.null(d$spec)) return(ch_dist_log_pdf_v_(d$family, d$params, as.double(x)))
-  dist_run(d, "log_pdf", as.double(x))
+  dist_eval(d, "log_pdf", as.double(x))
 }
 
 #' @rdname dist
@@ -161,7 +168,7 @@ dist_log_pdf <- function(d, x) {
 dist_cdf <- function(d, q) {
   check_dist(d)
   if (is.null(d$spec)) return(ch_dist_cdf_v_(d$family, d$params, as.double(q)))
-  dist_run(d, "cdf", as.double(q))
+  dist_eval(d, "cdf", as.double(q))
 }
 
 #' @rdname dist
@@ -169,13 +176,20 @@ dist_cdf <- function(d, q) {
 dist_quantile <- function(d, p) {
   check_dist(d)
   if (is.null(d$spec)) return(ch_dist_quantile_v_(d$family, d$params, as.double(p)))
-  dist_run(d, "quantile", as.double(p))
+  dist_eval(d, "quantile", as.double(p))
 }
 
 #' @rdname dist
 #' @export
 dist_random <- function(d, n, seed = NULL) {
   check_dist(d)
+  if (!is.numeric(n) || length(n) != 1L || !is.finite(n) || n < 0 || n != trunc(n)) {
+    stop("`n` must be a single non-negative whole number", call. = FALSE)
+  }
+  if (!is.null(seed) && (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed) ||
+                         seed != trunc(seed))) {
+    stop("`seed` must be a single whole number or NULL", call. = FALSE)
+  }
   seed <- if (is.null(seed)) -1L else as.integer(seed)
   if (is.null(d$spec)) return(ch_dist_random_(d$family, d$params, as.integer(n), seed))
   dist_run(d, "random", c(as.integer(n), seed))
@@ -237,7 +251,7 @@ dist_lmoments <- function(d) {
 dist_log_likelihood <- function(d, data) {
   check_dist(d)
   if (is.null(d$spec)) return(ch_dist_log_likelihood_(d$family, d$params, as.double(data)))
-  dist_run(d, "log_likelihood", as.double(data))
+  dist_eval(d, "log_likelihood", as.double(data))
 }
 
 #' Fit a distribution to data
@@ -298,8 +312,9 @@ distribution_names <- function(kind = c("flat", "structured", "all")) {
 #' dist_pdf(d, 1.5)
 dist_truncated <- function(d, min, max) {
   if (!inherits(d, "corehydro_dist")) stop("`d` must be a corehydro_dist", call. = FALSE)
-  if (!is.numeric(min) || length(min) != 1L || !is.numeric(max) || length(max) != 1L) {
-    stop("`min` and `max` must each be a single number", call. = FALSE)
+  if (!is.numeric(min) || length(min) != 1L || !is.finite(min) ||
+      !is.numeric(max) || length(max) != 1L || !is.finite(max)) {
+    stop("`min` and `max` must each be a single finite number", call. = FALSE)
   }
   if (min >= max) stop("`min` must be less than `max`", call. = FALSE)
   new_composite_dist("TruncatedDistribution", to_spec_json(list(
@@ -339,7 +354,7 @@ dist_mixture <- function(components, weights, zero_inflated = FALSE, zero_weight
   }
   new_composite_dist("Mixture", to_spec_json(list(
     family = "Mixture",
-    components = components,
+    components = spec_array(unname(components)),
     weights = spec_array(as.double(weights)),
     zero_inflated = isTRUE(zero_inflated),
     zero_weight = as.double(zero_weight)
@@ -386,12 +401,12 @@ dist_competing_risks <- function(components, minimum_of = TRUE, dependency = "In
     if (nrow(correlation) != ncol(correlation)) {
       stop("`correlation` must be a square matrix", call. = FALSE)
     }
-    corr_spec <- lapply(seq_len(nrow(correlation)),
-                        function(i) spec_array(as.double(correlation[i, ])))
+    corr_spec <- spec_array(lapply(seq_len(nrow(correlation)),
+                                   function(i) spec_array(as.double(correlation[i, ]))))
   }
   new_composite_dist("CompetingRisks", to_spec_json(list(
     family = "CompetingRisks",
-    components = components,
+    components = spec_array(unname(components)),
     minimum_of_random_variables = isTRUE(minimum_of),
     dependency = dependency,
     correlation = corr_spec

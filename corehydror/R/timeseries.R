@@ -14,27 +14,65 @@
 # Internal: coerce anything date-like to epoch seconds (UTC).
 ts_epoch <- function(x, arg = "dates") {
   if (inherits(x, "POSIXct")) {
-    return(as.double(x))
+    out <- as.double(x)
+    if (any(!is.finite(out))) {
+      stop(sprintf("`%s` must not contain NA or non-finite dates", arg), call. = FALSE)
+    }
+    return(out)
   }
   if (inherits(x, "Date")) {
-    return(as.double(x) * 86400)
+    out <- as.double(x) * 86400
+    if (any(!is.finite(out))) {
+      stop(sprintf("`%s` must not contain NA or non-finite dates", arg), call. = FALSE)
+    }
+    return(out)
   }
   if (is.character(x)) {
-    # as.POSIXct() ERRORS on an unparseable string rather than returning NA, so the failure is
-    # caught and re-raised with the message corehydropy raises for the same input.
+    if (anyNA(x)) {
+      stop(sprintf("`%s` must not contain NA or non-finite dates", arg), call. = FALSE)
+    }
+    if (length(x) == 0L) return(double(0))
+    # Parse optional trailing ISO-8601 UTC/offset suffix (`Z`, `+HH:MM`, `-HH:MM`, `+HHMM`,
+    # `-HHMM`) explicitly because base R's tryFormats ignores timezone offsets when tz = "UTC".
+    offset_sec <- numeric(length(x))
+    stripped <- x
+    for (k in seq_along(x)) {
+      s <- trimws(x[k])
+      if (grepl("[Zz]$", s)) {
+        stripped[k] <- sub("[Zz]$", "", s)
+      } else if (grepl("[+-][0-9]{2}:?[0-9]{2}$", s)) {
+        m <- regmatches(s, regexpr("[+-][0-9]{2}:?[0-9]{2}$", s))
+        stripped[k] <- substr(s, 1L, nchar(s) - nchar(m))
+        sign_val <- if (substr(m, 1L, 1L) == "-") -1 else 1
+        digits <- gsub("[^0-9]", "", m)
+        hh <- as.integer(substr(digits, 1L, 2L))
+        mm <- as.integer(substr(digits, 3L, 4L))
+        if (hh > 23L || mm > 59L) {
+          stop(sprintf("`%s` contains a value that is not a date", arg), call. = FALSE)
+        }
+        offset_sec[k] <- sign_val * (hh * 3600 + mm * 60)
+      } else {
+        stripped[k] <- s
+      }
+    }
     parsed <- tryCatch(
-      as.POSIXct(x, tz = "UTC", tryFormats = c(
-        "%Y-%m-%dT%H:%M:%OS", "%Y-%m-%d %H:%M:%OS", "%Y-%m-%d %H:%M", "%Y-%m-%d"
+      as.POSIXct(stripped, tz = "UTC", tryFormats = c(
+        "%Y-%m-%dT%H:%M:%OS", "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%OS", "%Y-%m-%d %H:%M", "%Y-%m-%d"
       )),
       error = function(e) NA
     )
     if (anyNA(parsed)) {
       stop(sprintf("`%s` contains a value that is not a date", arg), call. = FALSE)
     }
-    return(as.double(parsed))
+    return(as.double(parsed) - offset_sec)
   }
   if (is.numeric(x)) {
-    return(as.double(x))
+    out <- as.double(x)
+    if (any(!is.finite(out))) {
+      stop(sprintf("`%s` must not contain NA or non-finite dates", arg), call. = FALSE)
+    }
+    return(out)
   }
   stop(sprintf(
     "`%s` must be POSIXct, Date, an ISO 8601 character vector, or numeric seconds since 1970",
@@ -147,6 +185,7 @@ as.data.frame.corehydro_ts <- function(x, ...) {
 
 #' @export
 `[.corehydro_ts` <- function(x, i) {
+  if (missing(i)) return(x)
   time_series(x$dates[i], x$values[i], x$interval)
 }
 

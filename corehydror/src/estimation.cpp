@@ -337,8 +337,16 @@ list ch_model_data_frame_(std::string model_json, doubles dataset) {
 // oracle-visible through Validate(), not through any numeric estimator surface.
 [[cpp11::register]]
 list ch_model_validate_(std::string model_json, doubles dataset) {
-    std::unique_ptr<models::ModelBase> model = build_spec_model(model_json, dataset);
-    models::ValidationResult result = model->validate();
+    models::spec::JsonValue parsed = models::spec::parse_json(model_json);
+    models::ValidationResult result;
+    if (parsed.value_or("type", "") == "bulletin17c") {
+        std::vector<double> data(dataset.begin(), dataset.end());
+        auto b17c = models::spec::build_bulletin17c_from_json(model_json, data);
+        result = b17c->validate();
+    } else {
+        std::unique_ptr<models::ModelBase> model = build_spec_model(model_json, dataset);
+        result = model->validate();
+    }
     writable::strings messages(static_cast<R_xlen_t>(result.validation_messages.size()));
     for (std::size_t i = 0; i < result.validation_messages.size(); ++i)
         messages[static_cast<R_xlen_t>(i)] = result.validation_messages[i];
@@ -357,10 +365,18 @@ list ch_model_validate_(std::string model_json, doubles dataset) {
 // dynamic_cast guard mirrors the C++ test runner's.
 [[cpp11::register]]
 doubles ch_model_simulate_(std::string model_json, doubles dataset, int sample_size, int seed) {
-    std::unique_ptr<models::ModelBase> model = build_spec_model(model_json, dataset);
-    // simulate_flat handles both ISimulatable<vector<double>> and the bivariate
-    // ISimulatable<Matrix2D> (flattened row-major) -- see its header note.
-    std::vector<double> draws = simulate_flat(model.get(), sample_size, seed);
+    models::spec::JsonValue parsed = models::spec::parse_json(model_json);
+    std::vector<double> draws;
+    if (parsed.value_or("type", "") == "bulletin17c") {
+        std::vector<double> data(dataset.begin(), dataset.end());
+        auto b17c = models::spec::build_bulletin17c_from_json(model_json, data);
+        draws = b17c->generate_random_values(sample_size, seed);
+    } else {
+        std::unique_ptr<models::ModelBase> model = build_spec_model(model_json, dataset);
+        // simulate_flat handles both ISimulatable<vector<double>> and the bivariate
+        // ISimulatable<Matrix2D> (flattened row-major) -- see its header note.
+        draws = simulate_flat(model.get(), sample_size, seed);
+    }
     writable::doubles out(static_cast<R_xlen_t>(draws.size()));
     for (std::size_t i = 0; i < draws.size(); ++i) out[static_cast<R_xlen_t>(i)] = draws[i];
     return out;

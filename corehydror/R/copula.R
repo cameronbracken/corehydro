@@ -236,7 +236,8 @@ copula_conditional_cdf <- function(cop, u, v) {
 #' @export
 copula_inverse_conditional_cdf <- function(cop, u, t) {
   check_copula(cop)
-  unname(copula_run(cop, "inverse_conditional_cdf", c(u, t)))
+  unname(copula_run(cop, "inverse_conditional_cdf",
+                    copula_pairs(u, t, "copula_inverse_conditional_cdf")))
 }
 
 #' Copula inverse CDF
@@ -249,7 +250,11 @@ copula_inverse_conditional_cdf <- function(cop, u, t) {
 #' @export
 copula_inverse_cdf <- function(cop, u, v) {
   check_copula(cop)
-  unname(copula_run(cop, "inverse_cdf", c(u, v)))
+  if (!is.numeric(u) || length(u) != 1L || !is.finite(u) ||
+      !is.numeric(v) || length(v) != 1L || !is.finite(v)) {
+    stop("`u` and `v` must each be a single finite number in copula_inverse_cdf()", call. = FALSE)
+  }
+  unname(copula_run(cop, "inverse_cdf", c(as.double(u), as.double(v))))
 }
 
 #' Copula tail dependence
@@ -284,7 +289,7 @@ copula_exceedance <- function(cop, u, v, type = c("and", "or")) {
   check_copula(cop)
   type <- match.arg(type)
   method <- if (type == "and") "exceedance_and" else "exceedance_or"
-  unname(copula_run(cop, method, c(u, v)))
+  unname(copula_run(cop, method, copula_pairs(u, v, "copula_exceedance")))
 }
 
 #' Copula theta bounds
@@ -334,9 +339,16 @@ copula_params <- function(cop) {
 #' @export
 copula_random <- function(cop, n, seed = NULL) {
   check_copula(cop)
+  if (!is.numeric(n) || length(n) != 1L || !is.finite(n) || n < 0 || n != trunc(n)) {
+    stop("`n` must be a single non-negative whole number", call. = FALSE)
+  }
+  if (!is.null(seed) && (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed) ||
+                         seed != trunc(seed))) {
+    stop("`seed` must be a single whole number or NULL", call. = FALSE)
+  }
   seed <- if (is.null(seed)) -1L else as.integer(seed)
   v <- copula_run(cop, "random", c(as.integer(n), seed))
-  matrix(unname(v), ncol = 2L)
+  matrix(unname(v), nrow = as.integer(n), ncol = 2L)
 }
 
 #' Copula log-likelihood

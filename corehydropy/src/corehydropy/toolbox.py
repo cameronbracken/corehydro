@@ -11,6 +11,7 @@ from importlib.resources import files
 import numpy as np
 
 from . import _core
+from ._json import dumps_spec
 from .distributions import Distribution, _as_spec
 
 __all__ = [
@@ -70,7 +71,7 @@ __all__ = [
 def _toolbox_run(group: str, method: str, data=None, options=None) -> dict:
     """Internal: one call into the shared runner."""
     vectors = [np.asarray(d, dtype=float).ravel().tolist() for d in (data or [])]
-    return _core.toolbox_run(group, method, vectors, json.dumps(options or {}))
+    return _core.toolbox_run(group, method, vectors, dumps_spec(options or {}))
 
 
 def _check_pair(x, y, x_name: str = "x", y_name: str = "y"):
@@ -373,11 +374,12 @@ def running_statistics(x, state: RunningStatistics | None = None) -> RunningStat
     if state is not None and not isinstance(state, RunningStatistics):
         raise TypeError("`state` must be a RunningStatistics from a previous call")
     xa = np.asarray(x, dtype=float).ravel()
-    options = {} if state is None else {
+    use_state = state is not None and np.isfinite(state.n) and state.n > 0
+    options = {} if not use_state else {
         "state": {"n": state.n, "m1": state.m1, "m2": state.m2, "m3": state.m3, "m4": state.m4,
                   "minimum": state.minimum, "maximum": state.maximum}
     }
-    method = "summary" if state is None else "running"
+    method = "summary" if not use_state else "running"
     r = _toolbox_run("statistics", method, [xa], options)
     return RunningStatistics(**dict(zip(r["names"], r["values"])))
 
@@ -440,7 +442,8 @@ def running_covariance(x, state: RunningCovariance | None = None) -> RunningCova
         raise ValueError("`x` must be a 2D array (observations in rows, variables in columns)")
     size = xa.shape[1]
     columns = [xa[:, j] for j in range(size)]
-    options = {} if state is None else {
+    use_state = state is not None and np.isfinite(state.n) and state.n > 0
+    options = {} if not use_state else {
         "state": {"n": state.n, "mean": list(map(float, state.mean)),
                   "covariance": [float(v) for row in state.covariance for v in row]}
     }
@@ -872,15 +875,18 @@ class LinearRegressionResult:
         """
         ncol = self._x.shape[1]
         raw = np.asarray(newdata, dtype=float)
-        if raw.ndim == 1 and ncol == 1:
-            # Unambiguous only for a single-predictor model: one value == one row, matching
-            # R's predict.corehydro_lm() (see regression.R). For ncol > 1, fall through to
-            # atleast_2d below, which turns [1, 2, 3] into a single row of 3 columns and is
-            # rejected by the shape check that follows -- an ambiguous bare vector must be an
-            # explicit 2D array instead.
+        if raw.ndim == 1:
+            if ncol != 1:
+                raise ValueError(
+                    f"`newdata` must be a 2D array with {ncol} columns for a multi-predictor model"
+                )
             nd = raw.reshape(-1, 1)
+        elif raw.ndim == 2:
+            nd = raw
+        elif raw.ndim == 0 and ncol == 1:
+            nd = raw.reshape(1, 1)
         else:
-            nd = np.atleast_2d(raw)
+            raise ValueError("`newdata` must be a 1D (for single predictor) or 2D array")
         if nd.shape[1] != ncol:
             raise ValueError(
                 f"`newdata` must have {ncol} column(s), matching the fitted predictors; "
@@ -932,6 +938,8 @@ def linear_regression(x, y, intercept: bool = True) -> LinearRegressionResult:
     xa = np.asarray(x, dtype=float)
     if xa.ndim == 1:
         xa = xa.reshape(-1, 1)
+    elif xa.ndim != 2:
+        raise ValueError("`x` must be a 1D or 2D array")
     ya = np.asarray(y, dtype=float).ravel()
     if ya.size != xa.shape[0]:
         raise ValueError(
@@ -1363,12 +1371,12 @@ def _trend_index(idx, what: str = "index") -> list[int]:
     in models.py); the spec and the C++ take 0-based. Unlike ``_mv_indices`` in mvdist.py, there
     is no upper bound (a trend's time index is not a fixed dimension count) and no
     no-duplicate check (predicting the same point twice is not an error)."""
-    arr = np.atleast_1d(np.asarray(idx))
-    if arr.size == 0:
+    arr = np.atleast_1d(np.asarray(idx)).ravel()
+    if arr.size == 0 or arr.dtype == bool:
         raise ValueError(f"`{what}` must be a non-empty numeric array")
     farr = arr.astype(float)
-    if np.any(np.isnan(farr)):
-        raise ValueError(f"`{what}` must be a non-empty numeric array")
+    if not np.all(np.isfinite(farr)):
+        raise ValueError(f"`{what}` must be a non-empty finite numeric array")
     if np.any(farr != np.trunc(farr)):
         raise ValueError(f"`{what}` must be whole numbers; got {farr[farr != np.trunc(farr)]}")
     return (farr.astype(int) - 1).tolist()
@@ -1607,6 +1615,8 @@ def gauss_jordan(a, b=None) -> dict:
         ba = np.asarray(b, dtype=float)
         if ba.ndim == 1:
             ba = ba.reshape(-1, 1)
+        elif ba.ndim != 2:
+            raise ValueError("`b` must be a 1D or 2D array")
         if ba.shape[0] != n:
             raise ValueError(f"`b` must have {n} rows, matching `a`; got {ba.shape[0]}")
     options = {"rows": int(n), "cols": int(n), "b_cols": int(ba.shape[1])}
@@ -1786,6 +1796,8 @@ def univariate_function(
     pa = np.atleast_1d(np.asarray(parameters, dtype=float))
     if pa.size == 0:
         raise ValueError("`parameters` must be a non-empty array")
+    if x is None:
+        raise ValueError("`x` is required")
     xa = np.atleast_1d(np.asarray(x, dtype=float))
     if xa.size == 0:
         raise ValueError("`x` must be a non-empty array")
@@ -2068,6 +2080,9 @@ def hypothesis_test(
             },
         )
         return dict(zip(r["names"], r["values"]))
+
+    if x is None:
+        raise ValueError(f'`x` is required for method "{method}"')
 
     if method == "linear_trend":
         xa = np.asarray(x, dtype=float).ravel()

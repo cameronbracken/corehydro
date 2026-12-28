@@ -104,6 +104,28 @@ inline int double_to_int(double v, const char* method) {
 // reaches today (GeneralizedNormal, the sole IStandardError distribution in the port, throws
 // for every method on parameter_covariance/quantile_variance because C# does); if a family
 // that distinguishes the branches is ever bound here, the method joins the args.
+inline DistResult run_dist_values(const std::string& spec_json, const std::string& method,
+                                  const std::vector<double>& args) {
+    JsonValue spec = models::spec::parse_json(spec_json);
+    std::unique_ptr<UnivariateDistributionBase> d = build_univariate(spec);
+    DistResult r;
+    if (method == "pdf" || method == "log_pdf" || method == "cdf" || method == "quantile") {
+        r.values.reserve(args.size());
+        for (double x : args) {
+            if (method == "pdf") r.values.push_back(d->pdf(x));
+            else if (method == "log_pdf") r.values.push_back(d->log_pdf(x));
+            else if (method == "cdf") r.values.push_back(d->cdf(x));
+            else r.values.push_back(d->inverse_cdf(x));
+        }
+        return r;
+    }
+    if (method == "log_likelihood") {
+        r.values = {d->log_likelihood(args)};
+        return r;
+    }
+    throw std::runtime_error("unknown distribution vector method: " + method);
+}
+
 inline DistResult run_dist(const std::string& spec_json, const std::string& method,
                            const std::string& args_json) {
     JsonValue spec = models::spec::parse_json(spec_json);
@@ -118,6 +140,14 @@ inline DistResult run_dist(const std::string& spec_json, const std::string& meth
             else if (method == "cdf") r.values.push_back(d->cdf(x));
             else r.values.push_back(d->inverse_cdf(x));
         }
+        return r;
+    }
+    if (method == "parameter_names") {
+        r.names = d->parameter_names();
+        return r;
+    }
+    if (method == "parameter_names_short_form") {
+        r.names = d->parameter_names_short_form();
         return r;
     }
     if (method == "moments") {
@@ -243,9 +273,11 @@ inline DistResult run_copula(const std::string& spec_json, const std::string& me
         return r;
     }
     if (method == "inverse_conditional_cdf") {
-        r.values = {c->inverse_conditional_cdf(
-            detail::arg_at(args, 0, "inverse_conditional_cdf"),
-            detail::arg_at(args, 1, "inverse_conditional_cdf"))};
+        auto ut = split_xy();
+        if (ut.first.empty())
+            throw std::runtime_error("copula method 'inverse_conditional_cdf' needs at least one (u, t) pair");
+        for (std::size_t i = 0; i < ut.first.size(); ++i)
+            r.values.push_back(c->inverse_conditional_cdf(ut.first[i], ut.second[i]));
         return r;
     }
     if (method == "tail_dependence") {
@@ -254,13 +286,19 @@ inline DistResult run_copula(const std::string& spec_json, const std::string& me
         return r;
     }
     if (method == "exceedance_or") {
-        r.values = {c->or_joint_exceedance_probability(detail::arg_at(args, 0, "exceedance_or"),
-                                                       detail::arg_at(args, 1, "exceedance_or"))};
+        auto uv = split_xy();
+        if (uv.first.empty())
+            throw std::runtime_error("copula method 'exceedance_or' needs at least one (u, v) pair");
+        for (std::size_t i = 0; i < uv.first.size(); ++i)
+            r.values.push_back(c->or_joint_exceedance_probability(uv.first[i], uv.second[i]));
         return r;
     }
     if (method == "exceedance_and") {
-        r.values = {c->and_joint_exceedance_probability(detail::arg_at(args, 0, "exceedance_and"),
-                                                        detail::arg_at(args, 1, "exceedance_and"))};
+        auto uv = split_xy();
+        if (uv.first.empty())
+            throw std::runtime_error("copula method 'exceedance_and' needs at least one (u, v) pair");
+        for (std::size_t i = 0; i < uv.first.size(); ++i)
+            r.values.push_back(c->and_joint_exceedance_probability(uv.first[i], uv.second[i]));
         return r;
     }
     if (method == "theta") { r.values = {c->theta()}; return r; }

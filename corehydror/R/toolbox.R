@@ -217,13 +217,15 @@ running_statistics <- function(x, state = NULL) {
   if (!is.null(state) && !inherits(state, "corehydro_running")) {
     stop("`state` must be a corehydro_running object from a previous call", call. = FALSE)
   }
-  opts <- if (is.null(state)) {
+  use_state <- !is.null(state) && is.numeric(state$n) && length(state$n) == 1L &&
+    is.finite(state$n) && state$n > 0
+  opts <- if (!use_state) {
     list()
   } else {
     list(state = list(n = state$n, m1 = state$m1, m2 = state$m2, m3 = state$m3, m4 = state$m4,
                       minimum = state$minimum, maximum = state$maximum))
   }
-  r <- toolbox_run("statistics", if (is.null(state)) "summary" else "running", list(x), opts)
+  r <- toolbox_run("statistics", if (!use_state) "summary" else "running", list(x), opts)
   structure(as.list(stats::setNames(r$values, r$names)), class = "corehydro_running")
 }
 
@@ -265,7 +267,9 @@ running_covariance <- function(x, state = NULL) {
   }
   size <- ncol(x)
   data <- lapply(seq_len(size), function(j) x[, j])
-  opts <- if (is.null(state)) {
+  use_state <- !is.null(state) && is.numeric(state$n) && length(state$n) == 1L &&
+    is.finite(state$n) && state$n > 0
+  opts <- if (!use_state) {
     list()
   } else {
     # spec_array() forces an array even at size == 1 (a one-variable accumulator): a bare
@@ -736,6 +740,28 @@ link_function <- function(type, ..., inner = NULL) {
   }
   type <- known[hit]
   params <- list(...)
+  if (length(params) > 0L && (is.null(names(params)) || any(!nzchar(names(params))))) {
+    stop("all link parameters passed via `...` must be named", call. = FALSE)
+  }
+  allowed_link_params <- list(
+    Identity = character(0), Log = character(0), Logit = character(0),
+    Probit = character(0), ComplementaryLogLog = character(0), FisherZ = character(0),
+    YeoJohnson = "lambda",
+    ASinH = c("gamma0", "scale", "epsilon", "delta"),
+    SES = "a",
+    LogSES = c("sigma0", "a", "lambda"),
+    LogASinH = c("sigma0", "log_scale", "epsilon", "delta"),
+    Centered = c("mu0", "scale")
+  )
+  allowed <- allowed_link_params[[type]]
+  bad <- setdiff(names(params), allowed)
+  if (length(bad) > 0L) {
+    stop(sprintf(
+      "unknown parameter(s) %s for link type \"%s\"; accepted: %s",
+      paste(bad, collapse = ", "), type,
+      if (length(allowed)) paste(allowed, collapse = ", ") else "(none)"
+    ), call. = FALSE)
+  }
   if (identical(type, "Centered") && is.null(inner)) {
     stop("link type \"Centered\" needs an `inner` link", call. = FALSE)
   }
@@ -811,8 +837,8 @@ print.corehydro_link <- function(x, ...) {
 # upper-bound and no-duplicate checks (a trend's time index is not bounded to a fixed dimension
 # count and repeating one to predict the same point twice is not an error).
 trend_index <- function(idx, what = "index") {
-  if (!is.numeric(idx) || length(idx) == 0L || anyNA(idx)) {
-    stop(sprintf("`%s` must be a non-empty numeric vector", what), call. = FALSE)
+  if (!is.numeric(idx) || length(idx) == 0L || any(!is.finite(idx))) {
+    stop(sprintf("`%s` must be a non-empty finite numeric vector", what), call. = FALSE)
   }
   if (any(idx != trunc(idx))) {
     stop(sprintf("`%s` must be whole numbers; got %s", what,
@@ -943,6 +969,9 @@ qr_solve <- function(a, b) {
   a_flat <- as.double(t(a))
   opts <- list(rows = as.integer(rows), cols = as.integer(cols))
   if (is.matrix(b)) {
+    if (!is.numeric(b)) {
+      stop("`b` must be numeric", call. = FALSE)
+    }
     if (nrow(b) != rows) {
       stop(sprintf("`b` must have %d rows, matching `a`; got %d", rows, nrow(b)), call. = FALSE)
     }
@@ -1091,6 +1120,24 @@ polynomial_eval <- function(coefficients, x, variant = c("standard", "reverse", 
 #' univariate_function("power", c(5, 2, 0, 3), 6)
 #' univariate_function("power", c(5, 2, 0, 3), 6, confidence_level = 0.75)
 #' @export
+normalize_function_spec <- function(spec) {
+  if (!is.list(spec)) return(spec)
+  out <- spec
+  if (!is.null(out$parameters)) out$parameters <- spec_array(as.double(out$parameters))
+  if (!is.null(out$weights)) out$weights <- spec_array(as.double(out$weights))
+  if (!is.null(out$functions) && is.list(out$functions)) {
+    out$functions <- spec_array(lapply(unname(out$functions), normalize_function_spec))
+  }
+  if (!is.null(out$template) && is.list(out$template)) {
+    out$template <- normalize_function_spec(out$template)
+  }
+  if (!is.null(out$parameter_sets) && is.list(out$parameter_sets)) {
+    out$parameter_sets <- spec_array(lapply(unname(out$parameter_sets),
+                                            function(p) spec_array(as.double(p))))
+  }
+  out
+}
+
 univariate_function <- function(type, parameters, x = NULL, inverse = FALSE, is_inverse = FALSE,
                                  confidence_level = NULL) {
   if (is.list(type)) {
@@ -1098,7 +1145,7 @@ univariate_function <- function(type, parameters, x = NULL, inverse = FALSE, is_
     if (!is.numeric(values) || length(values) == 0L) {
       stop("`x` must be a non-empty numeric vector", call. = FALSE)
     }
-    opts <- list(spec = type)
+    opts <- list(spec = normalize_function_spec(type))
     if (!is.null(confidence_level)) opts$confidence_level <- as.double(confidence_level)
     method <- if (isTRUE(inverse)) "inverse" else "evaluate"
     return(toolbox_run("functions", method, list(as.double(values)), opts)$values)
@@ -1120,7 +1167,7 @@ univariate_function <- function(type, parameters, x = NULL, inverse = FALSE, is_
   if (!is.numeric(x) || length(x) == 0L) {
     stop("`x` must be a non-empty numeric vector", call. = FALSE)
   }
-  opts <- list(parameters = as.double(parameters))
+  opts <- list(parameters = spec_array(as.double(parameters)))
   opts[["function"]] <- type
   if (identical(type, "power")) opts$is_inverse <- isTRUE(is_inverse)
   if (!is.null(confidence_level)) opts$confidence_level <- as.double(confidence_level)
@@ -1417,7 +1464,7 @@ paired_data_distributions <- function(distributions, x) {
     stop(sprintf("`distributions` must have length 1 or length(x) (%d); got %d",
                  length(x), length(distributions)), call. = FALSE)
   }
-  distributions
+  spec_array(unname(distributions))
 }
 
 #' Interpolate a paired x-y curve

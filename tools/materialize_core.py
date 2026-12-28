@@ -39,7 +39,7 @@ PAIRS: list[tuple[Path, Path]] = [
 
 
 def dirs_equal(a: Path, b: Path) -> bool:
-    if b.is_symlink() or not b.exists():
+    if b.is_symlink() or not b.exists() or not b.is_dir():
         return False
     cmp = filecmp.dircmp(a, b)
     if cmp.left_only or cmp.right_only or cmp.diff_files or cmp.funny_files:

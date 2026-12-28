@@ -85,10 +85,10 @@ def mcmc_sample(
     settings: dict = {"prng_seed": int(seed), "initialize": initialize}
     if iterations is not None:
         settings["iterations"] = int(iterations)
-        # The sampler requires warmup <= iterations / 2; when only iterations
-        # is given, follow the analysis wrappers' auto rule.
+        # The sampler requires warmup <= iterations / 2 (and SNIS requires warmup == 0);
+        # when only iterations is given, follow each sampler's auto rule.
         if warmup is None:
-            warmup = max(50, int(iterations) // 2)
+            warmup = 0 if sampler == "SNIS" else max(50, int(iterations) // 2)
     if warmup is not None:
         settings["warmup_iterations"] = int(warmup)
     if chains is not None:

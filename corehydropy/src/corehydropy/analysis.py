@@ -14,6 +14,7 @@ import json
 import numpy as np
 
 from .data import AnalysisData
+from ._json import dumps_spec
 from .models import Model
 from ._core import (
     analysis_b17c_run as _b17c_run,
@@ -65,7 +66,7 @@ def _analysis_input(data, build, expected_type=None, expected_subtype=None):
             "pass an AnalysisData frame through a model, e.g. "
             'univariate_analysis(model_univariate("Normal", data))'
         )
-    return json.dumps(build()), [float(v) for v in np.asarray(data).ravel()]
+    return dumps_spec(build()), [float(v) for v in np.asarray(data).ravel()]
 
 
 def _extended_data_block(data):
@@ -75,9 +76,17 @@ def _extended_data_block(data):
     an :class:`~corehydropy.data.AnalysisData` frame travels inline in the model spec, and the
     datasets map then carries nothing.
     """
+    if isinstance(data, Model):
+        raise TypeError(
+            "pass a plain numeric sequence or an AnalysisData frame, not a Model object"
+        )
     if isinstance(data, AnalysisData):
         return {"data_frame": data.spec}, {"data": []}
-    return {"dataset": "data"}, {"data": [float(v) for v in np.asarray(data).ravel()]}
+    return {"dataset": "data"}, {"data": [float(v) for v in np.asarray(data, dtype=float).ravel()]}
+
+
+def _as_float_list(values) -> list[float]:
+    return [float(v) for v in np.atleast_1d(np.asarray(values, dtype=float)).ravel()]
 
 
 def _extended_model_spec(data, distribution, expected_type):
@@ -145,7 +154,7 @@ def univariate_analysis(
         data, lambda: {"family": str(_require(distribution, "distribution")), "dataset": "data"},
         "univariate_distribution",
     )
-    ep = [] if exceedance_probabilities is None else [float(v) for v in exceedance_probabilities]
+    ep = [] if exceedance_probabilities is None else _as_float_list(exceedance_probabilities)
     return _univariate_run(
         model_json, values, sampler, int(iterations), int(output_length),
         float(credible_level), int(seed), ep, int(thinning_interval),
@@ -215,7 +224,7 @@ def bulletin17c_analysis(
         lambda: {"type": "bulletin17c", "family": "LogPearsonTypeIII", "dataset": "data"},
         "bulletin17c",
     )
-    ep = [] if exceedance_probabilities is None else [float(v) for v in exceedance_probabilities]
+    ep = [] if exceedance_probabilities is None else _as_float_list(exceedance_probabilities)
     return _b17c_run(
         model_json, values, uncertainty_method, int(output_length), int(seed),
         float(confidence_level), ep,
@@ -234,7 +243,7 @@ def _family_run_dispatch(
     expected_type, expected_subtype=None,
 ) -> dict:
     model_json, values = _analysis_input(data, build, expected_type, expected_subtype)
-    ep = [] if exceedance_probabilities is None else [float(v) for v in exceedance_probabilities]
+    ep = [] if exceedance_probabilities is None else _as_float_list(exceedance_probabilities)
     return _family_run(
         analysis_type, model_json, values, sampler, int(iterations), int(output_length),
         float(credible_level), int(seed), ep, int(thinning_interval), int(training_time_steps),
@@ -818,7 +827,7 @@ def estimation_diagnostics(
 
 
 def _extended(target: str, construct: dict, datasets: dict) -> dict:
-    return _extended_run(target, json.dumps(construct), json.dumps(datasets))
+    return _extended_run(target, dumps_spec(construct), dumps_spec(datasets))
 
 
 def composite_analysis(
@@ -889,7 +898,7 @@ def composite_analysis(
         "thinning_interval": int(thinning_interval),
     }
     if exceedance_probabilities is not None:
-        construct["exceedance_probabilities"] = [float(v) for v in exceedance_probabilities]
+        construct["exceedance_probabilities"] = _as_float_list(exceedance_probabilities)
     return _extended("CompositeAnalysis", construct, _datasets)
 
 
@@ -956,7 +965,7 @@ def spatial_gev_analysis(
         "thinning_interval": int(thinning_interval),
     }
     if exceedance_probabilities is not None:
-        construct["exceedance_probabilities"] = [float(v) for v in exceedance_probabilities]
+        construct["exceedance_probabilities"] = _as_float_list(exceedance_probabilities)
     return _extended("SpatialGEVAnalysis", construct, {"unused": [0]})
 
 
@@ -1052,8 +1061,8 @@ def bivariate_analysis(
             marginal_x_family, marginal_x_data, marginal_x_parameters,
             marginal_y_family, marginal_y_data, marginal_y_parameters, copula, estimation_method,
         ),
-        "xy_x": [float(v) for v in xy_x],
-        "xy_y": [float(v) for v in xy_y],
+        "xy_x": _as_float_list(xy_x),
+        "xy_y": _as_float_list(xy_y),
         "sampler": str(sampler),
         "iterations": int(iterations),
         "output_length": int(output_length),
@@ -1143,13 +1152,15 @@ def coincident_frequency_analysis(
     bivariate_analysis
     """
     resp = np.asarray(response, dtype=float)
+    if resp.ndim != 2:
+        raise ValueError(f"`response` must be a 2D matrix; got {resp.ndim}D array")
     construct = {
         "model": _bivariate_model(
             marginal_x_family, marginal_x_data, marginal_x_parameters,
             marginal_y_family, marginal_y_data, marginal_y_parameters, copula, estimation_method,
         ),
-        "x_values": [float(v) for v in x_values],
-        "y_values": [float(v) for v in y_values],
+        "x_values": _as_float_list(x_values),
+        "y_values": _as_float_list(y_values),
         "response_rows": int(resp.shape[0]),
         "response_cols": int(resp.shape[1]),
         "response": [float(v) for v in resp.ravel(order="C")],
@@ -1288,7 +1299,7 @@ def bootstrap_analysis(
         "replications": int(replications),
         "seed": int(seed),
         "alpha": float(alpha),
-        "probabilities": [float(v) for v in probabilities],
+        "probabilities": _as_float_list(probabilities),
     }
     if sample_size is not None:
         construct["sample_size"] = int(sample_size)

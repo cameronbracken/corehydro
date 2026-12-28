@@ -80,6 +80,10 @@ ch_model_log_likelihood_ <- function(model_json, dataset, params) {
   .Call(`_corehydror_ch_model_log_likelihood_`, model_json, dataset, params)
 }
 
+ch_model_parameters_ <- function(model_json, dataset) {
+  .Call(`_corehydror_ch_model_parameters_`, model_json, dataset)
+}
+
 ch_threshold_diagnostics_ <- function(data, method, u_min, u_max, n_thresholds, confidence_level) {
   .Call(`_corehydror_ch_threshold_diagnostics_`, data, method, u_min, u_max, n_thresholds, confidence_level)
 }
@@ -166,6 +170,10 @@ ch_cr_dependency_change_ <- function(comp_targets, comp_params_list, minimum_of_
 
 ch_dist_spec_run_ <- function(spec_json, method, args_json) {
   .Call(`_corehydror_ch_dist_spec_run_`, spec_json, method, args_json)
+}
+
+ch_dist_spec_eval_ <- function(spec_json, method, args) {
+  .Call(`_corehydror_ch_dist_spec_eval_`, spec_json, method, args)
 }
 
 ch_copula_run_ <- function(spec_json, method, args_json) {

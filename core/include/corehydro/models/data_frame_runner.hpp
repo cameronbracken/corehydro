@@ -128,6 +128,11 @@ struct ModelLogLikelihood {
 inline ModelLogLikelihood model_log_likelihood(const std::string& model_json,
                                                const std::vector<double>& dataset,
                                                const std::vector<double>& params) {
+    spec::JsonValue parsed = spec::parse_json(model_json);
+    if (parsed.value_or("type", "") == "bulletin17c") {
+        throw std::invalid_argument(
+            "Bulletin 17C is a method-of-moments (GMM) model and has no log-likelihood");
+    }
     std::unique_ptr<ModelBase> model = spec::build_model_from_json(model_json, dataset);
 
     std::vector<double> p = params;
@@ -146,6 +151,23 @@ inline ModelLogLikelihood model_log_likelihood(const std::string& model_json,
     out.prior = model->prior_log_likelihood(p);
     out.parameters = p;
     return out;
+}
+
+inline std::vector<double> model_parameters(const std::string& model_json,
+                                            const std::vector<double>& dataset) {
+    spec::JsonValue parsed = spec::parse_json(model_json);
+    if (parsed.value_or("type", "") == "bulletin17c") {
+        auto model = spec::build_bulletin17c_from_json(model_json, dataset);
+        std::vector<double> p;
+        p.reserve(model->parameters().size());
+        for (const ModelParameter& mp : model->parameters()) p.push_back(mp.value());
+        return p;
+    }
+    std::unique_ptr<ModelBase> model = spec::build_model_from_json(model_json, dataset);
+    std::vector<double> p;
+    p.reserve(model->parameters().size());
+    for (const ModelParameter& mp : model->parameters()) p.push_back(mp.value());
+    return p;
 }
 
 // --- Threshold diagnostics ------------------------------------------------------------------

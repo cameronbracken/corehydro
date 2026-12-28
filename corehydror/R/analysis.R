@@ -495,7 +495,7 @@ extended_data_block <- function(data) {
   if (inherits(data, "corehydro_data")) {
     return(list(model = list(data_frame = unclass(data)), datasets = list(data = numeric(0))))
   }
-  list(model = list(dataset = "data"), datasets = list(data = as.double(data)))
+  list(model = list(dataset = "data"), datasets = list(data = spec_array(as.double(data))))
 }
 
 # Internal: the model half of an extended-analysis construct whose model is a single univariate
@@ -508,7 +508,7 @@ extended_model_spec <- function(data, distribution, expected_type) {
         "this analysis takes a %s model, but was given a %s model", expected_type, actual
       ), call. = FALSE)
     }
-    datasets <- list(data = if (length(data$dataset)) data$dataset else numeric(0))
+    datasets <- list(data = if (length(data$dataset)) spec_array(as.double(data$dataset)) else numeric(0))
     return(list(model = data$spec, datasets = datasets))
   }
   block <- extended_data_block(data)
@@ -548,7 +548,7 @@ composite_analysis <- function(data, families, composite_type = "CompetingRisks"
     seed = as.integer(seed), thinning_interval = as.integer(thinning_interval)
   )
   if (!is.null(exceedance_probabilities)) {
-    construct$exceedance_probabilities <- as.double(exceedance_probabilities)
+    construct$exceedance_probabilities <- spec_array(as.double(exceedance_probabilities))
   }
   .ch_extended_run("CompositeAnalysis", construct, block$datasets)
 }
@@ -575,7 +575,12 @@ spatial_gev_analysis <- function(coordinates, at_site_data, cross_validation = F
                                  credible_level = 0.90, seed = 12345L, number_of_chains = 4L,
                                  exceedance_probabilities = NULL, thinning_interval = -1L) {
   to_rows <- function(m) {
-    if (is.matrix(m)) lapply(seq_len(nrow(m)), function(i) as.double(m[i, ])) else lapply(m, as.double)
+    rows <- if (is.matrix(m)) {
+      lapply(seq_len(nrow(m)), function(i) spec_array(as.double(m[i, ])))
+    } else {
+      lapply(unname(m), function(r) spec_array(as.double(r)))
+    }
+    spec_array(rows)
   }
   construct <- list(
     model = list(
@@ -587,7 +592,7 @@ spatial_gev_analysis <- function(coordinates, at_site_data, cross_validation = F
     seed = as.integer(seed), thinning_interval = as.integer(thinning_interval)
   )
   if (!is.null(exceedance_probabilities)) {
-    construct$exceedance_probabilities <- as.double(exceedance_probabilities)
+    construct$exceedance_probabilities <- spec_array(as.double(exceedance_probabilities))
   }
   .ch_extended_run("SpatialGEVAnalysis", construct, list(unused = 0))
 }
@@ -600,12 +605,12 @@ spatial_gev_analysis <- function(coordinates, at_site_data, cross_validation = F
     type = "bivariate", copula = as.character(copula),
     estimation_method = as.character(estimation_method),
     marginal_x = list(
-      family = as.character(marginal_x_family), data = as.double(marginal_x_data),
-      parameter_values = as.double(marginal_x_parameters)
+      family = as.character(marginal_x_family), data = spec_array(as.double(marginal_x_data)),
+      parameter_values = spec_array(as.double(marginal_x_parameters))
     ),
     marginal_y = list(
-      family = as.character(marginal_y_family), data = as.double(marginal_y_data),
-      parameter_values = as.double(marginal_y_parameters)
+      family = as.character(marginal_y_family), data = spec_array(as.double(marginal_y_data)),
+      parameter_values = spec_array(as.double(marginal_y_parameters))
     )
   )
 }
@@ -638,7 +643,7 @@ bivariate_analysis <- function(marginal_x_family, marginal_x_data, marginal_x_pa
       marginal_x_family, marginal_x_data, marginal_x_parameters,
       marginal_y_family, marginal_y_data, marginal_y_parameters, copula, estimation_method
     ),
-    xy_x = as.double(xy_x), xy_y = as.double(xy_y), sampler = as.character(sampler),
+    xy_x = spec_array(as.double(xy_x)), xy_y = spec_array(as.double(xy_y)), sampler = as.character(sampler),
     iterations = as.integer(iterations), output_length = as.integer(output_length),
     number_of_chains = as.integer(number_of_chains), credible_level = as.double(credible_level),
     seed = as.integer(seed), thinning_interval = as.integer(thinning_interval)
@@ -675,9 +680,9 @@ coincident_frequency_analysis <- function(marginal_x_family, marginal_x_data, ma
       marginal_x_family, marginal_x_data, marginal_x_parameters,
       marginal_y_family, marginal_y_data, marginal_y_parameters, copula, estimation_method
     ),
-    x_values = as.double(x_values), y_values = as.double(y_values),
+    x_values = spec_array(as.double(x_values)), y_values = spec_array(as.double(y_values)),
     response_rows = as.integer(nrow(response)), response_cols = as.integer(ncol(response)),
-    response = as.double(as.vector(t(response))), number_of_bins = as.integer(number_of_bins),
+    response = spec_array(as.double(as.vector(t(response)))), number_of_bins = as.integer(number_of_bins),
     sampler = as.character(sampler), iterations = as.integer(iterations),
     output_length = as.integer(output_length), number_of_chains = as.integer(number_of_chains),
     credible_level = as.double(credible_level), seed = as.integer(seed),
@@ -706,8 +711,8 @@ rating_curve_analysis <- function(stage, discharge, segments = 1L, stage_bins = 
                                   seed = 12345L, number_of_chains = 4L, thinning_interval = -1L) {
   construct <- list(
     model = list(
-      type = "rating_curve", segments = as.integer(segments), stage = as.double(stage),
-      discharge = as.double(discharge)
+      type = "rating_curve", segments = as.integer(segments),
+      stage = spec_array(as.double(stage)), discharge = spec_array(as.double(discharge))
     ),
     sampler = as.character(sampler), iterations = as.integer(iterations),
     output_length = as.integer(output_length), number_of_chains = as.integer(number_of_chains),
@@ -744,10 +749,11 @@ bootstrap_analysis <- function(data, distribution, probabilities,
   construct <- list(
     model = list(family = as.character(distribution), dataset = "data"),
     estimation_method = as.character(estimation_method), replications = as.integer(replications),
-    seed = as.integer(seed), alpha = as.double(alpha), probabilities = as.double(probabilities)
+    seed = as.integer(seed), alpha = as.double(alpha),
+    probabilities = spec_array(as.double(probabilities))
   )
   if (!is.null(sample_size)) construct$sample_size <- as.integer(sample_size)
-  .ch_extended_run("BootstrapAnalysis", construct, list(data = as.double(data)))
+  .ch_extended_run("BootstrapAnalysis", construct, list(data = spec_array(as.double(data))))
 }
 
 #' Prior predictive check

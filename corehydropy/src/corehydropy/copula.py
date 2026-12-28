@@ -13,6 +13,7 @@ import json
 import numpy as np
 
 from . import _core
+from ._json import dumps_spec
 from .distributions import Distribution, _single_number
 
 __all__ = ["Copula", "copula_fit", "copula_names"]
@@ -124,7 +125,7 @@ class Copula:
         self._df = None if df is None else float(df)
         self._margin_x = margin_x
         self._margin_y = margin_y
-        self._spec = json.dumps(spec)
+        self._spec = dumps_spec(spec)
 
     @classmethod
     def _from_spec(cls, family, spec_json, theta, df=None, margin_x=None, margin_y=None) -> "Copula":
@@ -182,7 +183,7 @@ class Copula:
         return f"Copula({self._family}(theta = {self._theta:g}{extra}))"
 
     def _run(self, method, args=()):
-        res = _core.copula_run(self._spec, method, json.dumps([float(a) for a in args]))
+        res = _core.copula_run(self._spec, method, dumps_spec([float(a) for a in args]))
         return res["values"], res["names"]
 
     # -- density, distribution, and inverse ------------------------------------------------
@@ -225,10 +226,11 @@ class Copula:
         vals, _ = self._run("conditional_cdf", args)
         return float(vals[0]) if scalar else np.asarray(vals)
 
-    def inverse_conditional_cdf(self, u: float, t: float) -> float:
+    def inverse_conditional_cdf(self, u, t):
         """Invert the forward conditional CDF with respect to its second variate."""
-        vals, _ = self._run("inverse_conditional_cdf", [float(u), float(t)])
-        return float(vals[0])
+        args, scalar = _pairs(u, t, "inverse_conditional_cdf")
+        vals, _ = self._run("inverse_conditional_cdf", args)
+        return float(vals[0]) if scalar else np.asarray(vals)
 
     def inverse_cdf(self, u: float, v: float):
         """Copula inverse CDF.
@@ -243,7 +245,9 @@ class Copula:
         numpy.ndarray
             Length two.
         """
-        vals, _ = self._run("inverse_cdf", [float(u), float(v)])
+        u_v = _single_number(u, "`u` must be a single finite number")
+        v_v = _single_number(v, "`v` must be a single finite number")
+        vals, _ = self._run("inverse_cdf", [u_v, v_v])
         return np.asarray(vals)
 
     # -- dependence and bounds ---------------------------------------------------------------
@@ -259,7 +263,7 @@ class Copula:
         values, names = self._run("tail_dependence")
         return dict(zip(names, values))
 
-    def exceedance(self, u: float, v: float, type: str = "and") -> float:
+    def exceedance(self, u, v, type: str = "and"):
         """Joint exceedance probability.
 
         The probability that both variables exceed their thresholds, ``P(U > u, V > v)``
@@ -268,22 +272,23 @@ class Copula:
 
         Parameters
         ----------
-        u, v : float
-            Scalars in ``(0, 1)``.
+        u, v : float or array-like
+            Values in ``(0, 1)``.
         type : {"and", "or"}, default "and"
             ``"and"`` for the joint (both-exceed) probability, ``"or"`` for the union
             (either-exceeds) probability.
 
         Returns
         -------
-        float
-            A single value in ``[0, 1]``.
+        float or numpy.ndarray
+            One value per recycled ``(u, v)`` pair; a scalar when both `u` and `v` are scalars.
         """
         if type not in ("and", "or"):
             raise ValueError('`type` must be "and" or "or"')
         method = "exceedance_and" if type == "and" else "exceedance_or"
-        vals, _ = self._run(method, [float(u), float(v)])
-        return float(vals[0])
+        args, scalar = _pairs(u, v, "exceedance")
+        vals, _ = self._run(method, args)
+        return float(vals[0]) if scalar else np.asarray(vals)
 
     def bounds(self) -> dict:
         """The valid range of the dependence parameter for this copula's family.
@@ -456,7 +461,7 @@ def copula_fit(family: str, x, y, method: str = "mpl", margin_x=None, margin_y=N
         fit["margin_x"] = mx_spec
     if my_spec is not None:
         fit["margin_y"] = my_spec
-    spec_json = json.dumps({"family": family, "fit": fit})
+    spec_json = dumps_spec({"family": family, "fit": fit})
 
     # One "parameters" call carries theta and, for StudentT, df -- the estimation runs once per
     # runner call, so asking for them separately would refit the copula twice.
@@ -472,6 +477,8 @@ def copula_fit(family: str, x, y, method: str = "mpl", margin_x=None, margin_y=N
         if m is None:
             return None
         if method != "mle" and isinstance(m, Distribution):
+            return m
+        if isinstance(m, Distribution) and m.is_composite:
             return m
         fam = m if isinstance(m, str) else m.family
         vals = _core.copula_run(spec_json, f"marginal_{which}_parameters", "[]")["values"]

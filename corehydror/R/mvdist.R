@@ -22,8 +22,8 @@ check_mvdist <- function(mv) {
 # the C++ take 0-based. A fractional index is rejected rather than truncated, and duplicates are
 # rejected here so the message names the argument (the C++ validate_indices rejects them too).
 mv_indices <- function(idx, n, what) {
-  if (!is.numeric(idx) || length(idx) == 0L || anyNA(idx)) {
-    stop(sprintf("`%s` must be a non-empty numeric vector of dimension indices", what),
+  if (!is.numeric(idx) || length(idx) == 0L || any(!is.finite(idx))) {
+    stop(sprintf("`%s` must be a non-empty numeric vector of finite dimension indices", what),
          call. = FALSE)
   }
   if (any(idx != trunc(idx))) {
@@ -427,14 +427,22 @@ mvdist_conditional <- function(mv, given, values) {
 mvdist_random <- function(mv, n, seed = NULL, method = c("random", "latin_hypercube")) {
   check_mvdist(mv)
   method <- match.arg(method)
+  if (!is.numeric(n) || length(n) != 1L || !is.finite(n) || n < 0 || n != trunc(n)) {
+    stop("`n` must be a single non-negative whole number", call. = FALSE)
+  }
   if (identical(method, "latin_hypercube") && is.null(seed)) {
     stop("`seed` is required for method = \"latin_hypercube\"; there is no clock-seeded ",
          "Latin hypercube draw upstream", call. = FALSE)
   }
+  if (!is.null(seed) && (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed) ||
+                         seed != trunc(seed))) {
+    stop("`seed` must be a single whole number or NULL", call. = FALSE)
+  }
   seed <- if (is.null(seed)) -1L else as.integer(seed)
   m <- if (identical(method, "latin_hypercube")) "random_lhs" else "random"
   v <- mvdist_run(mv, m, c(as.integer(n), seed))$values
-  matrix(unname(v), nrow = as.integer(n), byrow = TRUE)
+  d <- mvdist_dimension(mv)
+  matrix(unname(v), nrow = as.integer(n), ncol = d, byrow = TRUE)
 }
 
 #' Family-specific multivariate parameters
