@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Root Finding/Brent.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Root Finding/Brent.cs @ 7e8e8d1
 //
 // Brent's method for root finding (Sprott, "Numerical Recipes ... in Basic", 1991).
 #pragma once
@@ -99,6 +99,27 @@ inline double solve(const std::function<double(double)>& f, double lower_bound,
     if (!solution_found && report_failure)
         throw std::runtime_error("Brent's method failed to find root.");
     return solution_found ? root : b;
+}
+
+// Bracket the root by expanding outward (mirrors Brent.Bracket @ 7e8e8d1).
+inline bool bracket(const std::function<double(double)>& f, double& lower_bound,
+                    double& upper_bound, double& f1, double& f2, int max_iterations = 10) {
+    constexpr double kFactor = 1.6;
+    if (lower_bound == upper_bound) throw std::runtime_error("Bad initial range in bracket.");
+    f1 = f(lower_bound);
+    f2 = f(upper_bound);
+
+    for (int j = 0; j < max_iterations; ++j) {
+        if (f1 * f2 < 0.0) return true;
+        if (std::fabs(f1) < std::fabs(f2)) {
+            lower_bound += kFactor * (lower_bound - upper_bound);
+            f1 = f(lower_bound);
+        } else {
+            upper_bound += kFactor * (upper_bound - lower_bound);
+            f2 = f(upper_bound);
+        }
+    }
+    return false;
 }
 
 }  // namespace corehydro::numerics::math::rootfinding

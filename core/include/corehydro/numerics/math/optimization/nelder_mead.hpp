@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "corehydro/numerics/math/optimization/support/optimization_status.hpp"
+#include "corehydro/numerics/sampling/mersenne_twister.hpp"
 
 namespace corehydro::numerics::math::optimization {
 
@@ -42,6 +43,9 @@ class NelderMead {
     int max_iterations = 10000;
     double relative_tolerance = 1E-8;
     double absolute_tolerance = 1E-8;
+    bool enable_start_point_probe = false;
+    int start_point_probe_count = 10;
+    double start_point_probe_radius = 1E-3;
     bool* cancel = nullptr;
 
     void maximize() {
@@ -155,6 +159,36 @@ class NelderMead {
             for (int j = 0; j < D; ++j) PT[j] = p[i][j];
             f[i] = evaluate(PT);
             if (cancel && *cancel) return;
+        }
+
+        // Start-point optimality probe (mirrors NelderMead.cs @ 7e8e8d1 lines 212-246).
+        if (enable_start_point_probe && start_point_probe_count > 0) {
+            sampling::MersenneTwister rng(12345);
+            std::vector<double> z(D);
+            double f0 = f[0];
+            bool found_meaningful_improvement = false;
+
+            for (int k = 0; k < start_point_probe_count && !(cancel && *cancel); ++k) {
+                for (int j = 0; j < D; ++j) {
+                    double scale = std::max(1.0, std::fabs(initial_[j]));
+                    double step = (2.0 * rng.next_double() - 1.0) * start_point_probe_radius * scale;
+                    z[j] = repair(initial_[j] + step, lower_[j], upper_[j]);
+                }
+
+                double fz = evaluate(z);
+                if (cancel && *cancel) return;
+
+                bool converged_small_change = converged(f0, fz);
+                if (!converged_small_change && fz < f0) {
+                    found_meaningful_improvement = true;
+                    break;
+                }
+            }
+
+            if (!found_meaningful_improvement) {
+                status_ = OptimizationStatus::Success;
+                return;
+            }
         }
 
         while (iterations_ < max_iterations) {

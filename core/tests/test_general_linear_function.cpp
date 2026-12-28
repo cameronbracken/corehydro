@@ -2,7 +2,7 @@
 // f(x) = beta_0 + beta_1*x_1 + ... + beta_p*x_p.
 //
 // Oracles transcribed from upstream/RMC-BestFit/src/RMC.BestFit.Tests/Univariate/TrendFunctions/
-// GeneralLinearFunctionTests.cs @ fc28c0c -- every test method exercising ported surface, values
+// GeneralLinearFunctionTests.cs @ 0d478ef -- every test method exercising ported surface, values
 // unaltered.
 //
 // This is a structural/behavioral internal-support port (like test_trend_functions.cpp), so the
@@ -257,15 +257,13 @@ void predict_with_covariates_wrong_length_throws() {
     CHECK_THROWS(model.predict_with_covariates(std::vector<double>{5.0}));
 }
 
-// Test_PredictWithCovariates_NullOrEmpty_ReturnsIntercept
-void predict_with_covariates_null_or_empty_returns_intercept() {
+// Test_PredictWithCovariates_NullOrEmpty_Throws (BestFit v2.0.1: covariate trends require covariates)
+void predict_with_covariates_null_or_empty_throws() {
     Matrix covariates(Matrix2D{{1.0}});  // 1 covariate defined
     GeneralLinearFunction model("Location", covariates);
     model.parameters()[0].set_value(100.0);
 
-    // Null or empty returns intercept (design decision to be lenient); null maps to empty
-    double result = model.predict_with_covariates({});
-    CHECK_NEAR(result, 100.0, 1e-10);
+    CHECK_THROWS(model.predict_with_covariates({}));
 }
 
 // Test_PredictWithCovariates_SpatialPrediction
@@ -449,7 +447,7 @@ int main() {
     predict_with_covariates_no_covariates_model_returns_intercept();
     predict_with_covariates_correct_linear_combination();
     predict_with_covariates_wrong_length_throws();
-    predict_with_covariates_null_or_empty_returns_intercept();
+    predict_with_covariates_null_or_empty_throws();
     predict_with_covariates_spatial_prediction();
 
     // Clone

@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/TrendFunctions/GeneralLinearFunction.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/TrendFunctions/GeneralLinearFunction.cs @ 0d478ef
 //
 // General linear function for covariate modeling:
 //   f(x) = beta_0 + beta_1*x_1 + beta_2*x_2 + ... + beta_p*x_p
@@ -248,9 +248,9 @@ class GeneralLinearFunction final : public ITrendModel {
     // --- PredictWithCovariates ---
     // Evaluates the linear function using provided covariate values directly: useful for
     // spatial prediction at ungauged locations where covariate values are known but there
-    // is no corresponding row in the stored covariate matrix. An empty vector (the C#
-    // null-or-empty case) returns the intercept; a length mismatch with
-    // number_of_covariates() throws.
+    // is no corresponding row in the stored covariate matrix. When number_of_covariates() > 0,
+    // an empty vector (the C# null-or-empty case) or a length mismatch throws
+    // std::invalid_argument (BestFit v2.0.1).
     double predict_with_covariates(const std::vector<double>& covariates) const {
         double result = parameters_[0].value();  // Intercept
 
@@ -259,10 +259,12 @@ class GeneralLinearFunction final : public ITrendModel {
             return result;
         }
 
-        // Validate covariate vector (the C# `covariates == null` case collapses into the
-        // empty case)
+        // A covariate trend cannot be evaluated without its covariates; a silent
+        // intercept-only value would misrepresent the fitted trend (BestFit v2.0.1).
         if (covariates.empty()) {
-            return result;
+            throw std::invalid_argument(
+                "The trend has " + std::to_string(number_of_covariates()) +
+                " covariate(s); covariate values are required to evaluate it.");
         }
 
         if (static_cast<int>(covariates.size()) != number_of_covariates()) {

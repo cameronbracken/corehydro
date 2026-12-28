@@ -55,6 +55,14 @@ inline double clamped_log10(double x) {
     return std::log10(x);
 }
 
+// Computes log(1 + x) without cancellation near zero (mirrors Tools.Log1p, Tools.cs @ 7e8e8d1).
+inline double log1p(double x) {
+    if (std::fabs(x) > 1e-4) return std::log(1.0 + x);
+    // Series/compensated form for small x (exact match to Tools.cs @ 7e8e8d1).
+    double y = 1.0 + x;
+    return std::log(y) - ((y - 1.0) - x) / y;
+}
+
 // Computes exp(x) - 1 without cancellation near zero and with explicit finite boundaries.
 inline double expm1(double x) {
     const double u = std::exp(x);
@@ -172,6 +180,30 @@ inline double distance(const std::vector<double>& x, const std::vector<double>& 
         d += dx * dx;
     }
     return std::sqrt(d);
+}
+
+// Log-sum-exponential for two values (mirrors Tools.LogSumExp(double, double) @ 7e8e8d1).
+inline double log_sum_exp(double u, double v) {
+    double max_val = std::max(u, v);
+    if (std::isinf(max_val) && max_val < 0.0) return -std::numeric_limits<double>::infinity();
+    return max_val + std::log(std::exp(u - max_val) + std::exp(v - max_val));
+}
+
+// Log-sum-exponential for a list of values (mirrors Tools.LogSumExp(IList<double>) @ 7e8e8d1).
+inline double log_sum_exp(const std::vector<double>& values) {
+    if (values.empty()) return std::numeric_limits<double>::quiet_NaN();
+    double max_val = values[0];
+    for (std::size_t i = 1; i < values.size(); ++i) {
+        if (std::isnan(values[i])) return std::numeric_limits<double>::quiet_NaN();
+        if (values[i] > max_val) max_val = values[i];
+    }
+    if (std::isnan(max_val)) return std::numeric_limits<double>::quiet_NaN();
+    if (std::isinf(max_val) && max_val < 0.0) return -std::numeric_limits<double>::infinity();
+    double sum = 0.0;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        sum += std::exp(values[i] - max_val);
+    }
+    return max_val + std::log(sum);
 }
 
 }  // namespace corehydro::numerics

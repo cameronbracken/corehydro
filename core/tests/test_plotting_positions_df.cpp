@@ -440,7 +440,6 @@ static void test_plotting_positions_example5_bootstrap_sample_ties_are_separated
 
     const int higher_value_index = 1975;
     const int lower_value_index = 1998;
-    const double expected_center = 0.97714285714285709;
 
     const ExactData* higher_value_event = nullptr;
     const ExactData* lower_value_event = nullptr;
@@ -455,8 +454,10 @@ static void test_plotting_positions_example5_bootstrap_sample_ties_are_separated
 
     CHECK_TRUE(higher_value_event->value() > lower_value_event->value());
     CHECK_TRUE(higher_value_event->plotting_position() < lower_value_event->plotting_position());
-    CHECK_NEAR((higher_value_event->plotting_position() + lower_value_event->plotting_position()) / 2.0,
-              expected_center, 1E-15);
+    // BestFit v2.0.1: explicit values below covering thresholds remain observed
+    // (PlottingPositionTests.cs @ 0d478ef lines 536-537).
+    CHECK_NEAR(higher_value_event->plotting_position(), 0.97, 1E-15);
+    CHECK_NEAR(lower_value_event->plotting_position(), 0.99, 1E-15);
 
     for (std::size_t i = 1; i < positions.size(); i++) {
         CHECK_TRUE(!corehydro::numerics::utilities::almost_equals(positions[i - 1], positions[i]));

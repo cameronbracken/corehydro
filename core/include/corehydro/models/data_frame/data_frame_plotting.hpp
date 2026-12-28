@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataFrame.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataFrame.cs @ 0d478ef
 // (the "Plotting Positions" region)
 //
 // Out-of-line definitions of DataFrame::calculate_plotting_positions() and
@@ -264,6 +264,26 @@ inline void ensure_distinct_plotting_positions(std::vector<Data*>& explicit_data
 
 }  // namespace detail
 
+// BestFit v2.0.1 refresh helpers: series replacement recalculates lambda (for ExactSeries)
+// and plotting positions when the frame validates; interactive edits defer plotting positions
+// only when the threshold series is transiently invalid.
+inline void DataFrame::refresh_after_series_replacement(bool recalculate_lambda) {
+    if (recalculate_lambda) calculate_lambda();
+    if (!validate().is_valid) {
+        ++plotting_position_version_;
+        return;
+    }
+    recalculate_plotting_positions_after_edit();
+}
+
+inline void DataFrame::recalculate_plotting_positions_after_edit() {
+    try {
+        calculate_plotting_positions();
+    } catch (const std::runtime_error&) {
+        if (threshold_series_.validate().is_valid) throw;
+    }
+}
+
 // Provides plotting positions for censored data using the Hirsch-Stedinger plotting
 // position formula (C# CalculatePlottingPositions). See the file header for the BestFit
 // v2.0.0 ARRANGE2/PPLOT2/PLPOS rewrite summary and the validation/tie-ordering notes.
@@ -363,6 +383,10 @@ inline void DataFrame::calculate_plotting_positions() {
             detail::find_threshold_for_plotting(thresholds_by_index, source->index());
         double threshold_value =
             threshold != nullptr ? threshold->value() : -std::numeric_limits<double>::infinity();
+        // BestFit v2.0.1: an explicit magnitude is observed even below its covering
+        // perception threshold (C# DataFrame.cs line 1453).
+        if (source->value() < threshold_value)
+            threshold_value = -std::numeric_limits<double>::infinity();
         threshold_level_set.insert(threshold_value);
         observations.push_back(
             {source, threshold_value, static_cast<int>(i), source->value() >= threshold_value});
