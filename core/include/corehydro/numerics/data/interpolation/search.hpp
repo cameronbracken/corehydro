@@ -305,7 +305,7 @@ inline int hunt(double x_value, const paired_data::OrderedPairedData& data, int 
         int inc = 1;
         if ((x_value >= data[xlo].x) == ascnd) {
             xhi = xlo + 1;
-            while ((x_value >= data[xhi].x) == ascnd) {
+            while (xhi <= n && (x_value >= data[xhi].x) == ascnd) {
                 xlo = xhi;
                 inc += inc;
                 xhi = xlo + inc;
@@ -370,7 +370,7 @@ inline int hunt(double x_value, const std::vector<paired_data::Ordinate>& ordina
         int inc = 1;
         if ((x_value >= ordinates[static_cast<std::size_t>(xlo)].x) == ascnd) {
             xhi = xlo + 1;
-            while ((x_value >= ordinates[static_cast<std::size_t>(xhi)].x) == ascnd) {
+            while (xhi <= n && (x_value >= ordinates[static_cast<std::size_t>(xhi)].x) == ascnd) {
                 xlo = xhi;
                 inc += inc;
                 xhi = xlo + inc;

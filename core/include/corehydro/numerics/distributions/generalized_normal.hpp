@@ -162,7 +162,7 @@ class GeneralizedNormal : public UnivariateDistributionBase,
     }
 
     // C# SetParameters(IList<double>) (line 310).
-    void set_parameters(const std::vector<double>& p) override {
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
         set_parameters(p[0], p[1], p[2]);
     }
 

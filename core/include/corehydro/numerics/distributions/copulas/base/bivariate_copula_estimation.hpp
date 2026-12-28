@@ -135,6 +135,8 @@ inline void mle(BivariateCopula& copula, const std::vector<double>& sample_data_
         lowers(static_cast<std::size_t>(total_params)), uppers(static_cast<std::size_t>(total_params));
 
     // Get ranks and plotting positions for initial MPL estimate.
+    if (sample_data_x.size() != sample_data_y.size())
+        throw std::invalid_argument("Sample data vectors X and Y must have the same length.");
     auto rank1 = corehydro::numerics::data::ranks_in_place(sample_data_x);
     auto rank2 = corehydro::numerics::data::ranks_in_place(sample_data_y);
     for (std::size_t i = 0; i < rank1.size(); ++i) {

@@ -21,6 +21,8 @@ namespace corehydro::numerics::math::special {
 // term): coefficients[n-1]*x^(n-1) + ... + coefficients[1]*x + coefficients[0].
 // Ported from Evaluate.Polynomial.
 inline double evaluate_polynomial(const std::vector<double>& coefficients, double x) {
+    if (coefficients.empty())
+        throw std::invalid_argument("evaluate_polynomial: coefficients must not be empty");
     int n = static_cast<int>(coefficients.size());
     double value = coefficients[n - 1];
     for (int i = n - 2; i >= 0; --i) {
@@ -36,8 +38,10 @@ inline double evaluate_polynomial(const std::vector<double>& coefficients, doubl
 // Ported from Evaluate.PolynomialRev.
 inline double evaluate_polynomial_rev(const std::vector<double>& coefficients, double x,
                                       int n = -1) {
+    if (coefficients.empty())
+        throw std::invalid_argument("evaluate_polynomial_rev: coefficients must not be empty");
     int size = static_cast<int>(coefficients.size());
-    if (n > size)
+    if (n < -1 || n > size)
         throw std::out_of_range(
             "evaluate_polynomial_rev: n cannot be greater than the number of coefficients");
     if (n == -1 || n == size) n = size - 1;
@@ -54,6 +58,8 @@ inline double evaluate_polynomial_rev(const std::vector<double>& coefficients, d
 // coefficient of 1: x^n + coefficients[0]*x^(n-1) + ... + coefficients[n-1].
 // Ported from Evaluate.PolynomialRev_1.
 inline double evaluate_polynomial_rev_1(const std::vector<double>& coefficients, double x) {
+    if (coefficients.empty())
+        throw std::invalid_argument("evaluate_polynomial_rev_1: coefficients must not be empty");
     int n = static_cast<int>(coefficients.size());
     double value = x + coefficients[0];
     for (int i = 1; i < n; ++i) {

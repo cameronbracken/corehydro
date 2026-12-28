@@ -254,7 +254,7 @@ inline std::vector<double> linear_moments(const std::vector<double>& data) {
     if (N < 4) return {kNaN, kNaN, kNaN, kNaN};
 
     std::vector<double> sorted(data);
-    std::sort(sorted.begin(), sorted.end());
+    std::sort(sorted.begin(), sorted.end(), nan_safe_less);
 
     double B0 = 0, B1 = 0, B2 = 0, B3 = 0;
     for (int i = 1; i <= static_cast<int>(N); ++i) {
@@ -292,7 +292,10 @@ inline std::vector<double> ranks_in_place(const std::vector<double>& data) {
     std::vector<int> index(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) index[static_cast<std::size_t>(i)] = i;
     std::sort(index.begin(), index.end(),
-              [&data](int a, int b) { return data[static_cast<std::size_t>(a)] < data[static_cast<std::size_t>(b)]; });
+              [&data](int a, int b) {
+                  return nan_safe_less(data[static_cast<std::size_t>(a)],
+                                       data[static_cast<std::size_t>(b)]);
+              });
 
     std::vector<double> work(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i)
@@ -351,7 +354,10 @@ inline std::vector<double> ranks_in_place(const std::vector<double>& data, std::
     std::vector<int> index(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) index[static_cast<std::size_t>(i)] = i;
     std::sort(index.begin(), index.end(),
-              [&data](int a, int b) { return data[static_cast<std::size_t>(a)] < data[static_cast<std::size_t>(b)]; });
+              [&data](int a, int b) {
+                  return nan_safe_less(data[static_cast<std::size_t>(a)],
+                                       data[static_cast<std::size_t>(b)]);
+              });
 
     std::vector<double> work(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i)
@@ -400,7 +406,7 @@ inline double percentile(const std::vector<double>& data, double k, bool data_is
     const std::vector<double>* sorted = &data;
     if (!data_is_sorted) {
         sorted_copy = data;
-        std::sort(sorted_copy.begin(), sorted_copy.end());
+        std::sort(sorted_copy.begin(), sorted_copy.end(), nan_safe_less);
         sorted = &sorted_copy;
     }
 
@@ -430,7 +436,7 @@ inline std::vector<double> percentile(const std::vector<double>& data, const std
     const std::vector<double>* sorted = &data;
     if (!data_is_sorted) {
         sorted_copy = data;
-        std::sort(sorted_copy.begin(), sorted_copy.end());
+        std::sort(sorted_copy.begin(), sorted_copy.end(), nan_safe_less);
         sorted = &sorted_copy;
     }
 
@@ -446,7 +452,7 @@ inline std::vector<double> percentile(const std::vector<double>& data, const std
 inline std::vector<double> five_number_summary(const std::vector<double>& data) {
     if (data.empty()) throw std::invalid_argument("Sequence contains no elements.");
     std::vector<double> sorted(data);
-    std::sort(sorted.begin(), sorted.end());
+    std::sort(sorted.begin(), sorted.end(), nan_safe_less);
     return {sorted.front(), percentile(sorted, 0.25, true), percentile(sorted, 0.50, true),
             percentile(sorted, 0.75, true), sorted.back()};
 }
@@ -519,7 +525,9 @@ inline WeightedSample prepare_weighted_sample(const std::vector<double>& data,
     }
     if (!data_is_sorted) {
         std::sort(pairs.begin(), pairs.end(),
-                  [](const auto& left, const auto& right) { return left.first < right.first; });
+                  [](const auto& left, const auto& right) {
+                      return nan_safe_less(left.first, right.first);
+                  });
     }
     WeightedSample sample;
     sample.values.reserve(pairs.size());

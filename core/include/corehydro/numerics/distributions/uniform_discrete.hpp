@@ -32,7 +32,7 @@ class UniformDiscrete : public UnivariateDistributionBase {
         max_ = max;
         parameters_valid_ = validate(min, max);
     }
-    void set_parameters(const std::vector<double>& p) override { set_parameters(p[0], p[1]); }
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p); set_parameters(p[0], p[1]); }
 
     // --- Derived quantity: N = Max - Min + 1 ---
     double n() const { return max_ - min_ + 1.0; }

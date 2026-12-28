@@ -104,8 +104,10 @@ class NUTS : public MCMCSampler {
           inverse_mass_(number_of_parameters()) {
         set_initial_iterations(100 * number_of_parameters());
 
-        // Set the inverse mass vector.
-        for (int i = 0; i < number_of_parameters(); ++i) inverse_mass_[i] = 1.0 / mass_[i];
+        // Set the inverse mass vector (only for in-range entries; validate_custom_settings()
+        // enforces exact length match before sampling).
+        const int n_mass = std::min(number_of_parameters(), mass_.length());
+        for (int i = 0; i < n_mass; ++i) inverse_mass_[i] = 1.0 / mass_[i];
 
         // Set defaults.
         initial_step_size_ = step_size;
@@ -121,14 +123,10 @@ class NUTS : public MCMCSampler {
 
         // Set the gradient function with prior bounds so finite-difference probes stay in
         // valid region.
-        if (gradient_function == nullptr) {
-            gradient_function_ = [this](const std::vector<double>& x) {
-                return linalg::Vector(diff::gradient([this](const std::vector<double>& y) { return safe_log_likelihood(y); },
-                                                       x, lower_bounds_, upper_bounds_));
-            };
-        } else {
-            gradient_function_ = std::move(gradient_function);
-        }
+        // Store custom gradient function; when null, eval_gradient() computes the bound-aware
+        // finite-difference gradient of safe_log_likelihood directly (avoiding a stored [this]
+        // capture that would dangle across copy/move).
+        gradient_function_ = std::move(gradient_function);
     }
 
     // The mass vector for the momentum distribution.
@@ -139,7 +137,10 @@ class NUTS : public MCMCSampler {
     void set_max_tree_depth(int value) { max_tree_depth_ = value; }
 
     // The function for evaluating the gradient of the log-likelihood.
-    const Gradient& gradient_function() const { return gradient_function_; }
+    Gradient gradient_function() const {
+        if (gradient_function_) return gradient_function_;
+        return [this](const std::vector<double>& x) { return eval_gradient(x); };
+    }
 
     // Target Metropolis acceptance probability for dual averaging adaptation.
     double target_acceptance_rate() const { return target_acceptance_rate_; }
@@ -552,10 +553,10 @@ class NUTS : public MCMCSampler {
         const std::size_t slot = gradient_cache_next_slot_[chain];
         gradient_cache_occupied_[chain][slot] = false;
         gradient_cache_positions_[chain][slot] = position;
-        const std::vector<double> gradient = gradient_function_(position).to_array();
+        const std::vector<double> gradient = eval_gradient(position).to_array();
         if (gradient.size() != static_cast<std::size_t>(number_of_parameters())) {
-            malformed_gradient_ = std::move(gradient);
-            return malformed_gradient_;
+            throw std::invalid_argument(
+                "The gradient vector length does not match the number of parameters.");
         }
         gradient_cache_values_[chain][slot] = gradient;
         gradient_cache_occupied_[chain][slot] = true;
@@ -906,6 +907,13 @@ class NUTS : public MCMCSampler {
     double target_acceptance_rate_ = kDeltaTarget;
     std::vector<double> lower_bounds_;
     std::vector<double> upper_bounds_;
+    linalg::Vector eval_gradient(const std::vector<double>& x) const {
+        if (gradient_function_) return gradient_function_(x);
+        return linalg::Vector(diff::gradient(
+            [this](const std::vector<double>& y) { return safe_log_likelihood(y); }, x,
+            lower_bounds_, upper_bounds_));
+    }
+
     Gradient gradient_function_;
 
     // Per-chain dual averaging state.

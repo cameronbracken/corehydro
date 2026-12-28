@@ -68,7 +68,7 @@ class PearsonTypeIII : public UnivariateDistributionBase,
         sigma_ = standard_deviation;
         gamma_ = skew;
     }
-    void set_parameters(const std::vector<double>& p) override {
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
         set_parameters(p[0], p[1], p[2]);
     }
 

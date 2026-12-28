@@ -123,13 +123,21 @@ class BivariateEmpirical : public MultivariateDistribution {
 
     // --- Distribution functions ---
 
-    double pdf(const std::vector<double>& x) const override { return pdf(x[0], x[1]); }
+    double pdf(const std::vector<double>& x) const override {
+        if (x.size() != 2)
+            throw std::invalid_argument("BivariateEmpirical::pdf requires a 2-element vector.");
+        return pdf(x[0], x[1]);
+    }
 
     // Upstream stub: the PDF is not implemented (the C# comment notes it would need
     // numerical differentiation of the CDF); mirrors `return double.NaN;` verbatim.
     double pdf(double /*x1*/, double /*x2*/) const { return kNaN; }
 
-    double cdf(const std::vector<double>& x) const override { return cdf(x[0], x[1]); }
+    double cdf(const std::vector<double>& x) const override {
+        if (x.size() != 2)
+            throw std::invalid_argument("BivariateEmpirical::cdf requires a 2-element vector.");
+        return cdf(x[0], x[1]);
+    }
 
     double cdf(double x1, double x2) const {
         // Validate parameters

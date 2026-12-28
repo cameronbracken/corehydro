@@ -119,6 +119,11 @@ class MaximumLikelihood {
         is_estimated_ = false;
     }
 
+    MaximumLikelihood(const MaximumLikelihood&) = delete;
+    MaximumLikelihood& operator=(const MaximumLikelihood&) = delete;
+    MaximumLikelihood(MaximumLikelihood&&) = delete;
+    MaximumLikelihood& operator=(MaximumLikelihood&&) = delete;
+
     // --- Properties ----------------------------------------------------------------------
 
     OptimizationMethod optimizer_method() const { return method_; }

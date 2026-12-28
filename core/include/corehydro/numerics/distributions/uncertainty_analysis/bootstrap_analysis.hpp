@@ -250,7 +250,7 @@ class BootstrapAnalysis {
                                                        const DistView* distributions_in = nullptr,
                                                        bool recordParameterSets = true) {
         distributions::UncertaintyAnalysisResults results;
-        results.parent_distribution = distribution_.get();
+        results.set_owned_parent_distribution(distribution_->clone());
 
         // Mode curve.
         results.mode_curve.assign(probabilities.size(), 0.0);
@@ -348,7 +348,9 @@ class BootstrapAnalysis {
                 if (maxX > output[1]) output[1] = maxX;
             }
         }
-        if (output[0] == std::numeric_limits<double>::max())
+        if (output[0] == std::numeric_limits<double>::max() ||
+            output[1] == std::numeric_limits<double>::lowest() ||
+            !std::isfinite(output[0]) || !std::isfinite(output[1]))
             throw std::runtime_error("Every bootstrap distribution fit failed.");
         return output;
     }

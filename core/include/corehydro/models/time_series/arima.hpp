@@ -559,7 +559,7 @@ class ARIMA : public ModelBase, public ISimulatable<std::vector<double>> {
                         : nullptr;
                 bool use_observed_anchor = anchor && anchor->count() > 0;
 
-                if (use_observed_anchor) {
+                if (use_observed_anchor && total_steps > 0) {
                     integrated[0] = (*anchor)[0].value();
 
                     int anchor_end = std::min(training_time_steps_, total_steps);
@@ -768,13 +768,15 @@ class ARIMA : public ModelBase, public ISimulatable<std::vector<double>> {
         double sigma = parameters_[static_cast<std::size_t>(param_index)].value();
         numerics::distributions::Normal normal(0.0, sigma);
 
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
         std::vector<double> series(static_cast<std::size_t>(sample_size));
         std::vector<double> epsilon(static_cast<std::size_t>(sample_size));
 
         for (int t = 0; t < sample_size; ++t)
             epsilon[static_cast<std::size_t>(t)] = normal.inverse_cdf(rng.next_double());
 
-        int max_order = std::max(p_order_, q_order_);
+        int max_order = std::min(std::max(p_order_, q_order_), sample_size);
         for (int t = 0; t < max_order; ++t)
             series[static_cast<std::size_t>(t)] = intercept + epsilon[static_cast<std::size_t>(t)];
 

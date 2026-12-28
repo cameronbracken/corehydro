@@ -83,8 +83,10 @@ class HMC : public MCMCSampler {
           inverse_mass_(number_of_parameters()) {
         set_initial_iterations(100 * number_of_parameters());
 
-        // Set the inverse mass vector.
-        for (int i = 0; i < number_of_parameters(); ++i) inverse_mass_[i] = 1.0 / mass_[i];
+        // Set the inverse mass vector (only for in-range entries; validate_custom_settings()
+        // enforces exact length match before sampling).
+        const int n_mass = std::min(number_of_parameters(), mass_.length());
+        for (int i = 0; i < n_mass; ++i) inverse_mass_[i] = 1.0 / mass_[i];
 
         // Set leapfrog inputs.
         set_step_size(step_size);
@@ -100,14 +102,10 @@ class HMC : public MCMCSampler {
 
         // Set the gradient function with prior bounds so finite-difference probes stay in
         // valid region.
-        if (gradient_function == nullptr) {
-            gradient_function_ = [this](const std::vector<double>& x) {
-                return linalg::Vector(diff::gradient([this](const std::vector<double>& y) { return safe_log_likelihood(y); },
-                                                       x, lower_bounds_, upper_bounds_));
-            };
-        } else {
-            gradient_function_ = std::move(gradient_function);
-        }
+        // Store custom gradient function; when null, eval_gradient() computes the bound-aware
+        // finite-difference gradient of safe_log_likelihood directly (avoiding a stored [this]
+        // capture that would dangle across copy/move).
+        gradient_function_ = std::move(gradient_function);
     }
 
     // The mass vector for the momentum distribution.
@@ -128,7 +126,10 @@ class HMC : public MCMCSampler {
     }
 
     // The function for evaluating the gradient of the log-likelihood.
-    const Gradient& gradient_function() const { return gradient_function_; }
+    Gradient gradient_function() const {
+        if (gradient_function_) return gradient_function_;
+        return [this](const std::vector<double>& x) { return eval_gradient(x); };
+    }
 
     // Computes the quadratic form phi^T M^-1 phi, used for the kinetic energy. `phi` and
     // `inverse_mass` must be the same length.
@@ -197,10 +198,10 @@ class HMC : public MCMCSampler {
 
                 if (i == leapfrog_steps - 1) {
                     proposal_position = xp.to_array();
-                    proposal_gradient = gradient_function_(xp.to_array());
+                    proposal_gradient = eval_gradient(xp.to_array());
                     phi = phi + proposal_gradient * leapfrog_step_size * 0.5;
                 } else {
-                    phi = phi + gradient_function_(xp.to_array()) * leapfrog_step_size;
+                    phi = phi + eval_gradient(xp.to_array()) * leapfrog_step_size;
                 }
             }
             phi = phi * -1.0;
@@ -241,7 +242,7 @@ class HMC : public MCMCSampler {
             matches_bitwise(start_gradient_positions_[chain], position))
             return linalg::Vector(start_gradient_values_[chain]);
         const std::vector<double> recorded = position;
-        linalg::Vector gradient = gradient_function_(position);
+        linalg::Vector gradient = eval_gradient(position);
         store_start_gradient(index, recorded, gradient);
         return gradient;
     }
@@ -285,6 +286,13 @@ class HMC : public MCMCSampler {
     int steps_ = 50;
     std::vector<double> lower_bounds_;
     std::vector<double> upper_bounds_;
+    linalg::Vector eval_gradient(const std::vector<double>& x) const {
+        if (gradient_function_) return gradient_function_(x);
+        return linalg::Vector(diff::gradient(
+            [this](const std::vector<double>& y) { return safe_log_likelihood(y); }, x,
+            lower_bounds_, upper_bounds_));
+    }
+
     Gradient gradient_function_;
     std::vector<std::vector<double>> start_gradient_positions_;
     std::vector<std::vector<double>> start_gradient_values_;

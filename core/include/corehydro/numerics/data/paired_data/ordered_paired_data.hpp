@@ -179,6 +179,8 @@ class OrderedPairedData {
     // C# constructor 2 (lines ~212-221): parallel x/y arrays.
     OrderedPairedData(const std::vector<double>& x_data, const std::vector<double>& y_data,
                        bool strict_on_x, SortOrder x_order, bool strict_on_y, SortOrder y_order) {
+        if (x_data.size() != y_data.size())
+            throw std::invalid_argument("x_data and y_data must have the same length.");
         set_strict_x(strict_on_x);
         set_strict_y(strict_on_y);
         set_order_x(x_order);
@@ -316,7 +318,7 @@ class OrderedPairedData {
 
     // C# RemoveRange.
     void remove_range(int index, int cnt) {
-        if (index < 0 || (index + cnt) > count()) return;
+        if (index < 0 || cnt < 0 || index > count() || cnt > count() - index) return;
         ordinates_.erase(ordinates_.begin() + index, ordinates_.begin() + index + cnt);
         validate();
     }
@@ -556,7 +558,9 @@ class OrderedPairedData {
 
     // C# SequentialSearchX (lines ~1067-1095).
     int sequential_search_x(double x) const {
-        int jl = x_search_start_;
+        if (count() < 2) return 0;
+        int start = (x_search_start_ >= 0 && x_search_start_ < count()) ? x_search_start_ : 0;
+        int jl = start;
         std::size_t last = static_cast<std::size_t>(count() - 1);
         if ((order_x_ == SortOrder::Ascending && x < ordinates_[0].x) ||
             (order_x_ == SortOrder::Descending && x > ordinates_[0].x)) {
@@ -565,9 +569,9 @@ class OrderedPairedData {
                    (order_x_ == SortOrder::Descending && x < ordinates_[last].x)) {
             return count() - 2;
         } else if ((order_x_ == SortOrder::Ascending &&
-                    x < ordinates_[static_cast<std::size_t>(x_search_start_)].x) ||
+                    x < ordinates_[static_cast<std::size_t>(start)].x) ||
                    (order_x_ == SortOrder::Descending &&
-                    x > ordinates_[static_cast<std::size_t>(x_search_start_)].x)) {
+                    x > ordinates_[static_cast<std::size_t>(start)].x)) {
             jl = 0;
         }
         for (int i = jl; i < count(); ++i) {
@@ -584,7 +588,9 @@ class OrderedPairedData {
     // C# SequentialSearchY (lines ~1101-1129). See transcription note 2 above: the third branch
     // reads `_ordinates[XSearchStart].Y`, not `_ordinates[YSearchStart].Y` -- transcribed as-is.
     int sequential_search_y(double y) const {
-        int jl = y_search_start_;
+        if (count() < 2) return 0;
+        int start = (y_search_start_ >= 0 && y_search_start_ < count()) ? y_search_start_ : 0;
+        int jl = start;
         std::size_t last = static_cast<std::size_t>(count() - 1);
         if ((order_y_ == SortOrder::Ascending && y < ordinates_[0].y) ||
             (order_y_ == SortOrder::Descending && y > ordinates_[0].y)) {
@@ -593,9 +599,9 @@ class OrderedPairedData {
                    (order_y_ == SortOrder::Descending && y < ordinates_[last].y)) {
             return count() - 2;
         } else if ((order_y_ == SortOrder::Ascending &&
-                    y < ordinates_[static_cast<std::size_t>(y_search_start_)].y) ||
+                    y < ordinates_[static_cast<std::size_t>(start)].y) ||
                    (order_y_ == SortOrder::Descending &&
-                    y > ordinates_[static_cast<std::size_t>(y_search_start_)].y)) {
+                    y > ordinates_[static_cast<std::size_t>(start)].y)) {
             jl = 0;
         }
         for (int i = jl; i < count(); ++i) {
@@ -773,7 +779,7 @@ class OrderedPairedData {
     // C# LangSimplify (lines ~1445-1473). See transcription note 5 above for the guarded-return
     // decision: this port returns clone() rather than trying to alias `*this`.
     OrderedPairedData lang_simplify(double tolerance, int look_ahead) const {
-        if (look_ahead <= 1 || tolerance <= 0) return clone();
+        if (count() == 0 || look_ahead <= 1 || tolerance <= 0) return clone();
 
         std::vector<Ordinate> ords;
         int n = count();

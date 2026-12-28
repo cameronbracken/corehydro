@@ -33,6 +33,8 @@ class LUDecomposition {
     // `ArgumentException("Singular matrix in LU decomposition.")`).
     explicit LUDecomposition(const Matrix& A)
         : n_(A.number_of_rows()), a_(A.to_array()), lu_(A.to_array()), index_(static_cast<std::size_t>(n_)) {
+        if (!A.is_square())
+            throw std::out_of_range("Matrix must be square for LU decomposition.");
         std::vector<double> vv(static_cast<std::size_t>(n_));
         constexpr double kTiny = 1.0e-40;
         int imax, i, j, k;
@@ -128,7 +130,7 @@ class LUDecomposition {
             throw std::invalid_argument(
                 "The vector b must have the same number of rows as the matrix A.");
         int m = B.number_of_columns();
-        Matrix x(n_);
+        Matrix x(n_, m);
         for (int j = 0; j < m; ++j) {
             Vector xx(n_);
             for (int i = 0; i < n_; ++i) xx[i] = B(i, j);

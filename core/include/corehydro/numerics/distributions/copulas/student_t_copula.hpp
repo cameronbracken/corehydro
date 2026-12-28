@@ -152,6 +152,8 @@ class StudentTCopula : public BivariateCopula {
     // rounding. The clamp uses 2 + 1e-10 because 2.0 + kDoubleMachineEpsilon rounds back to
     // 2.0 in IEEE 754 (the ULP at 2.0 is 2^-51, larger than epsilon = 2^-53).
     void set_copula_parameters(const std::vector<double>& parameters) override {
+        if (parameters.size() != 2)
+            throw std::invalid_argument("StudentT copula requires exactly 2 parameters (theta, df).");
         set_theta(parameters[0]);
         set_degrees_of_freedom(std::max(2.0 + 1e-10, parameters[1]));
     }

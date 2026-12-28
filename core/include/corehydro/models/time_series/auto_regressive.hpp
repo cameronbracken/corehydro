@@ -577,8 +577,11 @@ class AutoRegressive : public ModelBase, public ISimulatable<std::vector<double>
                      : numerics::sampling::MersenneTwister();
         numerics::distributions::Normal normal(0.0, sigma);
 
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
         std::vector<double> series(static_cast<std::size_t>(sample_size));
-        for (int i = 0; i < order_; ++i)
+        const int init_steps = std::min(order_, sample_size);
+        for (int i = 0; i < init_steps; ++i)
             series[static_cast<std::size_t>(i)] = mu + normal.inverse_cdf(rng.next_double());
 
         for (int t = order_; t < sample_size; ++t) {

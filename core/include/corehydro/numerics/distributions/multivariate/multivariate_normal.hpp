@@ -95,12 +95,16 @@ class MultivariateNormal : public MultivariateDistribution {
    public:
     // Constructs a multivariate Gaussian with zero mean vector and identity covariance.
     explicit MultivariateNormal(int dimension) {
+        if (dimension < 1)
+            throw std::out_of_range("MultivariateNormal dimension must be at least 1.");
         std::vector<double> mean(static_cast<std::size_t>(dimension), 0.0);
         set_parameters(std::move(mean), la::Matrix::identity(dimension).to_array());
     }
 
     MultivariateNormal(int dimension, la::DecompositionMethod decomposition)
         : decomposition_(decomposition) {
+        if (dimension < 1)
+            throw std::out_of_range("MultivariateNormal dimension must be at least 1.");
         std::vector<double> mean(static_cast<std::size_t>(dimension), 0.0);
         set_parameters(std::move(mean), la::Matrix::identity(dimension).to_array());
     }
@@ -514,6 +518,8 @@ class MultivariateNormal : public MultivariateDistribution {
 
     // The Cumulative Distribution Function (CDF) for the distribution evaluated at a point X.
     double cdf(const std::vector<double>& x) const override {
+        if (static_cast<int>(x.size()) != dimension_)
+            throw std::invalid_argument("Input vector length must match the distribution dimension.");
         if (dimension_ == 1) {
             double std_dev = std::sqrt(covariance_(0, 0));
             if (std_dev == 0.0) return x[0] >= mean_[0] ? 1.0 : 0.0;
@@ -547,6 +553,10 @@ class MultivariateNormal : public MultivariateDistribution {
 
     // Computes the probability of a value occurring in the interval.
     double interval(std::vector<double> lower, std::vector<double> upper) const {
+        if (static_cast<int>(lower.size()) != dimension_ ||
+            static_cast<int>(upper.size()) != dimension_)
+            throw std::invalid_argument(
+                "Interval lower and upper vectors must match the distribution dimension.");
         std::vector<int> infin(upper.size(), 2);
         for (std::size_t i = 0; i < upper.size(); ++i) {
             lower[i] = (lower[i] - mean_[i]) / std::sqrt(covariance_(static_cast<int>(i), static_cast<int>(i)));
@@ -564,6 +574,9 @@ class MultivariateNormal : public MultivariateDistribution {
 
     // The inverse cumulative distribution function (InverseCDF).
     std::vector<double> inverse_cdf(const std::vector<double>& probabilities) const {
+        if (static_cast<int>(probabilities.size()) != dimension_)
+            throw std::invalid_argument(
+                "Probabilities vector length must match the distribution dimension.");
         std::vector<double> sample(static_cast<std::size_t>(dimension_));
         // Create vector z of standard normal variates for each dimension
         std::vector<double> z(static_cast<std::size_t>(dimension_));
@@ -595,6 +608,8 @@ class MultivariateNormal : public MultivariateDistribution {
     // Generate random values of a distribution given a sample size. seed<=0 seeds from a
     // clock (no reproducible draw; see make_master()).
     std::vector<std::vector<double>> generate_random_values(int sample_size, int seed = -1) const {
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
         sampling::MersenneTwister rng = make_master(seed);
         std::vector<std::vector<double>> sample(static_cast<std::size_t>(sample_size),
                                                   std::vector<double>(static_cast<std::size_t>(dimension_)));
@@ -632,6 +647,8 @@ class MultivariateNormal : public MultivariateDistribution {
         int sample_size = static_cast<int>(stratification_bins.size());
         // Matches the C# source exactly: always seeds directly from `seed` (no clock
         // fallback for seed<=0, unlike generate_random_values/latin_hypercube_random_values).
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
         sampling::MersenneTwister r(static_cast<std::uint32_t>(seed));
         std::vector<std::vector<double>> sample(static_cast<std::size_t>(sample_size),
                                                   std::vector<double>(static_cast<std::size_t>(dimension_)));

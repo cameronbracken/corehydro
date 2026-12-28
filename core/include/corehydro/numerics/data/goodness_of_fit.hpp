@@ -117,7 +117,8 @@ class GoodnessOfFit {
 
     /// Akaike weights: normalised exp(-0.5*(AIC - min(AIC)))
     static std::vector<double> aic_weights(const std::vector<double>& aic_values) {
-        double min_aic = *std::min_element(aic_values.begin(), aic_values.end());
+        if (aic_values.empty()) return {};
+        double min_aic = *std::min_element(aic_values.begin(), aic_values.end(), nan_safe_less);
         std::vector<double> num(aic_values.size());
         double sum = 0.0;
         for (std::size_t i = 0; i < aic_values.size(); ++i) {
@@ -158,7 +159,7 @@ class GoodnessOfFit {
     static double rmse(const std::vector<double>& observed_values,
                        const distributions::UnivariateDistributionBase& model) {
         std::vector<double> obs(observed_values);
-        std::sort(obs.begin(), obs.end());
+        std::sort(obs.begin(), obs.end(), nan_safe_less);
         int n = static_cast<int>(obs.size());
         // Weibull PP: pp[i-1] = i / (n+1)
         std::vector<double> modeled(static_cast<std::size_t>(n));

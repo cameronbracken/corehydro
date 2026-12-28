@@ -50,7 +50,7 @@ class VonMises : public UnivariateDistributionBase,
         kappa_ = kappa;
         parameters_valid_ = validate(mu, kappa);
     }
-    void set_parameters(const std::vector<double>& p) override {
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
         set_parameters(p[0], p[1]);
     }
 

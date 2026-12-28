@@ -318,6 +318,8 @@ class Mixture : public UnivariateDistributionBase,
     // C# `new double[sampleSize]` zero-fill is mirrored: if u falls past the cumulative
     // weights (weights not summing to 1) the sample stays 0.
     std::vector<double> generate_random_values(int sample_size, int seed = -1) const override {
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
         sampling::MersenneTwister rnd =
             seed > 0 ? sampling::MersenneTwister(static_cast<std::uint32_t>(seed))
                      : sampling::MersenneTwister();

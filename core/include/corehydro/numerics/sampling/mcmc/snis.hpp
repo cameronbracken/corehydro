@@ -167,7 +167,9 @@ class SNIS : public MCMCSampler {
         // Sort list in ascending order -- BY FITNESS, not by the just-computed Weight; see
         // file header's SORT-COMPARATOR DISCREPANCY note.
         std::stable_sort(markov_chains_[0].begin(), markov_chains_[0].end(),
-                          [](const ParameterSet& a, const ParameterSet& b) { return a.fitness < b.fitness; });
+                          [](const ParameterSet& a, const ParameterSet& b) {
+                              return nan_safe_less(a.fitness, b.fitness);
+                          });
 
         std::vector<double> cdf(static_cast<std::size_t>(iterations_));
         cdf[0] = std::max(0.0, markov_chains_[0][0].weight);
@@ -183,6 +185,8 @@ class SNIS : public MCMCSampler {
         int idx = 0;
         for (int i = 0; i < output_length; ++i) {
             idx = data::search::sequential(rnd_out[static_cast<std::size_t>(i)], cdf, idx);
+            if (idx < 0) idx = 0;
+            if (idx >= iterations_) idx = iterations_ - 1;
             output_[0].push_back(markov_chains_[0][static_cast<std::size_t>(idx)].clone());
         }
         // C# does not increment `Simulations` on this path (no `Simulations += 1` anywhere

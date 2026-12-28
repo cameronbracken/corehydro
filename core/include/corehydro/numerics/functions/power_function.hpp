@@ -112,6 +112,8 @@ class PowerFunction : public IUnivariateFunction {
     void set_confidence_level(double value) override { confidence_level_ = value; }
 
     void set_parameters(const std::vector<double>& parameters) override {
+        if (parameters.size() != 4)
+            throw std::invalid_argument("PowerFunction requires exactly 4 parameters.");
         parameters_valid_ = validate_parameters(parameters, false);
         alpha_ = parameters[0];
         beta_ = parameters[1];

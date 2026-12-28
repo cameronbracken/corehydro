@@ -57,6 +57,8 @@ class KNearestNeighbors {
             throw std::invalid_argument("The y vector must be the same length as the x matrix.");
         if (y_.length() < 10)
             throw std::invalid_argument("There must be at least ten training data points.");
+        if (k_ < 1 || k_ > y_.length())
+            throw std::out_of_range("k must be between 1 and the number of training data points.");
     }
 
     // The number of nearest neighbors.
@@ -133,7 +135,8 @@ class KNearestNeighbors {
             items[static_cast<std::size_t>(idx)].distance = distance(point, x_train.row(idx));
         }
         std::sort(items.begin(), items.end(), [](const KnnItem& a, const KnnItem& b) {
-            if (a.distance != b.distance) return a.distance < b.distance;
+            const int cmp = compare_double_total(a.distance, b.distance);
+            if (cmp != 0) return cmp < 0;
             return a.index < b.index;
         });
         return items;
@@ -222,6 +225,8 @@ class KNearestNeighbors {
         double percentiles[3] = {alpha / 2.0, 0.5, 1.0 - alpha / 2.0};
         math::linalg::Matrix output(x_test.number_of_rows(), 4);  // lower, median, upper, mean
 
+        if (realizations < 1)
+            throw std::out_of_range("The number of realizations must be at least 1.");
         std::vector<std::vector<double>> boot_results(
             static_cast<std::size_t>(x_test.number_of_rows()),
             std::vector<double>(static_cast<std::size_t>(realizations), 0.0));
@@ -250,7 +255,7 @@ class KNearestNeighbors {
         // Process the results. Note 5: there is no classification branch here.
         for (int idx = 0; idx < x_test.number_of_rows(); idx++) {
             std::vector<double> values = boot_results[static_cast<std::size_t>(idx)];
-            std::sort(values.begin(), values.end());
+            std::sort(values.begin(), values.end(), nan_safe_less);
 
             for (int j = 0; j < 3; j++)
                 output(idx, j) = data::percentile(values, percentiles[j], true);

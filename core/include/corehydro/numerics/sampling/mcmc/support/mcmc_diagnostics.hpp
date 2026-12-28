@@ -165,7 +165,7 @@ inline double geyer_effective_sample_size(const std::vector<std::vector<double>>
     rho[0] = even;
     double odd = 1.0 - (mean_variance - average_covariance[1]) / variance_plus;
     rho[1] = odd;
-    while (index < n - 5 && std::isfinite(even + odd) && even + odd > 0.0) {
+    while (n > 5 && index < n - 5 && std::isfinite(even + odd) && even + odd > 0.0) {
         index += 2;
         even = 1.0 - (mean_variance - average_covariance[index]) / variance_plus;
         odd = 1.0 - (mean_variance - average_covariance[index + 1]) / variance_plus;

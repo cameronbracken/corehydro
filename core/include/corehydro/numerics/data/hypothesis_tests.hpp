@@ -50,7 +50,7 @@ namespace detail {
 
 inline std::vector<double> tie_group_sizes(const std::vector<double>& sample) {
     std::vector<double> sorted(sample);
-    std::sort(sorted.begin(), sorted.end());
+    std::sort(sorted.begin(), sorted.end(), nan_safe_less);
     std::vector<double> groups;
     int run = 1;
     for (std::size_t i = 1; i < sorted.size(); ++i) {
@@ -188,6 +188,8 @@ inline double jarque_bera_test(const std::vector<double>& sample) {
 // The Wald and Wolfowitz test for independence and stationarity (trend). Returns the 2-sided
 // p-value.
 inline double wald_wolfowitz_test(const std::vector<double>& sample) {
+    if (sample.size() < 3)
+        throw std::invalid_argument("Wald-Wolfowitz test requires at least 3 observations.");
     double xn = sample.back(), x1 = sample.front();
     double R = 0, eR, varR, U, S1 = 0, S2 = 0, S3 = 0, S4 = 0;
     int n = static_cast<int>(sample.size());
@@ -216,6 +218,8 @@ inline double wald_wolfowitz_test(const std::vector<double>& sample) {
 // the p-value of the test statistic.
 inline double ljung_box_test(const std::vector<double>& sample, int lag_max = -1) {
     int n = static_cast<int>(sample.size());
+    if (n < 2)
+        throw std::invalid_argument("Ljung-Box test requires at least 2 observations.");
     if (lag_max < 0)
         lag_max = static_cast<int>(
             std::floor(std::min(10.0 * std::log10(static_cast<double>(n)), static_cast<double>(n - 1))));

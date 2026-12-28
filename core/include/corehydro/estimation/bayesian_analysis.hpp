@@ -134,6 +134,11 @@ class BayesianAnalysis {
         set_up_sampler();
     }
 
+    BayesianAnalysis(const BayesianAnalysis&) = delete;
+    BayesianAnalysis& operator=(const BayesianAnalysis&) = delete;
+    BayesianAnalysis(BayesianAnalysis&&) = delete;
+    BayesianAnalysis& operator=(BayesianAnalysis&&) = delete;
+
     // --- Model / sampler access -----------------------------------------------------------
 
     corehydro::models::ModelBase& model() { return model_; }

@@ -64,6 +64,8 @@ inline CallbackResult run_rng(const std::string& method, const JsonValue& o,
         // -- so a negative seed is the same 32-bit pattern in both, which int64 -> uint32 here
         // reproduces and a direct double -> uint32 conversion would not.
         auto to_word = [](double v) {
+            if (!std::isfinite(v) || v < -2147483648.0 || v > 4294967295.0)
+                throw std::invalid_argument("rng seed must be a finite 32-bit integer");
             return static_cast<std::uint32_t>(static_cast<std::int64_t>(v));
         };
         std::vector<std::uint32_t> seeds;

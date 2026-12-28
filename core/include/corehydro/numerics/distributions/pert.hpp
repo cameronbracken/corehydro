@@ -54,7 +54,7 @@ class Pert : public UnivariateDistributionBase,
         max_ = max;
         if (parameters_valid_) beta_ = GeneralizedBeta::pert(min_, mode_, max_);
     }
-    void set_parameters(const std::vector<double>& p) override {
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
         set_parameters(p[0], p[1], p[2]);
     }
 

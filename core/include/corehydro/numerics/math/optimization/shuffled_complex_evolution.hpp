@@ -245,8 +245,8 @@ class ShuffledComplexEvolution : public Optimizer {
     // The comparison both `List<T>.Sort` call sites pass: fitness ascending, ties broken on
     // Index. Expressed as a strict weak ordering for std::sort (see transcription hazard 2).
     static bool compare_point_fitness(const PointFitness& x, const PointFitness& y) {
-        if (x.parameter_set.fitness < y.parameter_set.fitness) return true;
-        if (y.parameter_set.fitness < x.parameter_set.fitness) return false;
+        const int cmp = compare_double_total(x.parameter_set.fitness, y.parameter_set.fitness);
+        if (cmp != 0) return cmp < 0;
         return x.index < y.index;
     }
 

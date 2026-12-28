@@ -59,7 +59,7 @@ class LogNormal : public UnivariateDistributionBase,
         sigma_ = std_dev_of_log;
         parameters_valid_ = validate(mean_of_log, std_dev_of_log);
     }
-    void set_parameters(const std::vector<double>& p) override {
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
         set_parameters(p[0], p[1]);
     }
 

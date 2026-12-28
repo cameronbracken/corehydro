@@ -67,7 +67,7 @@ class StudentT : public UnivariateDistributionBase {
         nu_ = v;
         parameters_valid_ = validate(mu, sigma, v);
     }
-    void set_parameters(const std::vector<double>& p) override {
+    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
         set_parameters(p[0], p[1], p[2]);
     }
 

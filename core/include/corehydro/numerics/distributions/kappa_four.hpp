@@ -61,6 +61,8 @@ class KappaFour : public UnivariateDistributionBase,
     }
 
     void set_parameters(const std::vector<double>& p) override {
+        if (p.size() != 4)
+            throw std::invalid_argument("KappaFour requires exactly 4 parameters.");
         parameters_valid_ = validate(p);
         xi_    = p[0];
         alpha_ = p[1];

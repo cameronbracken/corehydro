@@ -165,6 +165,8 @@ class Dirichlet : public MultivariateDistribution {
     // the LatinHypercube port's same unseeded-fallback rationale -- this C++ port's
     // MersenneTwister has no clock-seeded default constructor).
     std::vector<std::vector<double>> generate_random_values(int sample_size, int seed = -1) const {
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
         sampling::MersenneTwister rng = make_master(seed);
         std::size_t k = alpha_.size();
 

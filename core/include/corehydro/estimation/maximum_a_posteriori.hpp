@@ -104,6 +104,11 @@ class MaximumAPosteriori {
         is_estimated_ = false;
     }
 
+    MaximumAPosteriori(const MaximumAPosteriori&) = delete;
+    MaximumAPosteriori& operator=(const MaximumAPosteriori&) = delete;
+    MaximumAPosteriori(MaximumAPosteriori&&) = delete;
+    MaximumAPosteriori& operator=(MaximumAPosteriori&&) = delete;
+
     // --- Properties ----------------------------------------------------------------------
 
     OptimizationMethod optimizer_method() const { return method_; }
