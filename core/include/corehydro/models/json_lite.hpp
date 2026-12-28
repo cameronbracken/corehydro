@@ -285,11 +285,21 @@ class JsonParser {
         }
         const std::string token = s_.substr(start, pos_ - start);
         // Parse under std::locale::classic() so comma-decimal LC_NUMERIC locales never break "1.5".
+        // Cross-STL overflow vs. subnormal handling:
+        //   - Overflow ("1e999"): libc++/MSVC set failbit + +-inf; libstdc++ sets failbit + +-DBL_MAX.
+        //   - Exact DBL_MAX ("1.7976931348623157e308"): failbit is clear on every STL.
+        //   - Subnormals / underflow ("4.94e-324", "1e-999"): libc++ sets failbit with |v| < DBL_MAX.
+        // Because the RFC 8259 grammar was validated above, initializing to NaN and checking
+        // non-finite or (failbit && |value| >= DBL_MAX) catches overflow portably without
+        // rejecting valid subnormals or underflow-to-zero.
         std::istringstream iss(token);
         iss.imbue(std::locale::classic());
-        double value = 0.0;
+        double value = std::numeric_limits<double>::quiet_NaN();
         iss >> value;
-        if (!std::isfinite(value)) fail("number out of range '" + token + "'");
+        if (!std::isfinite(value) ||
+            (iss.fail() && std::fabs(value) >= std::numeric_limits<double>::max())) {
+            fail("number out of range '" + token + "'");
+        }
         if (!iss.eof()) fail("invalid number '" + token + "'");
         JsonValue v;
         v.type_ = JsonValue::Type::Number;

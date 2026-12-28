@@ -79,16 +79,21 @@ static void test_json_lite_hardening() {
     deep.append(1000, ']');
     CHECK_THROWS_MSG(spec::parse_json(deep), "depth");
 
-    // Non-RFC numbers and overflow rejected.
+    // Non-RFC numbers and overflow rejected (including libstdc++ DBL_MAX-clamped overflow).
     CHECK_THROWS(spec::parse_json("+1"));
     CHECK_THROWS(spec::parse_json(".5"));
     CHECK_THROWS(spec::parse_json("1."));
     CHECK_THROWS(spec::parse_json("007"));
     CHECK_THROWS(spec::parse_json("1e999"));
+    CHECK_THROWS(spec::parse_json("-1e999"));
+    CHECK_THROWS(spec::parse_json("1e309"));
 
-    // Subnormal round-trip succeeds.
+    // Exact DBL_MAX, subnormals, and underflow-to-zero succeed portably across STLs.
+    CHECK_EQ(spec::parse_json("1.7976931348623157e308").as_double(),
+             std::numeric_limits<double>::max());
     const auto sub = spec::parse_json("4.9406564584124654e-324");
     CHECK_TRUE(sub.as_double() > 0.0);
+    CHECK_EQ(spec::parse_json("1e-999").as_double(), 0.0);
 
     // Out-of-range int rejected (no UB cast).
     CHECK_THROWS(spec::parse_json("1e20").as_int());
