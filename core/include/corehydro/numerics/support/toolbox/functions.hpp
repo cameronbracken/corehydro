@@ -89,6 +89,7 @@ inline std::unique_ptr<numerics::functions::IUnivariateFunction> build_univariat
         auto sf = std::make_unique<numerics::functions::SegmentedPowerFunction>(
             static_cast<int>((parameters.size() - 1) / 3));
         sf->set_is_deterministic(!has_confidence);
+        sf->validate_parameters(parameters, true);
         sf->set_parameters(parameters);
         if (has_confidence) sf->set_confidence_level(options.at("confidence_level").as_double());
         f = std::move(sf);
@@ -128,8 +129,10 @@ inline ToolboxResult run_functions(const std::string& method,
     std::unique_ptr<numerics::functions::IUnivariateFunction> f;
     if (options.contains("spec")) {
         const JsonValue& spec = options.at("spec");
+        const bool has_confidence = options.contains("confidence_level");
         if (spec.at("type").as_string() == "ensemble") {
-            auto function_template = numerics::functions::build_function_spec(spec.at("template"));
+            auto function_template =
+                numerics::functions::build_function_spec(spec.at("template"), has_confidence);
             std::vector<std::vector<double>> parameter_sets;
             for (const JsonValue& values : spec.at("parameter_sets").items())
                 parameter_sets.push_back(values.as_double_vector());
@@ -143,9 +146,9 @@ inline ToolboxResult run_functions(const std::string& method,
                 throw std::runtime_error(
                     "ensemble function specs need sample_index or sample_percentile");
         } else {
-            f = numerics::functions::build_function_spec(spec);
+            f = numerics::functions::build_function_spec(spec, has_confidence);
         }
-        if (options.contains("confidence_level")) {
+        if (has_confidence) {
             f->set_is_deterministic(false);
             f->set_confidence_level(options.at("confidence_level").as_double());
         }

@@ -19,6 +19,7 @@ from typing import Callable, Sequence
 import numpy as np
 
 from . import _core
+from ._json import dumps_spec
 from .distributions import Distribution, _as_spec
 
 __all__ = [
@@ -273,7 +274,7 @@ def root_find(
             raise ValueError('`first_guess` is required for method="newton"')
         options["first_guess"] = _check_bound(first_guess, "first_guess")
         return float(
-            _core.callback_math2("root_find_newton", json.dumps(options), f, df)["values"][0]
+            _core.callback_math2("root_find_newton", dumps_spec(options), f, df)["values"][0]
         )
 
     if method == "bisection":
@@ -283,7 +284,7 @@ def root_find(
     if not has_lower:
         raise ValueError(f'`lower` and `upper` are required for method="{method}"')
     options["method"] = method
-    return float(_core.callback_math("root_find", json.dumps(options), f)["values"][0])
+    return float(_core.callback_math("root_find", dumps_spec(options), f)["values"][0])
 
 
 def root_find_system(
@@ -342,7 +343,7 @@ def root_find_system(
         if int(max_iterations) < 1:
             raise ValueError("`max_iterations` must be a single positive integer")
         options["max_iterations"] = int(max_iterations)
-    res = _core.callback_math2("root_find_system", json.dumps(options), f, jacobian)
+    res = _core.callback_math2("root_find_system", dumps_spec(options), f, jacobian)
     return np.asarray(res["values"], dtype=float)
 
 
@@ -461,7 +462,7 @@ def quadrature(
             raise ValueError("`max_function_evaluations` must be a single positive integer")
         options["max_function_evaluations"] = int(max_function_evaluations)
     if steps is not None:
-        if method not in _FIXED_QUADRATURE_METHODS:
+        if method not in ("simpsons_fixed", "trapezoidal_fixed", "midpoint"):
             raise ValueError(
                 '`steps` only applies to method="simpsons_fixed", "trapezoidal_fixed", or '
                 '"midpoint"'
@@ -480,7 +481,7 @@ def quadrature(
             if int(max_depth) < 0:
                 raise ValueError("`max_depth` must be a single non-negative integer")
             options["max_depth"] = int(max_depth)
-    res = _core.callback_math("quadrature", json.dumps(options), f)
+    res = _core.callback_math("quadrature", dumps_spec(options), f)
     # The five fixed-rule statics return values = {integral} alone (see callback/math.hpp's file
     # header): no function_evaluations or standard_error to report, so those two fields are None
     # rather than reading past the end of the result.
@@ -586,7 +587,7 @@ def quadrature_2d(
         if int(max_function_evaluations) < 1:
             raise ValueError("`max_function_evaluations` must be a single positive integer")
         options["max_function_evaluations"] = int(max_function_evaluations)
-    res = _core.callback_math_xy("quadrature_2d", json.dumps(options), f)
+    res = _core.callback_math_xy("quadrature_2d", dumps_spec(options), f)
     return QuadratureResult(res["values"][0], res["status"], res["values"][1], res["values"][2])
 
 
@@ -699,7 +700,7 @@ def ode_solve(
                 raise ValueError("`tolerance` must be a single positive number")
             options["tolerance"] = float(tolerance)
 
-    res = _core.callback_math_xy("ode_solve", json.dumps(options), f)
+    res = _core.callback_math_xy("ode_solve", dumps_spec(options), f)
     if array_form:
         return np.asarray(res["values"], dtype=float)
     return float(res["values"][0])
@@ -954,11 +955,11 @@ def quadrature_nd(
         options["target_probability"] = float(target_probability)
 
     if method == "vegas":
-        res = _core.callback_math_vw("quadrature_vegas", json.dumps(options), f)
+        res = _core.callback_math_vw("quadrature_vegas", dumps_spec(options), f)
         return QuadratureResult(
             res["values"][0], res["status"], res["values"][1], res["values"][2], res["values"][3]
         )
-    res = _core.callback_math("quadrature_nd", json.dumps(options), f)
+    res = _core.callback_math("quadrature_nd", dumps_spec(options), f)
     return QuadratureResult(res["values"][0], res["status"], res["values"][1], res["values"][2])
 
 
@@ -994,7 +995,7 @@ def derivative(f: Callable[[float], float], x: float, step_size: float | None = 
     options: dict[str, float] = {"point": x}
     if step_size is not None:
         options["step_size"] = float(step_size)
-    return float(_core.callback_math("derivative", json.dumps(options), f)["values"][0])
+    return float(_core.callback_math("derivative", dumps_spec(options), f)["values"][0])
 
 
 def gradient(f: Callable[[Sequence[float]], float], x: Sequence[float]) -> np.ndarray:
@@ -1021,7 +1022,7 @@ def gradient(f: Callable[[Sequence[float]], float], x: Sequence[float]) -> np.nd
     _check_fn(f)
     point = _check_point(x)
     options = {"point": point.tolist()}
-    res = _core.callback_math("gradient", json.dumps(options), f)
+    res = _core.callback_math("gradient", dumps_spec(options), f)
     return np.asarray(res["values"], dtype=float)
 
 
@@ -1050,7 +1051,7 @@ def hessian(f: Callable[[Sequence[float]], float], x: Sequence[float]) -> np.nda
     _check_fn(f)
     point = _check_point(x)
     options = {"point": point.tolist()}
-    res = _core.callback_math("hessian", json.dumps(options), f)
+    res = _core.callback_math("hessian", dumps_spec(options), f)
     return np.asarray(res["values"], dtype=float).reshape(res["dims"])
 
 
@@ -1285,7 +1286,7 @@ def mcmc_posterior(
         options["proposal_sigma"] = "identity"
 
     return _mcmc_unflatten(
-        _core.callback_mcmc(json.dumps(options), log_likelihood, proposal, gradient)
+        _core.callback_mcmc(dumps_spec(options), log_likelihood, proposal, gradient)
     )
 
 
@@ -1505,7 +1506,7 @@ def fit_gmm_moments(
     if int(max_gmm_iterations) > 0:
         options["max_gmm_iterations"] = int(max_gmm_iterations)
 
-    res = _core.callback_gmm(json.dumps(options), moment_conditions, jacobian, penalty)
+    res = _core.callback_gmm(dumps_spec(options), moment_conditions, jacobian, penalty)
     return _new_fit_gmm_moments(_gmm_unflatten(res))
 
 
@@ -1873,7 +1874,7 @@ def bootstrap_custom(
         options["pivotal_jitter_scale"] = jitter_scale
 
     res = _core.callback_bootstrap(
-        json.dumps(options), resample, fit, statistic, jackknife, fit_with_covariance
+        dumps_spec(options), resample, fit, statistic, jackknife, fit_with_covariance
     )
     return _bootstrap_unflatten(res, ci_method, run_type)
 
@@ -2009,4 +2010,4 @@ def _rng_probe(seed: float, parameters: Sequence[float], f: Callable) -> list:
     if not callable(f):
         raise TypeError("`f` must be a function taking (parameters, rng)")
     options = {"seed": float(seed), "parameters": [float(v) for v in parameters]}
-    return list(_core.rng_probe(json.dumps(options), f)["values"])
+    return list(_core.rng_probe(dumps_spec(options), f)["values"])

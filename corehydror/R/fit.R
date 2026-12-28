@@ -261,7 +261,7 @@ new_fit_bayesian <- function(result, base_spec, dataset, construct_json, warmup,
     upper = result$summary_upper,
     rhat = result$rhat,
     ess = result$ess,
-    row.names = result$parameter_names
+    row.names = make.unique(result$parameter_names)
   )
 
   structure(
@@ -588,6 +588,9 @@ fit_bayesian <- function(model, distribution = NULL, sampler = "DEMCz", chains =
   }
 
   knobs <- list(...)
+  if (length(knobs) > 0L && (is.null(names(knobs)) || any(!nzchar(names(knobs))))) {
+    stop("all extra sampler knobs passed via `...` must be named", call. = FALSE)
+  }
   allowed <- sampler_knobs[[sampler]]
   bad <- setdiff(names(knobs), allowed)
   if (length(bad)) {
@@ -598,10 +601,25 @@ fit_bayesian <- function(model, distribution = NULL, sampler = "DEMCz", chains =
     ), call. = FALSE)
   }
 
+  if (length(iterations) != 1L || !is.numeric(iterations) || !is.finite(iterations)) {
+    stop("`iterations` must be a single finite integer", call. = FALSE)
+  }
   iterations <- as.integer(iterations)
+  if (!is.null(warmup) && (length(warmup) != 1L || !is.numeric(warmup) || !is.finite(warmup))) {
+    stop("`warmup` must be a single finite integer or NULL", call. = FALSE)
+  }
   warmup <- if (is.null(warmup)) max(50L, iterations %/% 2L) else as.integer(warmup)
+  if (length(chains) != 1L || !is.numeric(chains) || !is.finite(chains)) {
+    stop("`chains` must be a single finite integer", call. = FALSE)
+  }
   chains <- as.integer(chains)
+  if (length(output_length) != 1L || !is.numeric(output_length) || !is.finite(output_length)) {
+    stop("`output_length` must be a single finite integer", call. = FALSE)
+  }
   output_length <- as.integer(output_length)
+  if (length(seed) != 1L || !is.numeric(seed) || !is.finite(seed)) {
+    stop("`seed` must be a single non-negative integer", call. = FALSE)
+  }
   seed <- as.integer(seed)
 
   # The ranges BayesianAnalysis::validate() enforces. Without these checks an out-of-range
@@ -613,13 +631,14 @@ fit_bayesian <- function(model, distribution = NULL, sampler = "DEMCz", chains =
   if (is.na(seed) || seed < 0L) {
     stop("`seed` cannot be negative; got ", format(seed), call. = FALSE)
   }
-  credible_level <- as.double(credible_level)
-  if (is.na(credible_level) || credible_level <= 0 || credible_level >= 1) {
+  if (length(credible_level) != 1L || !is.numeric(credible_level) || !is.finite(credible_level) ||
+      credible_level <= 0 || credible_level >= 1) {
     stop("`credible_level` must be greater than 0 and less than 1; got ",
       format(credible_level),
       call. = FALSE
     )
   }
+  credible_level <- as.double(credible_level)
 
   settings <- list(
     sampler = sampler,
@@ -633,7 +652,14 @@ fit_bayesian <- function(model, distribution = NULL, sampler = "DEMCz", chains =
     # confint()'s reuse shortcut can compare against a level the construct actually states.
     credible_interval_width = credible_level
   )
+  if (length(thinning_interval) != 1L || !is.numeric(thinning_interval) ||
+      !is.finite(thinning_interval)) {
+    stop("`thinning_interval` must be a single finite integer", call. = FALSE)
+  }
   thinning_interval <- as.integer(thinning_interval)
+  if (thinning_interval != -1L && thinning_interval <= 0L) {
+    stop("`thinning_interval` must be a positive integer (or -1 for default)", call. = FALSE)
+  }
   if (thinning_interval > 0L) settings$thinning_interval <- thinning_interval
   if (!is.null(point_estimator)) settings$point_estimator <- point_estimator
   # `knobs` names are a validated subset of sampler_knobs[[sampler]] above, disjoint from the

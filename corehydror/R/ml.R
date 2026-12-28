@@ -88,11 +88,27 @@ ml_reshape <- function(r) {
 #' fit <- ml_kmeans(x, k = 2, seed = 12345)
 #' fit$means
 #' @export
+# Internal: resolve a positive integer PRNG seed shared across multi-call stateless ML verbs.
+# Passing seed <= 0 (including NULL -> -1) to separate toolbox_run() calls would invoke C++'s
+# clock-seeded MersenneTwister with a different counter on each call, returning means/labels/
+# sigmas from independent fits. Drawing ONE positive seed up front keeps every field from the
+# same fit while preserving clock-seeded randomness when seed is NULL or <= 0.
+ml_resolve_seed <- function(seed) {
+  if (is.null(seed)) {
+    return(sample.int(.Machine$integer.max, 1L))
+  }
+  if (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed) || seed != trunc(seed)) {
+    stop("`seed` must be a single whole number or NULL", call. = FALSE)
+  }
+  s <- as.integer(seed)
+  if (s <= 0L) sample.int(.Machine$integer.max, 1L) else s
+}
+
 ml_kmeans <- function(x, k, seed = NULL, kmeans_plus_plus = TRUE, max_iterations = 1000) {
   x <- ml_matrix(x)
   opts <- list(
     rows = nrow(x), columns = ncol(x), k = as.integer(k),
-    seed = as.integer(if (is.null(seed)) -1L else seed),
+    seed = ml_resolve_seed(seed),
     kmeans_plus_plus = isTRUE(kmeans_plus_plus),
     max_iterations = as.integer(max_iterations)
   )
@@ -133,7 +149,7 @@ ml_gaussian_mixture <- function(x, k, seed = NULL, kmeans_plus_plus = TRUE,
   x <- ml_matrix(x)
   opts <- list(
     rows = nrow(x), columns = ncol(x), k = as.integer(k),
-    seed = as.integer(if (is.null(seed)) -1L else seed),
+    seed = ml_resolve_seed(seed),
     kmeans_plus_plus = isTRUE(kmeans_plus_plus),
     max_iterations = as.integer(max_iterations),
     tolerance = as.double(tolerance)

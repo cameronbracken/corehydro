@@ -185,9 +185,11 @@ inline DataFrame build_data_frame(const JsonValue& spec) {
             // date, which is what the seasonal point-process path reads. When both keys are
             // present the date wins, since it determines the index.
             if (e.contains("date")) {
-                items.emplace_back(
+                ExactData ed(
                     numerics::data::DateTime::parse_iso(e.at("date").as_string()),
                     e.at("value").as_double());
+                ed.set_is_low_outlier(e.value_or("is_low_outlier", false));
+                items.push_back(std::move(ed));
             } else {
                 items.emplace_back(e.at("index").as_int(), e.at("value").as_double(), 0.0,
                                    e.value_or("is_low_outlier", false));

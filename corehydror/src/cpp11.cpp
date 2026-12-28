@@ -146,6 +146,13 @@ extern "C" SEXP _corehydror_ch_model_log_likelihood_(SEXP model_json, SEXP datas
   END_CPP11
 }
 // data.cpp
+doubles ch_model_parameters_(std::string model_json, doubles dataset);
+extern "C" SEXP _corehydror_ch_model_parameters_(SEXP model_json, SEXP dataset) {
+  BEGIN_CPP11
+    return cpp11::as_sexp(ch_model_parameters_(cpp11::as_cpp<cpp11::decay_t<std::string>>(model_json), cpp11::as_cpp<cpp11::decay_t<doubles>>(dataset)));
+  END_CPP11
+}
+// data.cpp
 list ch_threshold_diagnostics_(doubles data, std::string method, double u_min, double u_max, int n_thresholds, double confidence_level);
 extern "C" SEXP _corehydror_ch_threshold_diagnostics_(SEXP data, SEXP method, SEXP u_min, SEXP u_max, SEXP n_thresholds, SEXP confidence_level) {
   BEGIN_CPP11
@@ -297,6 +304,13 @@ list ch_dist_spec_run_(std::string spec_json, std::string method, std::string ar
 extern "C" SEXP _corehydror_ch_dist_spec_run_(SEXP spec_json, SEXP method, SEXP args_json) {
   BEGIN_CPP11
     return cpp11::as_sexp(ch_dist_spec_run_(cpp11::as_cpp<cpp11::decay_t<std::string>>(spec_json), cpp11::as_cpp<cpp11::decay_t<std::string>>(method), cpp11::as_cpp<cpp11::decay_t<std::string>>(args_json)));
+  END_CPP11
+}
+// dist_spec.cpp
+list ch_dist_spec_eval_(std::string spec_json, std::string method, doubles args);
+extern "C" SEXP _corehydror_ch_dist_spec_eval_(SEXP spec_json, SEXP method, SEXP args) {
+  BEGIN_CPP11
+    return cpp11::as_sexp(ch_dist_spec_eval_(cpp11::as_cpp<cpp11::decay_t<std::string>>(spec_json), cpp11::as_cpp<cpp11::decay_t<std::string>>(method), cpp11::as_cpp<cpp11::decay_t<doubles>>(args)));
   END_CPP11
 }
 // dist_spec.cpp
@@ -657,6 +671,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_corehydror_ch_dist_quantile_",                (DL_FUNC) &_corehydror_ch_dist_quantile_,                 3},
     {"_corehydror_ch_dist_quantile_v_",              (DL_FUNC) &_corehydror_ch_dist_quantile_v_,               3},
     {"_corehydror_ch_dist_random_",                  (DL_FUNC) &_corehydror_ch_dist_random_,                   4},
+    {"_corehydror_ch_dist_spec_eval_",               (DL_FUNC) &_corehydror_ch_dist_spec_eval_,                3},
     {"_corehydror_ch_dist_spec_run_",                (DL_FUNC) &_corehydror_ch_dist_spec_run_,                 3},
     {"_corehydror_ch_dist_valid_",                   (DL_FUNC) &_corehydror_ch_dist_valid_,                    2},
     {"_corehydror_ch_emp_valid_",                    (DL_FUNC) &_corehydror_ch_emp_valid_,                     4},
@@ -684,6 +699,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_corehydror_ch_mgbt_test_",                    (DL_FUNC) &_corehydror_ch_mgbt_test_,                     1},
     {"_corehydror_ch_model_data_frame_",             (DL_FUNC) &_corehydror_ch_model_data_frame_,              2},
     {"_corehydror_ch_model_log_likelihood_",         (DL_FUNC) &_corehydror_ch_model_log_likelihood_,          3},
+    {"_corehydror_ch_model_parameters_",             (DL_FUNC) &_corehydror_ch_model_parameters_,              2},
     {"_corehydror_ch_model_simulate_",               (DL_FUNC) &_corehydror_ch_model_simulate_,                4},
     {"_corehydror_ch_model_validate_",               (DL_FUNC) &_corehydror_ch_model_validate_,                2},
     {"_corehydror_ch_mvdist_run_",                   (DL_FUNC) &_corehydror_ch_mvdist_run_,                    3},

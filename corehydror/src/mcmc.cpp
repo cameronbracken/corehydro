@@ -15,6 +15,8 @@
 // Core headers are vendored under src/corehydro_core/include (a symlink into core/; regenerate real files with tools/materialize_core.py).
 #include <cpp11.hpp>
 
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -32,12 +34,24 @@ namespace {
 // otherwise -- the MCMCRunSettings contract (an absent setting keeps the ported default).
 void read_int(list settings, const char* key, std::optional<int>& slot) {
     SEXP v = settings[key];
-    if (v != R_NilValue) slot = static_cast<int>(as_cpp<double>(v));
+    if (v != R_NilValue) {
+        double d = as_cpp<double>(v);
+        if (!std::isfinite(d) || d != std::trunc(d) ||
+            d < static_cast<double>(std::numeric_limits<int>::min()) ||
+            d > static_cast<double>(std::numeric_limits<int>::max())) {
+            stop("MCMC setting '%s' must be a finite integer", key);
+        }
+        slot = static_cast<int>(d);
+    }
 }
 
 void read_double(list settings, const char* key, std::optional<double>& slot) {
     SEXP v = settings[key];
-    if (v != R_NilValue) slot = as_cpp<double>(v);
+    if (v != R_NilValue) {
+        double d = as_cpp<double>(v);
+        if (!std::isfinite(d)) stop("MCMC setting '%s' must be a finite number", key);
+        slot = d;
+    }
 }
 
 void read_string(list settings, const char* key, std::optional<std::string>& slot) {

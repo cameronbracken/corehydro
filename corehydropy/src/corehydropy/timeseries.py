@@ -63,14 +63,23 @@ def _epoch(dates, arg: str = "dates") -> np.ndarray:
     """
     a = np.asarray(dates)
     if a.dtype.kind == "M":
-        return a.astype("datetime64[s]").astype("float64")
+        dt = a.astype("datetime64[s]").ravel()
+        if np.any(np.isnat(dt)):
+            raise ValueError(f"`{arg}` must not contain NaT or non-finite dates")
+        return dt.astype("float64")
     if a.dtype.kind in "OU S".replace(" ", ""):
         try:
-            return np.asarray(a, dtype="datetime64[s]").astype("float64")
+            dt = np.asarray(a, dtype="datetime64[s]").ravel()
         except (TypeError, ValueError):
             raise ValueError(f"`{arg}` contains a value that is not a date") from None
+        if np.any(np.isnat(dt)):
+            raise ValueError(f"`{arg}` must not contain NaT or non-finite dates")
+        return dt.astype("float64")
     if a.dtype.kind in "if":
-        return a.astype("float64").ravel()
+        out = a.astype("float64").ravel()
+        if not np.all(np.isfinite(out)):
+            raise ValueError(f"`{arg}` must not contain NaT or non-finite dates")
+        return out
     raise ValueError(
         f"`{arg}` must be datetime-like, an ISO 8601 string sequence, or numeric seconds since 1970"
     )
@@ -124,14 +133,14 @@ class TimeSeries:
     def __init__(self, dates, values, interval: str = "one_day") -> None:
         epoch = _epoch(dates)
         try:
-            vals = np.asarray(values, dtype=float).ravel()
+            vals = np.array(values, dtype=float, copy=True).ravel()
         except (TypeError, ValueError):
             raise ValueError("`values` must be numeric") from None
         if epoch.size != vals.size:
             raise ValueError(
                 f"`dates` and `values` must have the same length; got {epoch.size} and {vals.size}"
             )
-        self._epoch = epoch.astype("float64")
+        self._epoch = epoch.astype("float64", copy=True).ravel()
         self._values = vals
         self._interval = _match_token(interval, _INTERVALS, "interval")
 

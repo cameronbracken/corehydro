@@ -63,6 +63,11 @@ void register_data(py::module_& m) {
         return out;
     });
 
+    m.def("model_parameters", [](const std::string& model_json,
+                                 const std::vector<double>& dataset) {
+        return runner::model_parameters(model_json, dataset);
+    });
+
     // The two ThresholdDiagnostics statics behind one name-dispatched call. Candidate thresholds
     // with too few exceedances (or a failed GPD fit) are dropped by the core, so the returned
     // lists are generally shorter than `n_thresholds`; the columns the chosen method does not

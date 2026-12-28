@@ -58,12 +58,30 @@ inline ToolboxResult run_gof(const std::string& method,
     // Distribution-backed methods: one series plus a model spec.
     if (method == "ks" || method == "ad" || method == "chi_squared" || method == "rmse_dist") {
         std::vector<double> obs = data_at(data, 0, "gof", method);
-        std::sort(obs.begin(), obs.end());  // every one of these requires ascending input
         std::unique_ptr<distributions::UnivariateDistributionBase> m = options_model(options, method);
+        if (method == "rmse_dist" && data.size() > 1) {
+            const std::vector<double>& pp = data[1];
+            if (obs.size() != pp.size())
+                throw std::invalid_argument(
+                    "toolbox method 'gof.rmse_dist' requires observed values and plotting "
+                    "positions of the same length");
+            std::vector<std::size_t> order(obs.size());
+            for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+            std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                return corehydro::numerics::nan_safe_less(obs[a], obs[b]);
+            });
+            std::vector<double> sorted_obs(obs.size());
+            std::vector<double> sorted_pp(pp.size());
+            for (std::size_t i = 0; i < order.size(); ++i) {
+                sorted_obs[i] = obs[order[i]];
+                sorted_pp[i] = pp[order[i]];
+            }
+            return scalar(GOF::rmse(sorted_obs, sorted_pp, *m));
+        }
+        std::sort(obs.begin(), obs.end(), corehydro::numerics::nan_safe_less);  // ascending input
         if (method == "ks") return scalar(GOF::kolmogorov_smirnov(obs, *m));
         if (method == "ad") return scalar(GOF::anderson_darling(obs, *m));
         if (method == "chi_squared") return scalar(GOF::chi_squared(obs, *m));
-        if (data.size() > 1) return scalar(GOF::rmse(obs, data[1], *m));
         return scalar(GOF::rmse(obs, *m));
     }
 

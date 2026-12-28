@@ -32,6 +32,14 @@ void register_dist_spec(py::module_& m) {
         py::arg("spec_json"), py::arg("method"), py::arg("args_json"));
 
     m.def(
+        "dist_spec_eval",
+        [](const std::string& spec_json, const std::string& method,
+           const std::vector<double>& args) {
+            return pack(supp::run_dist_values(spec_json, method, args));
+        },
+        py::arg("spec_json"), py::arg("method"), py::arg("args"));
+
+    m.def(
         "copula_run",
         [](const std::string& spec_json, const std::string& method, const std::string& args_json) {
             return pack(supp::run_copula(spec_json, method, args_json));

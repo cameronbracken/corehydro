@@ -23,6 +23,7 @@ import math
 
 import numpy as np
 
+from ._json import dumps_spec
 from .analysis import _analysis_input
 from .data import AnalysisData
 from .models import Model
@@ -122,7 +123,7 @@ def _fit_input(model, distribution, settings: dict):
     base_spec = model.spec if isinstance(model, Model) else {"family": str(distribution), "dataset": "data"}
     model_json, dataset = _analysis_input(model, lambda: base_spec)
     construct = {"model": json.loads(model_json), **settings}
-    return json.dumps(construct), dataset, base_spec
+    return dumps_spec(construct), dataset, base_spec
 
 
 # Internal: confint()'s Bayesian rebuild path needs the IDENTICAL construct the fit was
@@ -136,7 +137,7 @@ def _fit_input(model, distribution, settings: dict):
 def _inject_credible_interval_width(construct_json: str, level: float) -> str:
     construct = json.loads(construct_json)
     construct["credible_interval_width"] = float(level)
-    return json.dumps(construct)
+    return dumps_spec(construct)
 
 
 class Fit:

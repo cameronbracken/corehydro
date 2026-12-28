@@ -30,6 +30,12 @@ list ch_dist_spec_run_(std::string spec_json, std::string method, std::string ar
 }
 
 [[cpp11::register]]
+list ch_dist_spec_eval_(std::string spec_json, std::string method, doubles args) {
+    std::vector<double> vals(args.begin(), args.end());
+    return pack(supp::run_dist_values(spec_json, method, vals));
+}
+
+[[cpp11::register]]
 list ch_copula_run_(std::string spec_json, std::string method, std::string args_json) {
     return pack(supp::run_copula(spec_json, method, args_json));
 }

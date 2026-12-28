@@ -260,6 +260,9 @@ optim_run <- function(objective, lower, upper, initial, method, seed, control, m
     stop(sprintf("`lower` and `upper` must have the same length; got %d and %d",
                  length(lower), length(upper)), call. = FALSE)
   }
+  if (any(!is.finite(lower)) || any(!is.finite(upper))) {
+    stop("`lower` and `upper` must be finite", call. = FALSE)
+  }
   if (any(lower >= upper)) {
     stop("every `lower` bound must be below its `upper` bound", call. = FALSE)
   }
@@ -274,6 +277,9 @@ optim_run <- function(objective, lower, upper, initial, method, seed, control, m
     stop(sprintf("`seed` only applies to the stochastic methods %s; got method \"%s\"",
                  paste(sprintf('"%s"', kOptimStochasticMethods), collapse = ", "), method),
          call. = FALSE)
+  }
+  if (length(control) > 0L && (is.null(names(control)) || any(!nzchar(names(control))))) {
+    stop("all entries in `control` must be named", call. = FALSE)
   }
   unknown <- setdiff(names(control), kOptimControl)
   if (length(unknown) > 0L) {

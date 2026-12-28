@@ -13,6 +13,7 @@ import json
 import numpy as np
 
 from . import _core
+from ._json import dumps_spec
 from .distributions import Distribution
 
 __all__ = [
@@ -60,23 +61,26 @@ def _normalize_exact(exact):
     # date's year, and the date itself is what a seasonal point-process model reads to place each
     # event in its season. Anything numpy can read as a date works: datetime, datetime64, ISO
     # strings, or a pandas column.
-    date = exact.get("date")
-    if date is not None:
-        dates = np.asarray(date, dtype="datetime64[s]")
-        if dates.size != len(value):
-            raise ValueError(
-                f"`exact` date and value must have the same length; "
-                f"got {dates.size} and {len(value)}"
-            )
-        return [
-            {"date": str(dates[i]), "value": value[i]} for i in range(len(value))
-        ]
-    index = _indexes(exact.get("index"), len(value), "exact")
     flag = exact.get("is_low_outlier")
     if flag is None:
         flag = [False] * len(value)
     else:
         flag = [bool(v) for v in np.broadcast_to(np.asarray(flag), (len(value),))]
+    date = exact.get("date")
+    if date is not None:
+        dates = np.asarray(date, dtype="datetime64[s]").ravel()
+        if dates.size != len(value):
+            raise ValueError(
+                f"`exact` date and value must have the same length; "
+                f"got {dates.size} and {len(value)}"
+            )
+        if np.any(np.isnat(dates)):
+            raise ValueError("`exact` date must not contain NaT")
+        return [
+            {"date": str(dates[i]), "value": value[i], "is_low_outlier": flag[i]}
+            for i in range(len(value))
+        ]
+    index = _indexes(exact.get("index"), len(value), "exact")
     return [
         {"index": index[i], "value": value[i], "is_low_outlier": flag[i]}
         for i in range(len(value))
@@ -143,7 +147,7 @@ def _normalize_uncertain(uncertain):
     return [
         {
             "index": idx[i],
-            "distribution": {"family": dists[i].family, "parameters": list(dists[i].params)},
+            "distribution": json.loads(dists[i].to_json()),
         }
         for i in range(len(dists))
     ]
@@ -244,7 +248,7 @@ class AnalysisData:
 
     def to_json(self) -> str:
         """The frame as the JSON spec the shared C++ core parses."""
-        return json.dumps(self.spec)
+        return dumps_spec(self.spec)
 
     def __repr__(self) -> str:
         counts = [
@@ -375,23 +379,20 @@ def threshold_diagnostics(
     )
 
 
-def _exact_values(data) -> list:
-    """The exact-series values a data-layer facade reads, in series order.
+def _data_frame_run_input(data) -> tuple[list, str]:
+    """Return `(data_vectors, data_frame_json)` for `_core.data_frame_run`.
 
-    Both :func:`analysis_data_hypothesis_test` and :func:`analysis_data_statistics` read the
-    exact series only, so an :class:`AnalysisData` object contributes just its ``exact`` values
-    (ignoring any interval/threshold/uncertain series it also carries); a plain sequence is used
-    as-is.
+    Passes the full serialized `AnalysisData` spec when `data` is an `AnalysisData` instance so
+    censored series, dates, custom record indexes, and low-outlier settings reach C++ intact.
     """
     if isinstance(data, AnalysisData):
-        exact = data.spec.get("exact")
-        if exact is None:
+        if data.spec.get("exact") is None:
             raise ValueError(
                 "`data` has no exact series; analysis_data_hypothesis_test()/"
-                "analysis_data_statistics() read the exact series only"
+                "analysis_data_statistics() require an exact series"
             )
-        return [float(e["value"]) for e in exact]
-    return [float(v) for v in np.asarray(data, dtype=float).ravel()]
+        return [], data.to_json()
+    return [[float(v) for v in np.asarray(data, dtype=float).ravel()]], ""
 
 
 _HYPOTHESIS_METHODS = (
@@ -475,7 +476,7 @@ def analysis_data_hypothesis_test(
         raise ValueError(
             f"unknown method '{method}'; expected one of {', '.join(_HYPOTHESIS_METHODS)}"
         )
-    values = _exact_values(data)
+    data_vecs, df_json = _data_frame_run_input(data)
     if method in _TWO_SAMPLE_METHODS and split_index is None:
         raise ValueError(
             f'method = "{method}" requires `split_index`, the record index to split the sample at'
@@ -485,7 +486,7 @@ def analysis_data_hypothesis_test(
         options["index"] = int(split_index)
     if lag_max is not None:
         options["lag_max"] = int(lag_max)
-    r = _core.data_frame_run(method, [values], "", json.dumps(options))
+    r = _core.data_frame_run(method, data_vecs, df_json, dumps_spec(options))
     if method == "summary_hypothesis":
         return dict(zip(r["names"], r["values"]))
     return {method: r["values"][0]}
@@ -538,12 +539,12 @@ def analysis_data_statistics(data, all_data: bool = False, standardized: bool = 
     >>> s["value"]["Mean"]
     ...
     """
-    values = _exact_values(data)
+    data_vecs, df_json = _data_frame_run_input(data)
     method = "summary_all" if all_data else "summary_exact"
-    r = _core.data_frame_run(method, [values], "", "{}")
+    r = _core.data_frame_run(method, data_vecs, df_json, "{}")
     out: dict = {"value": dict(zip(r["names"], r["values"]))}
     if standardized:
-        rs = _core.data_frame_run("standardized", [values], "", "{}")
+        rs = _core.data_frame_run("standardized", data_vecs, df_json, "{}")
         flat = rs["values"]
         out["standardized_value"] = flat[0::2]
         out["standardized_log10_value"] = flat[1::2]

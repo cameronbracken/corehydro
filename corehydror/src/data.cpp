@@ -82,6 +82,11 @@ list ch_model_log_likelihood_(std::string model_json, doubles dataset, doubles p
     });
 }
 
+[[cpp11::register]]
+doubles ch_model_parameters_(std::string model_json, doubles dataset) {
+    return from_vec(runner::model_parameters(model_json, to_vec(dataset)));
+}
+
 // The two ThresholdDiagnostics statics behind one name-dispatched call. Candidate thresholds
 // with too few exceedances (or a failed GPD fit) are dropped by the core, so the returned
 // vectors are generally shorter than `n_thresholds`; the columns the chosen method does not

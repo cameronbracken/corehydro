@@ -13,6 +13,7 @@ import json
 import numpy as np
 
 from . import _core
+from ._json import dumps_spec
 from .data import AnalysisData
 from .distributions import Distribution
 
@@ -224,7 +225,7 @@ class Model:
 
     def to_json(self) -> str:
         """The model as the JSON spec the shared C++ core parses."""
-        return json.dumps(self.spec)
+        return dumps_spec(self.spec)
 
     def __repr__(self) -> str:
         label = self.spec.get("type", "univariate_distribution")
@@ -310,10 +311,7 @@ def _build(
             if p.is_fixed is not None:
                 entry["is_fixed"] = p.is_fixed
             if p.prior is not None:
-                entry["prior"] = {
-                    "family": p.prior.family,
-                    "parameters": list(p.prior.params),
-                }
+                entry["prior"] = json.loads(p.prior.to_json())
             spec["parameters"].append(entry)
 
     if use_default_flat_priors is not None:
@@ -762,6 +760,12 @@ def model_arimax(
     arr = np.asarray(covariates, dtype=float)
     if arr.ndim == 2 and not isinstance(covariates, (list, tuple)):
         series = [arr[:, j].tolist() for j in range(arr.shape[1])]
+    elif arr.ndim == 1 and not isinstance(covariates, (list, tuple)):
+        series = [arr.tolist()]
+    elif isinstance(covariates, (list, tuple)) and len(covariates) > 0 and all(
+        np.ndim(z) == 0 for z in covariates
+    ):
+        series = [[float(v) for v in covariates]]
     else:
         series = [
             [float(v) for v in np.asarray(z, float).ravel()] for z in covariates
@@ -1033,7 +1037,7 @@ def model_parameters(model: Model) -> dict:
         univariate one.
     """
     model = _check_model(model)
-    values = model_log_likelihood(model)["parameters"]
+    values = list(_core.model_parameters(model.to_json(), model.dataset))
     names: list[str] = []
     symbols: list[str] = []
     family = model.spec.get("family")

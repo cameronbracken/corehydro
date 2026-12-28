@@ -9,6 +9,7 @@ import json
 
 import numpy as np
 
+from .distributions import Distribution
 from .toolbox import _check_pair, _toolbox_run
 
 __all__ = [
@@ -133,7 +134,7 @@ def gof_test(x, d, test: str = "ks") -> float:
     """
     if test not in ("ks", "ad", "chi_squared"):
         raise ValueError(f"`test` must be one of 'ks', 'ad', 'chi_squared'; got {test!r}")
-    if not hasattr(d, "to_json"):
+    if not isinstance(d, Distribution):
         raise TypeError("`d` must be a Distribution; create one with Distribution()")
     options = {"model": json.loads(d.to_json())}
     return float(_toolbox_run("gof", test, [x], options)["values"][0])
@@ -163,7 +164,7 @@ def gof_rmse(x, d, plotting_positions=None) -> float:
     >>> gof_rmse(x, Distribution("Normal", [3.4, 1.1])) > 0
     True
     """
-    if not hasattr(d, "to_json"):
+    if not isinstance(d, Distribution):
         raise TypeError("`d` must be a Distribution; create one with Distribution()")
     data = [x] if plotting_positions is None else [x, plotting_positions]
     options = {"model": json.loads(d.to_json())}

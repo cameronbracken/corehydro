@@ -16,6 +16,7 @@ import json
 import numpy as np
 
 from . import _core
+from ._json import dumps_spec
 
 __all__ = ["Constraint", "OptimResult", "optim_minimize", "optim_maximize"]
 
@@ -344,15 +345,15 @@ def _optim_run(objective, lower, upper, initial, method: str, seed, control: dic
         def _constraint(fn):
             return lambda p: fn(np.asarray(p, dtype=float))
 
-        r = _core.optim_run_constrained(json.dumps(spec), _objective,
+        r = _core.optim_run_constrained(dumps_spec(spec), _objective,
                                         [_constraint(fn) for fn in constraint_fns])
     elif gradient is None:
-        r = _core.optim_run(json.dumps(spec), _objective)
+        r = _core.optim_run(dumps_spec(spec), _objective)
     else:
         def _gradient(p):
-            return np.asarray(gradient(np.asarray(p, dtype=float)), dtype=float).tolist()
+            return np.atleast_1d(np.asarray(gradient(np.asarray(p, dtype=float)), dtype=float)).tolist()
 
-        r = _core.optim_run_grad(json.dumps(spec), _objective, _gradient)
+        r = _core.optim_run_grad(dumps_spec(spec), _objective, _gradient)
     hessian = None
     if r["hessian"]:
         hessian = np.asarray(r["hessian"], dtype=float).reshape(r["hessian_dims"][0], r["hessian_dims"][1])

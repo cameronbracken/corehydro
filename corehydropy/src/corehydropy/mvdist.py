@@ -13,6 +13,7 @@ import json
 import numpy as np
 
 from . import _core
+from ._json import dumps_spec
 from .distributions import _single_number
 
 __all__ = [
@@ -51,12 +52,12 @@ def _mv_indices(idx, n: int, what: str) -> list[int]:
     """Internal: user-facing indices are 1-based (matching Trend/ModelParameter in models.py);
     the spec and the C++ take 0-based. A fractional index is rejected rather than truncated, and
     duplicates are rejected here so the message names the argument."""
-    arr = np.atleast_1d(np.asarray(idx))
-    if arr.size == 0:
+    arr = np.atleast_1d(np.asarray(idx)).ravel()
+    if arr.size == 0 or arr.dtype == bool:
         raise ValueError(f"`{what}` must be a non-empty numeric vector of dimension indices")
     farr = arr.astype(float)
-    if np.any(np.isnan(farr)):
-        raise ValueError(f"`{what}` must be a non-empty numeric vector of dimension indices")
+    if not np.all(np.isfinite(farr)):
+        raise ValueError(f"`{what}` must be a non-empty finite numeric vector of dimension indices")
     frac = farr != np.trunc(farr)
     if np.any(frac):
         bad = ", ".join(str(v) for v in farr[frac])
@@ -117,7 +118,12 @@ class MultivariateDistribution:
         return f"MultivariateDistribution({self._family}, dimension {self.dimension()})"
 
     def _run(self, method: str, args=()) -> dict:
-        return _core.mvdist_run(self._spec, method, json.dumps([float(a) for a in args]))
+        if isinstance(args, (list, tuple)) and len(args) == 0:
+            payload = "[]"
+        else:
+            arr = np.atleast_1d(np.asarray(args, dtype=float)).ravel()
+            payload = dumps_spec([float(a) for a in arr])
+        return _core.mvdist_run(self._spec, method, payload)
 
     # -- density, distribution, and dimension ------------------------------------------------
 
@@ -298,8 +304,8 @@ class MultivariateDistribution:
         :meth:`marginal` does: ``seed``, ``max_evaluations``, ``abs_error``, and ``rel_error`` all
         carry over.
         """
-        given_arr = np.atleast_1d(np.asarray(given))
-        values_arr = np.atleast_1d(np.asarray(values, dtype=float))
+        given_arr = np.atleast_1d(np.asarray(given)).ravel()
+        values_arr = np.atleast_1d(np.asarray(values, dtype=float)).ravel()
         if given_arr.size != values_arr.size:
             raise ValueError("`given` and `values` must have the same length")
         idx = _mv_indices(given_arr, self.dimension(), "given")
@@ -433,7 +439,7 @@ def mvdist_normal(
         spec["abs_error"] = float(abs_error)
     if rel_error is not None:
         spec["rel_error"] = float(rel_error)
-    return MultivariateDistribution._from_spec("MultivariateNormal", json.dumps(spec))
+    return MultivariateDistribution._from_spec("MultivariateNormal", dumps_spec(spec))
 
 
 def mvdist_student_t(df: float, location, scale=None) -> MultivariateDistribution:
@@ -478,7 +484,7 @@ def mvdist_student_t(df: float, location, scale=None) -> MultivariateDistributio
         if scale_arr.ndim != 2 or scale_arr.shape[0] != scale_arr.shape[1] or scale_arr.shape[0] != len(location_v):
             raise ValueError("`scale` must be a square matrix matching the length of `location`")
         spec["scale"] = [row.tolist() for row in scale_arr]
-    return MultivariateDistribution._from_spec("MultivariateStudentT", json.dumps(spec))
+    return MultivariateDistribution._from_spec("MultivariateStudentT", dumps_spec(spec))
 
 
 def mvdist_dirichlet(alpha) -> MultivariateDistribution:
@@ -503,7 +509,7 @@ def mvdist_dirichlet(alpha) -> MultivariateDistribution:
     """
     alpha_v = [float(v) for v in np.asarray(alpha, dtype=float).ravel()]
     spec = {"family": "Dirichlet", "alpha": alpha_v}
-    return MultivariateDistribution._from_spec("Dirichlet", json.dumps(spec))
+    return MultivariateDistribution._from_spec("Dirichlet", dumps_spec(spec))
 
 
 def mvdist_multinomial(trials: int, probabilities) -> MultivariateDistribution:
@@ -530,7 +536,7 @@ def mvdist_multinomial(trials: int, probabilities) -> MultivariateDistribution:
     """
     p_v = [float(v) for v in np.asarray(probabilities, dtype=float).ravel()]
     spec = {"family": "Multinomial", "trials": int(trials), "probabilities": p_v}
-    return MultivariateDistribution._from_spec("Multinomial", json.dumps(spec))
+    return MultivariateDistribution._from_spec("Multinomial", dumps_spec(spec))
 
 
 def mvdist_bivariate_empirical(
@@ -578,4 +584,4 @@ def mvdist_bivariate_empirical(
         "p": [row.tolist() for row in p_arr],
         "x1_transform": x1_transform, "x2_transform": x2_transform, "p_transform": p_transform,
     }
-    return MultivariateDistribution._from_spec("BivariateEmpirical", json.dumps(spec))
+    return MultivariateDistribution._from_spec("BivariateEmpirical", dumps_spec(spec))

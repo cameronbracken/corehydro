@@ -157,6 +157,12 @@ def latin_hypercube(n: int, dimension: int = 1, seed: int | None = None, median:
     numpy.ndarray
         An ``(n, dimension)`` array of probabilities in ``(0, 1)``.
     """
+    n_int = int(n)
+    dim_int = int(dimension)
+    if n_int < 0:
+        raise ValueError("`n` must be non-negative")
+    if dim_int < 1:
+        raise ValueError("`dimension` must be at least 1")
     s = -1 if seed is None else int(seed)
     fn = _core.latin_hypercube_median if median else _core.latin_hypercube
-    return np.asarray(fn(int(n), int(dimension), s))
+    return np.asarray(fn(n_int, dim_int, s), dtype=float).reshape(n_int, dim_int)

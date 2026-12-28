@@ -383,9 +383,16 @@ void register_estimation(py::module_& m) {
     m.def(
         "model_validate",
         [](const std::string& model_json, const std::vector<double>& dataset) {
-            std::unique_ptr<models::ModelBase> model =
-                models::spec::build_model_from_json(model_json, dataset);
-            models::ValidationResult result = model->validate();
+            models::spec::JsonValue parsed = models::spec::parse_json(model_json);
+            models::ValidationResult result;
+            if (parsed.value_or("type", "") == "bulletin17c") {
+                auto b17c = models::spec::build_bulletin17c_from_json(model_json, dataset);
+                result = b17c->validate();
+            } else {
+                std::unique_ptr<models::ModelBase> model =
+                    models::spec::build_model_from_json(model_json, dataset);
+                result = model->validate();
+            }
             py::dict out;
             out["is_valid"] = result.is_valid;
             out["messages"] = result.validation_messages;
@@ -405,6 +412,11 @@ void register_estimation(py::module_& m) {
         "model_simulate",
         [](const std::string& model_json, const std::vector<double>& dataset, int sample_size,
            int seed) {
+            models::spec::JsonValue parsed = models::spec::parse_json(model_json);
+            if (parsed.value_or("type", "") == "bulletin17c") {
+                auto b17c = models::spec::build_bulletin17c_from_json(model_json, dataset);
+                return b17c->generate_random_values(sample_size, seed);
+            }
             std::unique_ptr<models::ModelBase> model =
                 models::spec::build_model_from_json(model_json, dataset);
             // simulate_flat handles both ISimulatable<vector<double>> and the bivariate

@@ -36,6 +36,11 @@ normalize_exact <- function(exact) {
   # An observation may carry a DATE instead of an integer index (P6). The index then becomes the
   # date's year, and the date itself is what a seasonal point-process model reads to place each
   # event in its season. Date, POSIXct and ISO 8601 character are all accepted.
+  flag <- exact[["is_low_outlier"]]
+  flag <- if (is.null(flag)) rep(FALSE, length(value)) else rep_len(as.logical(flag), length(value))
+  if (anyNA(flag)) {
+    stop("`exact` is_low_outlier flags must not be NA", call. = FALSE)
+  }
   date <- exact[["date"]]
   if (!is.null(date)) {
     if (length(date) != length(value)) {
@@ -43,11 +48,11 @@ normalize_exact <- function(exact) {
                    length(date), length(value)), call. = FALSE)
     }
     iso <- format(ts_posix(ts_epoch(date, "exact date")), "%Y-%m-%dT%H:%M:%S")
-    return(lapply(seq_along(value), function(i) list(date = iso[i], value = value[i])))
+    return(lapply(seq_along(value), function(i) {
+      list(date = iso[i], value = value[i], is_low_outlier = flag[i])
+    }))
   }
   index <- data_indexes(exact[["index"]], length(value), "exact")
-  flag <- exact[["is_low_outlier"]]
-  flag <- if (is.null(flag)) rep(FALSE, length(value)) else rep_len(as.logical(flag), length(value))
   lapply(seq_along(value), function(i) {
     list(index = index[i], value = value[i], is_low_outlier = flag[i])
   })
@@ -62,6 +67,9 @@ normalize_interval <- function(interval) {
   upper <- as.double(data_column(interval, "upper", "interval"))
   if (length(lower) != length(value) || length(upper) != length(value)) {
     stop("`interval` lower, value, and upper must be the same length", call. = FALSE)
+  }
+  if (anyNA(lower) || anyNA(value) || anyNA(upper)) {
+    stop("`interval` lower, value, and upper must not contain NA", call. = FALSE)
   }
   if (any(lower > value) || any(value > upper)) {
     stop("`interval` requires lower <= value <= upper for every observation", call. = FALSE)
@@ -83,6 +91,9 @@ normalize_threshold <- function(threshold) {
   n <- length(value)
   if (length(start_index) != n || length(end_index) != n || length(number_above) != n) {
     stop("`threshold` columns must all be the same length", call. = FALSE)
+  }
+  if (anyNA(value) || anyNA(start_index) || anyNA(end_index) || anyNA(number_above)) {
+    stop("`threshold` columns must not contain NA", call. = FALSE)
   }
   if (any(end_index < start_index)) {
     stop("`threshold` requires end_index >= start_index for every period", call. = FALSE)
@@ -305,26 +316,25 @@ threshold_diagnostics <- function(x, u_min, u_max, n_thresholds = 20, confidence
   )
 }
 
-# Internal: the exact-series values a data-layer facade reads, in series order. Both
-# analysis_data_hypothesis_test() and analysis_data_statistics() read the EXACT series only, so a
-# corehydro_data object contributes just its `exact` values (ignoring any interval/threshold/
-# uncertain series it also carries); a plain numeric vector is used as-is.
-data_exact_values <- function(data) {
+# Internal: split a data argument into either (list(values), "") for a plain numeric vector or
+# (list(), data_frame_json) for a full corehydro_data object so censored series, dates, custom
+# record indexes, and low-outlier settings reach run_data_frame() intact.
+data_frame_run_input <- function(data) {
   if (inherits(data, "corehydro_data")) {
     if (is.null(data$exact)) {
       stop("`data` has no exact series; analysis_data_hypothesis_test()/analysis_data_statistics() ",
-        "read the exact series only",
+        "require an exact series",
         call. = FALSE
       )
     }
-    return(as.double(vapply(data$exact, function(e) e$value, double(1))))
+    return(list(data = list(), json = to_spec_json(unclass(data))))
   }
   if (!is.numeric(data)) {
     stop("`data` must be a numeric vector or a corehydro_data object from analysis_data()",
       call. = FALSE
     )
   }
-  as.double(data)
+  list(data = list(as.double(data)), json = "")
 }
 
 kDataHypothesisMethods <- c(
@@ -383,7 +393,7 @@ analysis_data_hypothesis_test <- function(data, method, split_index = NULL, lag_
   # PREFIX, so `method = "jarque"` would silently run in R (resolving to "jarque_bera") and be
   # an error in Python -- exactly the M3 finding from the P4 whole-branch review.
   method <- check_choice(method, kDataHypothesisMethods, "method")
-  values <- data_exact_values(data)
+  inp <- data_frame_run_input(data)
   if (method %in% kDataTwoSampleMethods && is.null(split_index)) {
     stop(sprintf("method = \"%s\" requires `split_index`, the record index to split the sample at", method),
       call. = FALSE
@@ -391,12 +401,18 @@ analysis_data_hypothesis_test <- function(data, method, split_index = NULL, lag_
   }
   opts <- list(use_log10 = isTRUE(use_log10))
   if (!is.null(split_index)) {
+    if (!is.numeric(split_index) || length(split_index) != 1L || !is.finite(split_index)) {
+      stop("`split_index` must be a single finite integer", call. = FALSE)
+    }
     opts$index <- as.integer(split_index)
   }
   if (!is.null(lag_max)) {
+    if (!is.numeric(lag_max) || length(lag_max) != 1L || !is.finite(lag_max)) {
+      stop("`lag_max` must be a single finite integer", call. = FALSE)
+    }
     opts$lag_max <- as.integer(lag_max)
   }
-  r <- ch_data_frame_run_(method, list(values), "", to_spec_json(opts))
+  r <- ch_data_frame_run_(method, inp$data, inp$json, to_spec_json(opts))
   if (identical(method, "summary_hypothesis")) {
     return(stats::setNames(r$values, r$names))
   }
@@ -443,12 +459,12 @@ analysis_data_hypothesis_test <- function(data, method, split_index = NULL, lag_
 #' s <- analysis_data_statistics(peaks)
 #' s$value[["Mean"]]
 analysis_data_statistics <- function(data, all_data = FALSE, standardized = FALSE) {
-  values <- data_exact_values(data)
+  inp <- data_frame_run_input(data)
   method <- if (isTRUE(all_data)) "summary_all" else "summary_exact"
-  r <- ch_data_frame_run_(method, list(values), "", "{}")
+  r <- ch_data_frame_run_(method, inp$data, inp$json, "{}")
   out <- list(value = stats::setNames(r$values, r$names))
   if (isTRUE(standardized)) {
-    rs <- ch_data_frame_run_("standardized", list(values), "", "{}")
+    rs <- ch_data_frame_run_("standardized", inp$data, inp$json, "{}")
     n <- rs$dims[1]
     idx <- seq_len(n)
     out$standardized_value <- rs$values[2 * idx - 1]

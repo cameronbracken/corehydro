@@ -200,12 +200,12 @@ build_model <- function(spec, dataset_values, trends = NULL, parameters = NULL,
     if (!all(vapply(trends, inherits, logical(1), "corehydro_trend"))) {
       stop("`trends` must be trend() objects", call. = FALSE)
     }
-    spec$trends <- lapply(trends, function(t) {
+    spec$trends <- spec_array(lapply(unname(trends), function(t) {
       list(
         parameter = resolve_parameter(t$parameter, family, "trend parameter"),
         type = t$type, start_index = t$start_index, values = t$values
       )
-    })
+    }))
   }
 
   if (!is.null(parameters)) {
@@ -216,13 +216,13 @@ build_model <- function(spec, dataset_values, trends = NULL, parameters = NULL,
     # A trended model's vector is wider than the distribution's, so a name cannot be resolved
     # from the family alone; require a position there rather than silently mis-targeting.
     resolve_family <- if (is.null(spec$trends)) family else NULL
-    spec$parameters <- lapply(parameters, function(p) {
+    spec$parameters <- spec_array(lapply(unname(parameters), function(p) {
       list(
         index = resolve_parameter(p$parameter, resolve_family, "parameter"),
         value = p$value, lower = p$lower, upper = p$upper,
         is_fixed = p$is_fixed, prior = p$prior
       )
-    })
+    }))
   }
 
   if (!is.null(use_default_flat_priors)) {
@@ -606,7 +606,7 @@ model_arimax <- function(data, covariates, p = 1L, d = 0L, q = 0L, b = 0L,
     list(p = as.integer(p), d = as.integer(d), q = as.integer(q), b = as.integer(b)),
     include_intercept, transform,
     extra = list(
-      covariates = lapply(covariates, function(z) spec_array(as.double(z))),
+      covariates = spec_array(lapply(unname(covariates), function(z) spec_array(as.double(z)))),
       trend = if (is.null(trend_type)) NULL else as.character(trend_type),
       include_seasonality = if (is.null(include_seasonality)) {
         NULL
@@ -649,11 +649,11 @@ model_spatial_gev <- function(coordinates, at_site_data, use_copula_dependence =
     rows <- if (is.matrix(m)) {
       lapply(seq_len(nrow(m)), function(i) as.double(m[i, ]))
     } else if (is.list(m)) {
-      lapply(m, as.double)
+      lapply(unname(m), as.double)
     } else {
       stop(sprintf("`%s` must be a matrix or a list of numeric vectors", what), call. = FALSE)
     }
-    lapply(rows, spec_array)
+    spec_array(lapply(rows, spec_array))
   }
   flag <- function(x) if (is.null(x)) NULL else isTRUE(x)
   spec <- list(
@@ -838,7 +838,7 @@ model_log_likelihood <- function(model, params = NULL) {
 #' model_parameters(model_univariate("Normal", peaks))
 model_parameters <- function(model) {
   model <- check_model(model)
-  values <- model_log_likelihood(model)$parameters
+  values <- ch_model_parameters_(to_spec_json(model$spec), model$dataset)
   names <- character(0)
   symbols <- character(0)
   if (!is.null(model$spec$family) && is.null(model$spec$trends)) {

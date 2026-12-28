@@ -38,9 +38,14 @@ def main() -> int:
     if shutil.which("dotnet") is None:
         print("dotnet not found on PATH; skipping oracle reproduction check.", file=sys.stderr)
         return 2
-    if not (ROOT / "upstream" / "Numerics" / "Numerics" / "Numerics.csproj").exists():
-        print("upstream/Numerics submodule not checked out; run: git submodule update --init",
-              file=sys.stderr)
+    if not (ROOT / "upstream" / "Numerics" / "Numerics" / "Numerics.csproj").exists() or not (
+        ROOT / "upstream" / "RMC-BestFit" / "src" / "RMC.BestFit" / "RMC.BestFit.csproj"
+    ).exists():
+        print(
+            "upstream/Numerics or upstream/RMC-BestFit submodule not checked out; "
+            "run: git submodule update --init",
+            file=sys.stderr,
+        )
         return 2
 
     # Build in one MSBuild process. Multi-node builds can wait indefinitely on the local node IPC

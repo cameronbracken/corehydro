@@ -505,18 +505,12 @@ inline OptimResult run_optimizer(const std::string& spec_json, const OptimCallba
         // objective guard's abort state so a throw in either callback stops both, and so the
         // single rethrow below covers both.
         int D = static_cast<int>(initial.size());
-        GuardedGradient guarded_grad(callbacks.gradient, std::vector<double>{},
-                                     guarded.abort_state());
-        // The ported classes call the gradient unconditionally when the field is set, so the field
-        // stays EMPTY unless the host supplied one -- an empty std::function is exactly what C#'s
-        // null Gradient means, and both classes already branch on it.
-        opt::ADAM::GradientFunction grad_fn = nullptr;
+        // Validate gradient length INSIDE GuardedGradient so a wrong-length user gradient latches
+        // abort_state_ and is rethrown even when control$report_failure = false.
+        std::function<std::vector<double>(const std::vector<double>&)> checked_grad;
         if (callbacks.gradient) {
-            grad_fn = [&guarded_grad, D](const std::vector<double>& p) {
-                std::vector<double> g = guarded_grad(p);
-                // See GuardedGradient's comment: an aborted call returns the empty sentinel, which
-                // both classes would index out of range.
-                if (guarded_grad.aborted()) g.assign(static_cast<std::size_t>(D), 0.0);
+            checked_grad = [&callbacks, D](const std::vector<double>& p) {
+                std::vector<double> g = callbacks.gradient(p);
                 if (static_cast<int>(g.size()) != D)
                     throw std::runtime_error(
                         "the gradient must return one value per parameter; got a value of length " +
@@ -524,6 +518,16 @@ inline OptimResult run_optimizer(const std::string& spec_json, const OptimCallba
                         std::to_string(static_cast<long long>(D)) + " parameters");
                 return g;
             };
+        }
+        GuardedGradient guarded_grad(
+            std::move(checked_grad), std::vector<double>(static_cast<std::size_t>(D), 0.0),
+            guarded.abort_state());
+        // The ported classes call the gradient unconditionally when the field is set, so the field
+        // stays EMPTY unless the host supplied one -- an empty std::function is exactly what C#'s
+        // null Gradient means, and both classes already branch on it.
+        opt::ADAM::GradientFunction grad_fn = nullptr;
+        if (callbacks.gradient) {
+            grad_fn = [&guarded_grad](const std::vector<double>& p) { return guarded_grad(p); };
         }
         std::unique_ptr<opt::Optimizer> o =
             detail::make_optimizer(detail::read_build(spec), adapted, grad_fn);
