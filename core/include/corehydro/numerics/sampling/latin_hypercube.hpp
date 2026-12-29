@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/LatinHypercube.cs @ 2a0357a
+// ported from: Numerics/Sampling/LatinHypercube.cs @ f97fb00
 //
 // Latin hypercube sampling (LHS): [0, 1) is stratified into sample_size equal-
 // probability bins per dimension, then bin order is shuffled with an in-place
@@ -31,13 +31,20 @@ class LatinHypercube {
     // Generate Latin Hypercube samples with uniform stratified sampling.
     // Returns an [sample_size x dimension] matrix (rows = samples, cols = dimensions).
     static math::linalg::Matrix2D random(int sample_size, int dimension = 1, int seed = -1) {
+        MersenneTwister rnd_master = make_master(seed);
+        return random(sample_size, dimension, rnd_master);
+    }
+
+    // Generate Latin Hypercube samples drawing from a supplied master generator (C# overload).
+    // Advances `rnd_master` by `dimension` calls to `next()`, with no clock fallback.
+    static math::linalg::Matrix2D random(int sample_size, int dimension,
+                                         MersenneTwister& rnd_master) {
         if (sample_size < 0)
             throw std::out_of_range("Sample size must be non-negative.");
         if (dimension < 1)
             throw std::out_of_range("Dimension must be at least 1.");
         math::linalg::Matrix2D lhs(static_cast<std::size_t>(sample_size),
                                     std::vector<double>(static_cast<std::size_t>(dimension)));
-        MersenneTwister rnd_master = make_master(seed);
 
         for (int col = 0; col < dimension; ++col) {
             // Create bins.
@@ -63,13 +70,19 @@ class LatinHypercube {
 
     // Generate Latin Hypercube samples using median bin locations.
     static math::linalg::Matrix2D median(int sample_size, int dimension = 1, int seed = -1) {
+        MersenneTwister rnd_master = make_master(seed);
+        return median(sample_size, dimension, rnd_master);
+    }
+
+    // Generate median Latin Hypercube samples shuffling with a supplied master generator.
+    static math::linalg::Matrix2D median(int sample_size, int dimension,
+                                         MersenneTwister& rnd_master) {
         if (sample_size < 0)
             throw std::out_of_range("Sample size must be non-negative.");
         if (dimension < 1)
             throw std::out_of_range("Dimension must be at least 1.");
         math::linalg::Matrix2D lhs(static_cast<std::size_t>(sample_size),
                                     std::vector<double>(static_cast<std::size_t>(dimension)));
-        MersenneTwister rnd_master = make_master(seed);
 
         for (int col = 0; col < dimension; ++col) {
             // Create median-centered bins.

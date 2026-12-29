@@ -1,0 +1,230 @@
+{
+  "target": "SNIS",
+  "kind": "mcmc_sampler",
+  "source": "Numerics/Sampling/MCMC/SNIS.cs (zero-census-failure risk coverage: tight-tolerance MAP MVN importance sampling and Randomize prior-draw importance sampling with stable weight-sort); curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "datasets": {
+    "normal_30": [
+      92.4,
+      96.1,
+      101.8,
+      108.5,
+      95.3,
+      104.2,
+      112.0,
+      88.7,
+      99.6,
+      103.4,
+      115.2,
+      91.5,
+      98.0,
+      106.7,
+      100.3,
+      94.8,
+      109.1,
+      86.2,
+      102.5,
+      97.4,
+      111.3,
+      93.9,
+      105.0,
+      99.1,
+      107.8,
+      90.6,
+      103.9,
+      96.8,
+      110.4,
+      101.2
+    ]
+  },
+  "cases": [
+    {
+      "name": "snis_map_mvn_importance_exact",
+      "construct": {
+        "model": {
+          "name": "uniform_constraints",
+          "family": "Normal",
+          "dataset": "normal_30"
+        },
+        "settings": {
+          "initialize": "MAP",
+          "prng_seed": 12345,
+          "iterations": 4000,
+          "output_length": 1000
+        }
+      },
+      "assertions": [
+        {
+          "method": "posterior_mean",
+          "args": [
+            0
+          ],
+          "expected": 100.7894746188945,
+          "mode": "abs",
+          "tol": 1e-07
+        },
+        {
+          "method": "posterior_sd",
+          "args": [
+            0
+          ],
+          "expected": 1.384799025172634,
+          "mode": "abs",
+          "tol": 1e-07
+        },
+        {
+          "method": "posterior_median",
+          "args": [
+            0
+          ],
+          "expected": 100.83159033477241,
+          "mode": "abs",
+          "tol": 1e-07
+        },
+        {
+          "method": "posterior_lower_ci",
+          "args": [
+            0
+          ],
+          "expected": 98.4172774387496,
+          "mode": "abs",
+          "tol": 1e-07
+        },
+        {
+          "method": "posterior_upper_ci",
+          "args": [
+            0
+          ],
+          "expected": 102.94408874568042,
+          "mode": "abs",
+          "tol": 1e-07
+        },
+        {
+          "method": "ess",
+          "args": [
+            0
+          ],
+          "expected": 13.575479108855799,
+          "mode": "abs",
+          "tol": 1e-07
+        },
+        {
+          "method": "posterior_mean",
+          "args": [
+            1
+          ],
+          "expected": 7.769580046817657,
+          "mode": "abs",
+          "tol": 1e-07
+        },
+        {
+          "method": "posterior_sd",
+          "args": [
+            1
+          ],
+          "expected": 1.0901721684833725,
+          "mode": "abs",
+          "tol": 1e-07
+        },
+        {
+          "method": "posterior_median",
+          "args": [
+            1
+          ],
+          "expected": 7.670162625037676,
+          "mode": "abs",
+          "tol": 1e-07
+        },
+        {
+          "method": "ess",
+          "args": [
+            1
+          ],
+          "expected": 12.8136418745995,
+          "mode": "abs",
+          "tol": 1e-07
+        }
+      ]
+    },
+    {
+      "name": "snis_randomize_prior_draws_exact",
+      "construct": {
+        "model": {
+          "name": "uniform_constraints",
+          "family": "Normal",
+          "dataset": "normal_30"
+        },
+        "settings": {
+          "initialize": "Randomize",
+          "prng_seed": 12345,
+          "iterations": 8000,
+          "output_length": 500
+        }
+      },
+      "assertions": [
+        {
+          "method": "posterior_mean",
+          "args": [
+            0
+          ],
+          "expected": 98.16425992175937,
+          "mode": "abs",
+          "tol": 1e-10
+        },
+        {
+          "method": "posterior_sd",
+          "args": [
+            0
+          ],
+          "expected": 2.451596824984357,
+          "mode": "abs",
+          "tol": 1e-10
+        },
+        {
+          "method": "posterior_median",
+          "args": [
+            0
+          ],
+          "expected": 97.76411112397909,
+          "mode": "abs",
+          "tol": 1e-10
+        },
+        {
+          "method": "posterior_lower_ci",
+          "args": [
+            0
+          ],
+          "expected": 97.76411112397909,
+          "mode": "abs",
+          "tol": 1e-10
+        },
+        {
+          "method": "posterior_upper_ci",
+          "args": [
+            0
+          ],
+          "expected": 97.76411112397909,
+          "mode": "abs",
+          "tol": 1e-10
+        },
+        {
+          "method": "posterior_mean",
+          "args": [
+            1
+          ],
+          "expected": 19.27379465373233,
+          "mode": "abs",
+          "tol": 1e-10
+        },
+        {
+          "method": "posterior_sd",
+          "args": [
+            1
+          ],
+          "expected": 0.6737341381532114,
+          "mode": "abs",
+          "tol": 1e-10
+        }
+      ]
+    }
+  ]
+}

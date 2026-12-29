@@ -1,98 +1,138 @@
-// ported from: Numerics/Mathematics/Optimization/Dynamic/IndexedMinHeap.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Dynamic/IndexedMinHeap.cs @ f97fb00
 #pragma once
 
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
 namespace corehydro::numerics::math::optimization {
 
-// Fixed-capacity indexed min-heap for dense node identifiers. The shortest-path state machine
-// keeps at most one live entry per node, so node count is an exact capacity.
+// Fixed-capacity indexed min-heap for dense node identifiers in [0, capacity), using double
+// weights and per-node last-weight storage so solvers can use the heap as their distance store.
+// Bottom-up Floyd sift_down preserves exact pop order among equal weights.
 class IndexedMinHeap {
    public:
     explicit IndexedMinHeap(int capacity)
-        : weights_(static_cast<std::size_t>(capacity)),
-          nodes_(static_cast<std::size_t>(capacity)),
-          position_(static_cast<std::size_t>(capacity), -1) {}
+        : heap_(static_cast<std::size_t>(capacity)),
+          records_(static_cast<std::size_t>(capacity)) {
+        reset_records();
+    }
 
     int count() const { return count_; }
 
+    int min_node() const { return heap_[0].node; }
+
     void clear() {
-        for (int i = 0; i < count_; ++i)
-            position_[static_cast<std::size_t>(nodes_[static_cast<std::size_t>(i)])] = -1;
         count_ = 0;
+        reset_records();
     }
 
-    void add(int node, float weight) {
-        if (count_ >= static_cast<int>(nodes_.size()))
+    double weight_of(int node) const { return records_[static_cast<std::size_t>(node)].weight; }
+
+    void add(int node, double weight) {
+        if (count_ >= static_cast<int>(heap_.size()))
             throw std::runtime_error("Heap is full.");
         int slot = count_++;
+        records_[static_cast<std::size_t>(node)].weight = weight;
         sift_up(slot, node, weight);
     }
 
-    void remove_min(int& node, float& weight) {
+    void remove_min(int& node, double& weight) {
         if (count_ == 0) throw std::runtime_error("Heap is empty.");
-        node = nodes_[0];
-        weight = weights_[0];
-        position_[static_cast<std::size_t>(node)] = -1;
+        Entry top = heap_[0];
+        node = top.node;
+        weight = top.weight;
+        records_[static_cast<std::size_t>(node)].slot = -1;
         --count_;
-        if (count_ > 0)
-            sift_down(0, nodes_[static_cast<std::size_t>(count_)],
-                      weights_[static_cast<std::size_t>(count_)]);
+        if (count_ > 0) {
+            Entry last = heap_[static_cast<std::size_t>(count_)];
+            sift_down(0, last.node, last.weight);
+        }
     }
 
-    void decrease_key(int node, float weight) {
-        int slot = position_[static_cast<std::size_t>(node)];
+    // Backwards-compatible overload for callers passing float& (pre-v2.3.0 signature).
+    void remove_min(int& node, float& weight) {
+        double w = 0.0;
+        remove_min(node, w);
+        weight = static_cast<float>(w);
+    }
+
+    void decrease_key(int node, double weight) {
+        NodeRecord& record = records_[static_cast<std::size_t>(node)];
+        int slot = record.slot;
         if (slot < 0) {
             add(node, weight);
             return;
         }
-        if (weight >= weights_[static_cast<std::size_t>(slot)]) return;
+        if (weight >= record.weight) return;
+        record.weight = weight;
         sift_up(slot, node, weight);
     }
 
    private:
-    void sift_up(int slot, int node, float weight) {
+    struct Entry {
+        double weight = 0.0;
+        int node = 0;
+    };
+
+    struct NodeRecord {
+        double weight = std::numeric_limits<double>::infinity();
+        int slot = -1;
+    };
+
+    void reset_records() {
+        for (NodeRecord& rec : records_) {
+            rec.weight = std::numeric_limits<double>::infinity();
+            rec.slot = -1;
+        }
+    }
+
+    void sift_up(int slot, int node, double weight) {
         while (slot > 0) {
             int parent = (slot - 1) >> 1;
-            if (weight >= weights_[static_cast<std::size_t>(parent)]) break;
-            weights_[static_cast<std::size_t>(slot)] =
-                weights_[static_cast<std::size_t>(parent)];
-            nodes_[static_cast<std::size_t>(slot)] = nodes_[static_cast<std::size_t>(parent)];
-            position_[static_cast<std::size_t>(nodes_[static_cast<std::size_t>(slot)])] = slot;
+            Entry above = heap_[static_cast<std::size_t>(parent)];
+            if (weight >= above.weight) break;
+            heap_[static_cast<std::size_t>(slot)] = above;
+            records_[static_cast<std::size_t>(above.node)].slot = slot;
             slot = parent;
         }
-        weights_[static_cast<std::size_t>(slot)] = weight;
-        nodes_[static_cast<std::size_t>(slot)] = node;
-        position_[static_cast<std::size_t>(node)] = slot;
+        heap_[static_cast<std::size_t>(slot)].weight = weight;
+        heap_[static_cast<std::size_t>(slot)].node = node;
+        records_[static_cast<std::size_t>(node)].slot = slot;
     }
 
-    void sift_down(int slot, int node, float weight) {
+    void sift_down(int slot, int node, double weight) {
+        int hole = slot;
         while (true) {
-            int left = 2 * slot + 1;
+            int left = 2 * hole + 1;
             if (left >= count_) break;
+            int child = left;
             int right = left + 1;
-            int smallest =
-                right < count_ && weights_[static_cast<std::size_t>(right)] <
-                                      weights_[static_cast<std::size_t>(left)]
-                    ? right
-                    : left;
-            if (weights_[static_cast<std::size_t>(smallest)] >= weight) break;
-            weights_[static_cast<std::size_t>(slot)] =
-                weights_[static_cast<std::size_t>(smallest)];
-            nodes_[static_cast<std::size_t>(slot)] = nodes_[static_cast<std::size_t>(smallest)];
-            position_[static_cast<std::size_t>(nodes_[static_cast<std::size_t>(slot)])] = slot;
-            slot = smallest;
+            if (right < count_ &&
+                heap_[static_cast<std::size_t>(right)].weight <
+                    heap_[static_cast<std::size_t>(left)].weight)
+                child = right;
+            Entry below = heap_[static_cast<std::size_t>(child)];
+            heap_[static_cast<std::size_t>(hole)] = below;
+            records_[static_cast<std::size_t>(below.node)].slot = hole;
+            hole = child;
         }
-        weights_[static_cast<std::size_t>(slot)] = weight;
-        nodes_[static_cast<std::size_t>(slot)] = node;
-        position_[static_cast<std::size_t>(node)] = slot;
+        while (hole > slot) {
+            int parent = (hole - 1) >> 1;
+            Entry above = heap_[static_cast<std::size_t>(parent)];
+            if (above.weight < weight) break;
+            heap_[static_cast<std::size_t>(hole)] = above;
+            records_[static_cast<std::size_t>(above.node)].slot = hole;
+            hole = parent;
+        }
+        heap_[static_cast<std::size_t>(hole)].weight = weight;
+        heap_[static_cast<std::size_t>(hole)].node = node;
+        records_[static_cast<std::size_t>(node)].slot = hole;
     }
 
-    std::vector<float> weights_;
-    std::vector<int> nodes_;
-    std::vector<int> position_;
+    std::vector<Entry> heap_;
+    std::vector<NodeRecord> records_;
     int count_ = 0;
 };
 

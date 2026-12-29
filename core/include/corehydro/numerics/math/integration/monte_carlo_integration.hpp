@@ -1,24 +1,18 @@
-// ported from: Numerics/Mathematics/Integration/MonteCarloIntegration.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Integration/MonteCarloIntegration.cs @ f97fb00
 //
 // Plain Monte Carlo integration for multidimensional integrands: draw uniform points in the
-// hyper-rectangle [min, max], evaluate the integrand at each, and report the running mean times
-// the volume as the estimate, with StandardError shrinking as ~1/sqrt(Iterations).
+// hyper-rectangle [min, max] from either Random (default: use_sobol_sequence = false) or a
+// freshly restarted SobolSequence (when use_sobol_sequence = true), evaluate the integrand at
+// each, and report the running mean times the volume as the estimate.
 //
-// DEAD PROPERTY (C# source, not a port bug): `UseSobolSequence` is declared as a public settable
-// property but `Integrate()` never reads it -- every sample is drawn from `Random.NextDouble()`
-// regardless. This port keeps `use_sobol_sequence` for API parity with the C# class (and with its
-// Miser/Vegas siblings, where the flag DOES matter) but does not consult it either.
-//
-// RNG: C#'s `public Random Random { get; set; }` is a settable property (default-constructed
-// `MersenneTwister()`, clock-seeded). This port exposes the same shape as a public mutable
-// `sampling::MersenneTwister random` member -- assign it directly (`mc.random =
-// sampling::MersenneTwister(12345);`) to reproduce a seeded C# run bit-for-bit, since every draw
-// in `integrate()` below goes through `random.next_double()` in the same order as C#'s
-// `Random.NextDouble()` calls.
+// SOBOL PATH (corehydro addition, no C# counterpart): trailing optional `sobol_path` argument
+// matches miser.hpp / vegas.hpp, required when `use_sobol_sequence` is true and `dimensions > 1`.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <exception>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,6 +20,7 @@
 #include "corehydro/numerics/math/integration/support/integration_status.hpp"
 #include "corehydro/numerics/math/integration/support/integrator.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
+#include "corehydro/numerics/sampling/sobol.hpp"
 
 namespace corehydro::numerics::math::integration {
 
@@ -36,7 +31,8 @@ class MonteCarloIntegration : public Integrator {
     /// function to integrate, `dimensions` the number of dimensions it takes, `min`/`max` the
     /// per-dimension bounds the integral is computed under.
     MonteCarloIntegration(std::function<double(const std::vector<double>&)> function,
-                          int dimensions, std::vector<double> min, std::vector<double> max) {
+                          int dimensions, std::vector<double> min, std::vector<double> max,
+                          const std::string& sobol_path = "") {
         if (dimensions < 1)
             throw std::out_of_range("There must be at least 1 dimension to evaluate.");
         if (static_cast<int>(min.size()) != dimensions || static_cast<int>(max.size()) != dimensions)
@@ -54,6 +50,7 @@ class MonteCarloIntegration : public Integrator {
         dimensions_ = dimensions;
         min_ = std::move(min);
         max_ = std::move(max);
+        sobol_path_ = sobol_path;
     }
 
     /// The multidimensional function to integrate.
@@ -76,10 +73,9 @@ class MonteCarloIntegration : public Integrator {
     /// The integration standard error.
     double standard_error() const { return standard_error_; }
 
-    /// Determines whether to use a Sobol sequence or a pseudo-random number generator. See the
-    /// file header: this flag is a documented dead property, unused by `integrate()`, kept only
-    /// for parity with the C# class.
-    bool use_sobol_sequence = true;
+    /// Determines whether to use a Sobol sequence or a pseudo-random number generator.
+    /// Default = false (samples `random`). When true, each call samples a fresh SobolSequence.
+    bool use_sobol_sequence = false;
 
     /// Evaluates the integral.
     void integrate() override {
@@ -88,6 +84,10 @@ class MonteCarloIntegration : public Integrator {
 
         try {
             std::vector<double> sample(static_cast<std::size_t>(dimensions_));
+            // A fresh sequence per call makes repeated calls reproduce the first.
+            std::optional<sampling::SobolSequence> sobol;
+            if (use_sobol_sequence) sobol.emplace(dimensions_, sobol_path_);
+            bool converged = false;
 
             double sum = 0.0, sum2 = 0.0;
             double avg = 0.0, avg2 = 0.0;
@@ -96,10 +96,19 @@ class MonteCarloIntegration : public Integrator {
             for (int i = 0; i < dimensions_; ++i) dx *= (max_[static_cast<std::size_t>(i)] -
                                                           min_[static_cast<std::size_t>(i)]);
 
-            for (int iter = 1; iter <= max_iterations; ++iter) {
-                for (int j = 0; j < dimensions_; ++j) {
-                    std::size_t jj = static_cast<std::size_t>(j);
-                    sample[jj] = min_[jj] + random.next_double() * (max_[jj] - min_[jj]);
+            int max_samples = std::min(max_iterations, max_function_evaluations);
+            for (int iter = 1; iter <= max_samples; ++iter) {
+                if (sobol.has_value()) {
+                    std::vector<double> rnd = sobol->next_double();
+                    for (int j = 0; j < dimensions_; ++j) {
+                        std::size_t jj = static_cast<std::size_t>(j);
+                        sample[jj] = min_[jj] + rnd[jj] * (max_[jj] - min_[jj]);
+                    }
+                } else {
+                    for (int j = 0; j < dimensions_; ++j) {
+                        std::size_t jj = static_cast<std::size_t>(j);
+                        sample[jj] = min_[jj] + random.next_double() * (max_[jj] - min_[jj]);
+                    }
                 }
 
                 double f = function_(sample);
@@ -117,14 +126,17 @@ class MonteCarloIntegration : public Integrator {
 
                 if (iterations_ > min_iterations &&
                     std::fabs(standard_error_ / result_) < relative_tolerance) {
+                    converged = true;
                     break;
                 }
             }
 
-            if (function_evaluations_ >= max_function_evaluations) {
+            if (converged) {
+                status_ = IntegrationStatus::Success;
+            } else if (function_evaluations_ >= max_function_evaluations) {
                 status_ = IntegrationStatus::MaximumFunctionEvaluationsReached;
             } else {
-                status_ = IntegrationStatus::Success;
+                status_ = IntegrationStatus::MaximumIterationsReached;
             }
         } catch (...) {
             update_status(IntegrationStatus::Failure, std::current_exception());
@@ -136,6 +148,7 @@ class MonteCarloIntegration : public Integrator {
     int dimensions_ = 0;
     std::vector<double> min_;
     std::vector<double> max_;
+    std::string sobol_path_;
     double standard_error_ = 0.0;
 };
 

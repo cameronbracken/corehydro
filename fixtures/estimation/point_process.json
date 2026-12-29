@@ -1,7 +1,7 @@
 {
   "target": "MaximumLikelihood",
   "kind": "model_estimation",
-  "source": "Exact oracle values: authored self-computed (M13), then verified value-for-value against the REAL RMC.BestFit MaximumLikelihood by tools/verify_oracles.py (M14 -- every literal reproduces bit-for-bit from the C# library, so these ARE C#-oracle values). Exercises the `point_process` model type: DataFrame/AMS cascade with explicit threshold/total_years; single-GEV competing-risks mark distribution. rel 1e-8 (one order looser than the 1e-9 deterministic tier: the GEV point-process likelihood surface is flat enough that cross-platform libm ULP differences can shift the long NelderMead trajectory more than a Normal fit's).",
+  "source": "Exact oracle values: authored self-computed (M13), then verified value-for-value against the REAL RMC.BestFit MaximumLikelihood over Numerics v2.3.0 (@ f97fb00) by tools/verify_oracles.py (M14, refreshed for Numerics v2.3.0 @ f97fb00 -- every literal reproduces bit-for-bit from the C# library, so these ARE C#-oracle values). Exercises the `point_process` model type: DataFrame/AMS cascade with explicit threshold/total_years; single-GEV competing-risks mark distribution. rel 1e-8 (one order looser than the 1e-9 deterministic tier: the GEV point-process likelihood surface is flat enough that cross-platform libm ULP differences can shift the long NelderMead trajectory more than a Normal fit's).",
   "datasets": {
     "pot_peaks": [
       950,
@@ -39,7 +39,7 @@
           "args": [
             0
           ],
-          "expected": 749.9865433018036,
+          "expected": 750.20752487574975,
           "mode": "rel",
           "tol": 1e-08
         },
@@ -48,7 +48,7 @@
           "args": [
             1
           ],
-          "expected": 567.8416431105793,
+          "expected": 567.56899461703279,
           "mode": "rel",
           "tol": 1e-08
         },
@@ -57,7 +57,7 @@
           "args": [
             2
           ],
-          "expected": 0.6095659975230949,
+          "expected": 0.6093782089928127,
           "mode": "rel",
           "tol": 1e-08
         },

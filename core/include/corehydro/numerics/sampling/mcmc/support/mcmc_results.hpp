@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/MCMC/Support/MCMCResults.cs @ 7e8e8d1
+// ported from: Numerics/Sampling/MCMC/Support/MCMCResults.cs @ f97fb00
 //
 // Post-processes a finished MCMCSampler run (or a raw (MAP, parameter-set list) pair) into
 // posterior summaries: cloned MarkovChains + a flattened combined Output, AcceptanceRates,

@@ -1,6 +1,6 @@
-// ported from: Numerics/Distributions/Univariate/Gumbel.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Gumbel.cs @ f97fb00
 //
-// The Gumbel (Extreme Value Type I) distribution with location ξ and scale α. Logic
+// The Gumbel (Extreme Value Type I) distribution with location xi and scale alpha. Logic
 // mirrors the C# source method-for-method. The WPF helpers, IBootstrappable, and
 // IStandardError interfaces are not ported (desktop / uncertainty-analysis concerns).
 // Re-audited against v2.1.4's "Harden distribution parameter validation" wave: C#'s
@@ -30,6 +30,15 @@ class Gumbel : public UnivariateDistributionBase,
                public ILinearMomentEstimation,
                public IMaximumLikelihoodEstimation {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     Gumbel() { set_parameters(100.0, 10.0); }
     Gumbel(double location, double scale) { set_parameters(location, scale); }
 
@@ -57,7 +66,7 @@ class Gumbel : public UnivariateDistributionBase,
     double standard_deviation() const override {
         return alpha_ * (kPi / std::sqrt(6.0));
     }
-    double skewness() const override { return 1.1396; }
+    double skewness() const override { return 1.1395470994046486; }  // 12 * sqrt(6) * zeta(3) / pi^3
     double kurtosis() const override { return 3.0 + 12.0 / 5.0; }
     double minimum() const override { return -kInf; }
     double maximum() const override { return kInf; }
@@ -85,7 +94,7 @@ class Gumbel : public UnivariateDistributionBase,
         if (!parameters_valid_) throw std::out_of_range("Gumbel: invalid parameters");
         const double z = distribution_numerics::standardize(x, xi_, alpha_);
         const double exponential = std::exp(-z);
-        return exponential == 0.0 ? -z : distribution_numerics::log1m_exp(-exponential);
+        return exponential == 0.0 ? -z : corehydro::numerics::log1mexp(-exponential);
     }
 
     double inverse_cdf(double probability) const override {

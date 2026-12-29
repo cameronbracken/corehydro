@@ -4,7 +4,13 @@
 \alias{dist_fit}
 \title{Fit a distribution to data}
 \usage{
-dist_fit(family, data, method = c("mle", "lmom", "mom"))
+dist_fit(
+  family,
+  data,
+  method = c("mle", "lmom", "mom"),
+  fixed_location = NULL,
+  fixed_parameters = NULL
+)
 }
 \arguments{
 \item{family}{the distribution family name; see \code{\link[=distribution_names]{distribution_names()}}.}
@@ -14,6 +20,15 @@ dist_fit(family, data, method = c("mle", "lmom", "mom"))
 \item{method}{estimation method: \code{"mle"} (maximum likelihood, the default),
 \code{"lmom"} (L-moments), or \code{"mom"} (product moments). Not every family
 supports every method; unsupported combinations error.}
+
+\item{fixed_location}{optional single finite number fixing the distribution's
+first (location/threshold) parameter during estimation (for families
+implementing \code{IFixedParameterEstimation}, such as \code{"GeneralizedPareto"}).
+Mutually exclusive with \code{fixed_parameters}.}
+
+\item{fixed_parameters}{optional numeric vector (using \code{NA}/\code{NaN} for free
+parameters) or list (using \code{NULL}/\code{NA} for free parameters), one entry per
+parameter of \code{family}. Mutually exclusive with \code{fixed_location}.}
 }
 \value{
 A fitted \code{corehydro_dist} object.
@@ -21,7 +36,8 @@ A fitted \code{corehydro_dist} object.
 \description{
 Estimate the parameters of a distribution family from a sample and return
 the fitted \code{\link[=distribution]{distribution()}} object. Mirrors the C#
-\code{Estimate(data, ParameterEstimationMethod)} API of the Numerics library.
+\code{Estimate(data, ParameterEstimationMethod)} and fixed-parameter
+\code{IFixedParameterEstimation.Estimate} APIs of the Numerics library.
 }
 \examples{
 d <- distribution("Gumbel", c(100, 10))

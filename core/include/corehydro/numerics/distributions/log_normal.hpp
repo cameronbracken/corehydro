@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Univariate/LogNormal.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/LogNormal.cs @ f97fb00
 //
 // The Log-Normal distribution with configurable logarithm base, location, and scale.
 // B4 adds ParametersFromMoments/MomentsFromParameters for the Bulletin 17C GMM track.
@@ -30,6 +30,15 @@ class LogNormal : public UnivariateDistributionBase,
                   public IStandardError,
                   public IBootstrappable {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     // Default constructor: mu=3, sigma=0.5, base=10 (mirrors C# default)
     LogNormal() { set_parameters(3.0, 0.5); }
     LogNormal(double mean_of_log, double std_dev_of_log) {
@@ -43,6 +52,8 @@ class LogNormal : public UnivariateDistributionBase,
         if (!(value > 1.0) || !std::isfinite(value))
             throw std::out_of_range("The logarithm base must be finite and greater than one.");
         base_ = value;
+        log_base_ = std::log(value);
+        log_log_base_ = std::log(log_base_);
     }
 
     // --- Identity / parameters ---
@@ -61,6 +72,9 @@ class LogNormal : public UnivariateDistributionBase,
     }
     void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
         set_parameters(p[0], p[1]);
+    }
+    bool validate_parameter_set(const std::vector<double>& p) const override {
+        return p.size() == 2 && validate(p[0], p[1]);
     }
 
     // --- Moments / support ---
@@ -112,10 +126,8 @@ class LogNormal : public UnivariateDistributionBase,
         if (!parameters_valid_) throw std::out_of_range("LogNormal: invalid parameters");
         if (x <= 0.0 || x == kInf) return -kInf;
         const double log_x = std::log(x);
-        const double log_base = std::log(base_);
-        const double z = distribution_numerics::standardize(log_x / log_base, mu_, sigma_);
-        return -0.5 * z * z - std::log(sigma_) - kLogSqrt2PI - std::log(log_base) -
-               log_x;
+        const double z = distribution_numerics::standardize(log_x / log_base_, mu_, sigma_);
+        return -0.5 * z * z - std::log(sigma_) - kLogSqrt2PI - log_log_base_ - log_x;
     }
 
     // CDF = 0.5*(1 + erf((log_base(x) - mu) / (sigma*sqrt(2))))
@@ -364,8 +376,8 @@ class LogNormal : public UnivariateDistributionBase,
         return true;
     }
 
-    // K = 1/ln(base) — the log correction factor
-    double k() const { return 1.0 / std::log(base_); }
+    // K = 1/ln(base) -- the log correction factor
+    double k() const { return 1.0 / log_base_; }
 
     // Wichura AS241 standard-normal quantile (used by inverse_cdf / inverse_erfc)
     static double wichura_z(double p) {
@@ -423,6 +435,8 @@ class LogNormal : public UnivariateDistributionBase,
     double mu_ = 3.0;
     double sigma_ = 0.5;
     double base_ = 10.0;
+    double log_base_ = std::log(10.0);
+    double log_log_base_ = std::log(std::log(10.0));
 };
 
 }  // namespace corehydro::numerics::distributions

@@ -1,36 +1,18 @@
-// ported from: Numerics/Distributions/Univariate/Normal.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Normal.cs @ f97fb00
 //
-// The Normal (Gaussian) distribution, parameters µ (location) and σ (scale).
-// CDF uses std::erf (matches the C# instance Normal.CDF(x), itself erf-based -- see the
-// precision-fix note below for why the STATIC standard_cdf helper is different); InverseCDF
-// ports Wichura's AS241 (r8_normal_01_cdf_inverse) verbatim, the same routine the C# uses.
-// Logic mirrors the C# source method-for-method; the WPF confidence-interval helpers
-// (Normal/NoncentralT/MonteCarlo) are not ported. B4 adds ParametersFromMoments/
-// MomentsFromParameters, QuantileGradient, and the ConditionalMoments override for the
-// Bulletin 17C GMM track.
-//
-// Precision fix (discovered during the v2.1.4 sync's T1 task while adding oracle coverage
-// for Probability::joint_probability_hpcm, unrelated to any C# diff): `standard_cdf` used
-// to compute Phi(z) = 0.5*(1 + erf(z/sqrt2)) directly. For z <~ -6, `erf(z/sqrt2)` is so
-// close to -1 that `1 + erf(...)` suffers catastrophic cancellation and rounds to EXACTLY
-// 0.0 in double precision (e.g. standard_cdf(-9) returned 0.0 instead of the true
-// ~1.13E-19) -- silently wrong, not merely imprecise. The real C# `Normal.StandardCDF`
-// does NOT hit this: it delegates to `MultivariateNormal.MVNPHI`, a Chebyshev-series
-// algorithm (Schonfelder 1978) accurate across the whole range, which this port's own
-// `MultivariateNormal::mvnphi` already mirrors faithfully for the bivariate-CDF machinery
-// -- but header-ordering makes calling it from here impractical (multivariate_normal.hpp
-// already depends on this file). Fixed with the standard numerically-stable identity
-// Phi(z) = 0.5*erfc(-z/sqrt2) instead: mathematically identical to the erf form (erfc(x) =
-// 1 - erf(x)), but `erfc` is specifically designed not to lose precision as its argument
-// grows, so it never cancels down to exactly 0/1. Verified to reproduce the real C#
-// MVNPHI-based value at z=-9 to ~1E-15 RELATIVE precision (1.1285884059538425E-19 here vs.
-// 1.128588405953841E-19 from `oracle_emitter --dump`; the two differ by ~6 ULP, NOT
-// bit-for-bit -- C#'s MVNPHI is itself only a ~1E-15-accurate Chebyshev-series
-// approximation, per its own doc comment, while this erfc form is the more accurate of the
-// two), comfortably within the fixture's 1E-8 relative tolerance. Agrees with the old erf
-// formula to ~1E-16 for every ordinary z any existing fixture exercises, so no other oracle
-// value moves. See fixtures/special_functions/probability.json's `extreme_probabilities_*`
-// cases (Probability.hpcm_conditional_at, index 0) for the regression pin.
+// The Normal (Gaussian) distribution, parameters mu (location) and sigma (scale).
+// v2.3.0 sync (@ f97fb00):
+// - Closed-form MLE: {data::mean(sample), data::population_standard_deviation(sample)} after
+//   validating the sample via get_parameter_constraints (replaces Nelder-Mead).
+// - StandardCDF uses Erf Cody split + Schonfelder scaled_erfc / scaled_erfc_asymptotic.
+// - StandardZ preserves C#'s documented asymmetry: StandardZ(0) returns finite ~-38.4674
+//   (r8_normal_01_cdf_inverse(denorm_min)), while StandardZ(1) returns +Infinity
+//   (r8_normal_01_cdf_inverse(1 - denorm_min), since 1 - denorm_min rounds to 1).
+// - ConditionalMoments guards infinite boundary terms (limit^k * phi(limit) = 0) and uses
+//   tail differencing (standard_cdf(-alpha) - standard_cdf(-beta) when alpha > 0, and
+//   standard_cdf(beta) - standard_cdf(alpha) when beta < 0).
+// - Adds static vector overloads standard_cdf(vector) and standard_z(vector) and overrides
+//   validate_parameter_set so scale == 0 is rejected by parameter_set_quantiles.
 #pragma once
 #include <string>
 #include <cmath>
@@ -44,7 +26,7 @@
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
-#include "corehydro/numerics/math/optimization/nelder_mead.hpp"
+#include "corehydro/numerics/math/special/erf.hpp"
 #include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::distributions {
@@ -55,6 +37,15 @@ class Normal : public UnivariateDistributionBase,
                public IMaximumLikelihoodEstimation,
                public IBootstrappable {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     Normal() { set_parameters(0.0, 1.0); }
     explicit Normal(double mean) { set_parameters(mean, 1.0); }
     Normal(double mean, double standard_deviation) { set_parameters(mean, standard_deviation); }
@@ -74,6 +65,9 @@ class Normal : public UnivariateDistributionBase,
         parameters_valid_ = validate(location, scale);
     }
     void set_parameters(const std::vector<double>& p) override { require_parameter_count(p); set_parameters(p[0], p[1]); }
+    bool validate_parameter_set(const std::vector<double>& p) const override {
+        return p.size() == 2 && validate(p[0], p[1]);
+    }
 
     // --- Moments / support ---
     double mean() const override { return mu_; }
@@ -121,7 +115,8 @@ class Normal : public UnivariateDistributionBase,
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
-        return mu_ + sigma_ * standard_z(probability);
+        if (!parameters_valid_) throw std::out_of_range("Normal: invalid parameters");
+        return mu_ + sigma_ * r8_normal_01_cdf_inverse(probability);
     }
 
     // --- Parameter display names (X1; C# Normal.cs ParametersToString col0 +
@@ -256,14 +251,7 @@ class Normal : public UnivariateDistributionBase,
     std::vector<double> mle(const std::vector<double>& sample) const {
         std::vector<double> initials, lowers, uppers;
         get_parameter_constraints(sample, initials, lowers, uppers);
-        auto log_lh = [&sample](const std::vector<double>& x) {
-            Normal n;
-            n.set_parameters(x[0], x[1]);
-            return n.log_likelihood(sample);
-        };
-        math::optimization::NelderMead solver(log_lh, 2, initials, lowers, uppers);
-        solver.maximize();
-        return solver.best_parameters();
+        return {data::mean(sample), data::population_standard_deviation(sample)};
     }
 
     // Gradient of the quantile function wrt {mu, sigma} (C# IStandardError.QuantileGradient,
@@ -292,22 +280,36 @@ class Normal : public UnivariateDistributionBase,
         double alpha_s = (a - mu) / sigma;
         double beta_s = (b - mu) / sigma;
 
-        // CDF of standard normal
-        double Phi_a = 0.5 * (1.0 + std::erf(alpha_s / kSqrt2));
-        double Phi_b = 0.5 * (1.0 + std::erf(beta_s / kSqrt2));
-        double Z = Phi_b - Phi_a;  // normalization
+        // Normalization. An interval entirely above or below the mean is differenced in tail
+        // probabilities to avoid cancellation against 1.
+        double Z;
+        if (alpha_s > 0.0) {
+            Z = standard_cdf(-alpha_s) - standard_cdf(-beta_s);
+        } else if (beta_s < 0.0) {
+            Z = standard_cdf(beta_s) - standard_cdf(alpha_s);
+        } else {
+            double Phi_a = 0.5 * (1.0 + math::special::erf::function(alpha_s / kSqrt2));
+            double Phi_b = 0.5 * (1.0 + math::special::erf::function(beta_s / kSqrt2));
+            Z = Phi_b - Phi_a;
+        }
 
         // PDF of standard normal
         double phi_a = std::exp(-0.5 * alpha_s * alpha_s) / kSqrt2PI;
         double phi_b = std::exp(-0.5 * beta_s * beta_s) / kSqrt2PI;
 
+        // Boundary terms limit^k * phi(limit); vanish at infinite limits.
+        double a1 = std::isinf(alpha_s) ? 0.0 : alpha_s * phi_a;
+        double b1 = std::isinf(beta_s) ? 0.0 : beta_s * phi_b;
+        double a2 = std::isinf(alpha_s) ? 0.0 : (alpha_s * alpha_s + 2.0) * phi_a;
+        double b2 = std::isinf(beta_s) ? 0.0 : (beta_s * beta_s + 2.0) * phi_b;
+        double a3 = std::isinf(alpha_s) ? 0.0 : alpha_s * alpha_s * alpha_s * phi_a;
+        double b3 = std::isinf(beta_s) ? 0.0 : beta_s * beta_s * beta_s * phi_b;
+
         // auxiliary ratios
-        double lambda = (phi_a - phi_b) / Z;                    // E[Z]
-        double delta = (alpha_s * phi_a - beta_s * phi_b) / Z;  // E[Z^2]-1
-        double tau = ((alpha_s * alpha_s + 2.0) * phi_a -
-                      (beta_s * beta_s + 2.0) * phi_b) / Z;     // E[Z^3]
-        double kap = (alpha_s * alpha_s * alpha_s * phi_a -
-                      beta_s * beta_s * beta_s * phi_b) / Z;    // for E[Z^4]
+        double lambda = (phi_a - phi_b) / Z;  // E[Z]
+        double delta = (a1 - b1) / Z;         // E[Z^2]-1
+        double tau = (a2 - b2) / Z;           // E[Z^3]
+        double kap = (a3 - b3) / Z;           // for E[Z^4]
 
         // now build the moments
         double m1 = mu + sigma * lambda;
@@ -320,30 +322,59 @@ class Normal : public UnivariateDistributionBase,
 
     // --- Standard normal helpers (static, mirror the C# public API) ---
 
-    // Standard normal PDF φ(z). Mirrors Normal.StandardPDF(Z) in C#.
+    // Standard normal PDF phi(z). Mirrors Normal.StandardPDF(Z) in C#.
     static double standard_pdf(double z) {
         return std::exp(-0.5 * z * z) / kSqrt2PI;
     }
 
-    // Standard normal CDF Φ(z). Mirrors Normal.StandardCDF(Z) in C# (which delegates to the
-    // accurate MVNPHI algorithm, unlike the instance cdf(x) above -- see this file's header
-    // for why standard_cdf specifically needs the numerically-stable erfc form).
-    static double standard_cdf(double z) { return 0.5 * std::erfc(-z / kSqrt2); }
+    // Standard normal CDF Phi(z). Mirrors Normal.StandardCDF(Z) @ f97fb00 using Erf Cody split
+    // + Schonfelder scaled_erfc / scaled_erfc_asymptotic.
+    static double standard_cdf(double z) {
+        if (std::isnan(z)) return kNaN;
+        const double az = std::fabs(z);
+        double tail;
+        if (az < math::special::erf::kTaylorLimit)
+            tail = 0.5 - az / kSqrt2PI;
+        else if (az >= kStandardCdfUnderflow)
+            tail = 0.0;
+        else if (az < kStandardCdfAsymptotic)
+            tail = 0.5 * math::special::erf::exp_negative_scaled_square(az, 0.5) *
+                   math::special::erf::scaled_erfc(az / kSqrt2);
+        else
+            tail = math::special::erf::exp_negative_scaled_square(az, 0.5) *
+                   math::special::erf::scaled_erfc_asymptotic(2.0 / (az * az)) /
+                   (az * kSqrt2PI);
+        return z > 0.0 ? 1.0 - tail : tail;
+    }
+
+    static std::vector<double> standard_cdf(const std::vector<double>& z_values) {
+        std::vector<double> result(z_values.size());
+        for (std::size_t i = 0; i < z_values.size(); ++i) result[i] = standard_cdf(z_values[i]);
+        return result;
+    }
 
     // Z variate of the standard normal for a probability (Wichura AS241).
+    // Mirrors Normal.StandardZ @ f97fb00: deliberately asymmetric at the endpoints --
+    // standard_z(0) = r8_normal_01_cdf_inverse(denorm_min) (~ -38.4674), while
+    // standard_z(1) = r8_normal_01_cdf_inverse(1 - denorm_min) = +Infinity.
     static double standard_z(double probability) {
         if (probability < 0.0 || probability > 1.0)
             throw std::out_of_range("probability must be between 0 and 1");
-        // v2.2 floors endpoint probabilities so bootstrap bias corrections stay finite. Use
-        // symmetry at one because subtracting the smallest subnormal from one rounds back to one.
         if (probability == 0.0)
             return r8_normal_01_cdf_inverse(std::numeric_limits<double>::denorm_min());
         if (probability == 1.0)
-            return -r8_normal_01_cdf_inverse(std::numeric_limits<double>::denorm_min());
+            return r8_normal_01_cdf_inverse(1.0 - std::numeric_limits<double>::denorm_min());
         return r8_normal_01_cdf_inverse(probability);
     }
 
-    // Standard normal log-PDF log φ(z). Mirrors Normal.StandardLogPDF(Z) (Numerics
+    static std::vector<double> standard_z(const std::vector<double>& probabilities) {
+        std::vector<double> result(probabilities.size());
+        for (std::size_t i = 0; i < probabilities.size(); ++i)
+            result[i] = standard_z(probabilities[i]);
+        return result;
+    }
+
+    // Standard normal log-PDF log phi(z). Mirrors Normal.StandardLogPDF(Z) (Numerics
     // Normal.cs:591) -> `-0.5 * Z * Z - Tools.LogSqrt2PI` term-for-term. ADDITIVE-ONLY: a
     // new static helper the GaussianCopula (S2) LogPDF needs; no existing line altered.
     // (The C# uses the Tools.LogSqrt2PI constant, already ported as
@@ -355,6 +386,10 @@ class Normal : public UnivariateDistributionBase,
     }
 
    private:
+    static constexpr double kStandardCdfUnderflow = 38.7;
+    static constexpr double kStandardCdfAsymptotic =
+        math::special::erf::kScaledErfcSplit * kSqrt2;
+
     static bool validate(double location, double scale) {
         if (std::isnan(location) || std::isinf(location)) return false;
         if (std::isnan(scale) || std::isinf(scale) || scale <= 0.0) return false;

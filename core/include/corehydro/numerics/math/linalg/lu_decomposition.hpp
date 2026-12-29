@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Linear Algebra/LUDecomposition.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Linear Algebra/LUDecomposition.cs @ f97fb00
 //
 // LU decomposition (Crout's algorithm with implicit partial pivoting -- Numerical
 // Recipes-style outer-product Gaussian elimination) of a square matrix A into a
@@ -18,8 +18,10 @@
 #pragma once
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
+#include "corehydro/numerics/math/linalg/cross_product_kernel.hpp"
 #include "corehydro/numerics/math/linalg/matrix.hpp"
 #include "corehydro/numerics/math/linalg/vector.hpp"
 
@@ -34,7 +36,7 @@ class LUDecomposition {
     explicit LUDecomposition(const Matrix& A)
         : n_(A.number_of_rows()), a_(A.to_array()), lu_(A.to_array()), index_(static_cast<std::size_t>(n_)) {
         if (!A.is_square())
-            throw std::out_of_range("Matrix must be square for LU decomposition.");
+            throw std::out_of_range("The matrix A must be square.");
         std::vector<double> vv(static_cast<std::size_t>(n_));
         constexpr double kTiny = 1.0e-40;
         int imax, i, j, k;
@@ -50,6 +52,10 @@ class LUDecomposition {
             }
             if (big == 0.0) throw std::invalid_argument("Singular matrix in LU decomposition.");
             vv[static_cast<std::size_t>(i)] = 1.0 / big;
+        }
+        if (n_ >= kVectorizedDimension) {
+            d_ = eliminate_by_rows(lu_, n_, vv, index_);
+            return;
         }
 
         // This is the outermost k-i-j loop.
@@ -86,7 +92,10 @@ class LUDecomposition {
             // Perform Gaussian elimination step
             for (i = k + 1; i < n_; ++i) {
                 lu_(i, k) /= lu_(k, k);  // True Lower triangular matrix
-                for (j = k + 1; j < n_; ++j) lu_(i, j) -= lu_(i, k) * lu_(k, j);  // True Upper triangular matrix
+                for (j = k + 1; j < n_; ++j) {
+                    volatile double product = lu_(i, k) * lu_(k, j);
+                    lu_(i, j) -= product;  // True Upper triangular matrix
+                }
             }
         }
     }
@@ -158,6 +167,50 @@ class LUDecomposition {
     }
 
    private:
+    static constexpr int kVectorizedDimension = 32;
+
+    static double eliminate_by_rows(Matrix& lu, int n, std::vector<double>& vv,
+                                    std::vector<int>& index) {
+        constexpr double kTiny = 1.0e-40;
+        std::vector<double> a(static_cast<std::size_t>(n) * static_cast<std::size_t>(n));
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) a[static_cast<std::size_t>(i * n + j)] = lu(i, j);
+        double d = 1.0;
+        for (int k = 0; k < n; ++k) {
+            double big = 0.0;
+            int imax = k;
+            for (int i = k; i < n; ++i) {
+                const double temp =
+                    vv[static_cast<std::size_t>(i)] *
+                    std::fabs(a[static_cast<std::size_t>(i * n + k)]);
+                if (temp > big) {
+                    big = temp;
+                    imax = i;
+                }
+            }
+            if (k != imax) {
+                for (int j = 0; j < n; ++j) {
+                    std::swap(a[static_cast<std::size_t>(imax * n + j)],
+                              a[static_cast<std::size_t>(k * n + j)]);
+                }
+                d = -d;
+                vv[static_cast<std::size_t>(imax)] = vv[static_cast<std::size_t>(k)];
+            }
+            index[static_cast<std::size_t>(k)] = imax;
+            if (a[static_cast<std::size_t>(k * n + k)] == 0.0)
+                a[static_cast<std::size_t>(k * n + k)] = kTiny;
+            for (int i = k + 1; i < n; ++i) {
+                a[static_cast<std::size_t>(i * n + k)] /=
+                    a[static_cast<std::size_t>(k * n + k)];
+                CrossProductKernel::axpy(-a[static_cast<std::size_t>(i * n + k)], a,
+                                         k * n + k + 1, a, i * n + k + 1, n - k - 1);
+            }
+        }
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) lu(i, j) = a[static_cast<std::size_t>(i * n + j)];
+        return d;
+    }
+
     int n_;               // Number of rows in A
     Matrix a_;             // Input matrix A
     Matrix lu_;            // The decomposition

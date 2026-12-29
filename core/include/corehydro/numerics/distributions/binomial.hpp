@@ -1,18 +1,10 @@
-// ported from: Numerics/Distributions/Univariate/Binomial.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/Binomial.cs @ f97fb00
 //
 // The Binomial distribution with parameters p (probability of success) and n (number of trials).
-// Discrete; PMF via binomial_coefficient; CDF via regularized incomplete beta (Beta.Incomplete).
-// InverseCDF via integer walk 0..n. No estimation interfaces upstream.
-// Logic mirrors the C# source method-for-method.
-// Re-audited against v2.1.4's "Harden distribution parameter validation" wave: C#'s
-// SetParameters now assigns the backing fields directly (bypassing the ProbabilityOfSuccess/
-// NumberOfTrials property setters) before validating once from the full, final parameter
-// pair; ValidateParameters already rejected NaN/Infinity in both parameters (unchanged by
-// this wave). set_parameters below already matched the ordering; the only change is
-// guarding n_'s truncating cast (`static_cast<int>` of a non-finite double is undefined
-// behavior in C++) and validating the RAW params[1] for NaN/Infinity rather than the
-// truncated int, so a non-finite trial count is rejected regardless of what garbage the
-// (now-skipped) truncation would otherwise have produced.
+// Discrete; PMF via exp(LogPDF) using log_factorial; CDF via regularized incomplete beta.
+// v2.3.0 sync (@ f97fb00): exact median (smallest k with CDF(k) >= 0.5 + odd-n, p=0.5 symmetry),
+// log-space log_pdf / pdf returning 0 / -inf for non-integer k, NaN rejection in inverse_cdf,
+// and static array log_pdf / cdf overloads.
 #pragma once
 #include <string>
 #include <cmath>
@@ -30,6 +22,15 @@ namespace sf_bin = corehydro::numerics::math::special;
 
 class Binomial : public UnivariateDistributionBase {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     // Constructs a Binomial distribution with p=0.5 and n=10.
     Binomial() { set_parameters({0.5, 10.0}); }
 
@@ -67,7 +68,13 @@ class Binomial : public UnivariateDistributionBase {
     // --- Moments / support ---
     double mean() const override { return static_cast<double>(n_) * p_; }
 
-    double median() const override { return std::ceil(static_cast<double>(n_) * p_); }
+    double median() const override {
+        if (!parameters_valid_) throw std::invalid_argument("Binomial: invalid parameters");
+        if (p_ == 0.5 && n_ % 2 == 1) return static_cast<double>((n_ - 1) / 2);
+        const double np = static_cast<double>(n_) * p_;
+        const double lower = std::floor(np);
+        return cdf(lower) >= 0.5 ? lower : std::ceil(np);
+    }
 
     double mode() const override {
         if (p_ == 1.0) return static_cast<double>(n_);
@@ -95,44 +102,57 @@ class Binomial : public UnivariateDistributionBase {
 
     // --- Distribution functions ---
 
-    // PMF: floor(k) applied; returns 0 outside [0, n].
-    // Handles p=0 and p=1 edge cases matching C# exactly.
-    double pdf(double k) const override {
+    // PMF: exponentiates log_pdf so large-n binomial coefficients do not overflow;
+    // returns 0 away from integers in [0, n].
+    double pdf(double k) const override { return std::exp(log_pdf(k)); }
+
+    double log_pdf(double k) const override {
         if (!parameters_valid_) throw std::invalid_argument("Binomial: invalid parameters");
-        k = std::floor(k);
-        if (k < minimum() || k > maximum()) return 0.0;
-        if (p_ == 0.0) return k == 0.0 ? 1.0 : 0.0;
-        if (p_ == 1.0) return k == static_cast<double>(n_) ? 1.0 : 0.0;
-        int ki = static_cast<int>(k);
-        return sf_bin::factorial::binomial_coefficient(n_, ki) *
-               std::pow(p_, k) * std::pow(complement(), static_cast<double>(n_) - k);
+        return log_mass(p_, n_, k);
     }
 
     // CDF: floor(k) applied; uses Beta.Incomplete(n-k, k+1, complement) matching C#.
     double cdf(double k) const override {
         if (!parameters_valid_) throw std::invalid_argument("Binomial: invalid parameters");
-        k = std::floor(k);
-        if (k < minimum()) return 0.0;
-        if (k >= maximum()) return 1.0;
-        return sf_bin::beta::incomplete(
-            static_cast<double>(n_) - k, k + 1.0, complement());
+        return distribution(p_, n_, k);
     }
 
     // InverseCDF: integer walk 0..n, return first i where CDF(i) >= probability.
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
         if (!parameters_valid_) throw std::invalid_argument("Binomial: invalid parameters");
         double k = 0.0;
         for (int i = 0; i <= n_; ++i) {
-            if (cdf(static_cast<double>(i)) >= probability) {
+            if (distribution(p_, n_, static_cast<double>(i)) >= probability) {
                 k = static_cast<double>(i);
                 break;
             }
         }
         return k;
+    }
+
+    // Static per-element array overloads (mirrors Binomial.LogPDF / CDF static arrays @ f97fb00).
+    static std::vector<double> log_pdf(const std::vector<double>& success_probabilities,
+                                       const std::vector<int>& trials,
+                                       const std::vector<double>& k) {
+        validate_element_parameters(success_probabilities, trials, k);
+        std::vector<double> result(k.size());
+        for (std::size_t i = 0; i < k.size(); ++i)
+            result[i] = log_mass(success_probabilities[i], trials[i], k[i]);
+        return result;
+    }
+
+    static std::vector<double> cdf(const std::vector<double>& success_probabilities,
+                                   const std::vector<int>& trials,
+                                   const std::vector<double>& k) {
+        validate_element_parameters(success_probabilities, trials, k);
+        std::vector<double> result(k.size());
+        for (std::size_t i = 0; i < k.size(); ++i)
+            result[i] = distribution(success_probabilities[i], trials[i], k[i]);
+        return result;
     }
 
     // --- Parameter display names (X1; C# Binomial.cs ParametersToString col0 +
@@ -149,6 +169,44 @@ class Binomial : public UnivariateDistributionBase {
     }
 
    private:
+    static void validate_element_parameters(const std::vector<double>& success_probabilities,
+                                            const std::vector<int>& trials,
+                                            const std::vector<double>& k) {
+        if (trials.size() != success_probabilities.size() ||
+            k.size() != success_probabilities.size()) {
+            throw std::invalid_argument(
+                "The success probabilities, trials and k must have the same length.");
+        }
+        for (std::size_t i = 0; i < k.size(); ++i) {
+            const double p = success_probabilities[i];
+            if (!(p >= 0.0 && p <= 1.0))
+                throw std::out_of_range("Probability must be between 0 and 1.");
+            if (trials[i] <= 0)
+                throw std::out_of_range("The number of trials (n) must be positive.");
+        }
+    }
+
+    static double log_mass(double probability, int trials, double k) {
+        if (k != std::floor(k) && !std::isnan(k)) return -kInf;
+        if (k < 0.0 || k > static_cast<double>(trials)) return -kInf;
+        if (probability == 0.0) return k == 0.0 ? 0.0 : -kInf;
+        if (probability == 1.0) return k == static_cast<double>(trials) ? 0.0 : -kInf;
+        const int i = static_cast<int>(k);
+        const double log_choose = sf_bin::factorial::log_factorial(trials) -
+                                  sf_bin::factorial::log_factorial(i) -
+                                  sf_bin::factorial::log_factorial(trials - i);
+        return log_choose + k * std::log(probability) +
+               (static_cast<double>(trials) - k) * std::log(1.0 - probability);
+    }
+
+    static double distribution(double probability, int trials, double k) {
+        k = std::floor(k);
+        if (k < 0.0) return 0.0;
+        if (k >= static_cast<double>(trials)) return 1.0;
+        return sf_bin::beta::incomplete(static_cast<double>(trials) - k, k + 1.0,
+                                        1.0 - probability);
+    }
+
     // `n_raw` is the UNTRUNCATED trial count (mirrors C#'s ValidateParameters, which checks
     // parameters[1] directly rather than the rounded NumberOfTrials) -- consulted here only
     // for its NaN/Infinity status, which this wave adds. The `<= 0` bound below still checks

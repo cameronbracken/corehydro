@@ -1,4 +1,4 @@
-// ported from: Numerics/Functions/TabularFunction.cs @ 7e8e8d1
+// ported from: Numerics/Functions/TabularFunction.cs @ f97fb00
 //
 // P4 Task 9: the third and last IUnivariateFunction implementation (see
 // i_univariate_function.hpp), built entirely on the Paired Data subsystem -- an

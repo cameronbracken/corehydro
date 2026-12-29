@@ -8,7 +8,8 @@ autocorrelation(
   x,
   max_lag = NULL,
   type = c("correlation", "covariance", "partial"),
-  confidence_level = 0.95
+  confidence_level = 0.95,
+  centered = TRUE
 )
 }
 \arguments{
@@ -19,6 +20,10 @@ autocorrelation(
 \item{type}{one of \code{"correlation"} (the default), \code{"covariance"}, or \code{"partial"}.}
 
 \item{confidence_level}{confidence level for the band. Default 0.95.}
+
+\item{centered}{logical; subtract the sample mean before computing autocovariances/
+autocorrelations (\code{TRUE}, the default) or compute uncentered second-moment products
+(\code{FALSE}).}
 }
 \value{
 a \code{corehydro_autocorrelation} list with \code{lag}, \code{value}, \code{type}, and the two-element

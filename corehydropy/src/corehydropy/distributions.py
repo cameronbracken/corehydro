@@ -15,6 +15,7 @@ name.
 from __future__ import annotations
 
 import json
+import math
 
 import numpy as np
 
@@ -222,6 +223,60 @@ class Distribution:
             return self._vectorized_spec("quantile", p)
         return self._vectorized(_core.dist_quantile_v, p)
 
+    def inverse_ccdf(self, p):
+        """Upper-tail quantile (inverse complementary CDF) at exceedance probability ``p``.
+
+        Evaluates :math:`F^{-1}(1 - p)` directly using tail-accurate formulas where available
+        (avoiding catastrophic cancellation when ``p`` is close to 0).
+
+        Parameters
+        ----------
+        p : float or array-like
+            Exceedance probabilities in ``[0, 1]``.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            Quantiles, matching the shape of ``p``.
+        """
+        return self._vectorized_spec("inverse_ccdf", p)
+
+    def parameter_set_quantiles(self, parameter_sets, probabilities) -> dict:
+        """Evaluate quantiles across a batch of parameter vectors for this distribution family.
+
+        Mirrors ``UnivariateDistribution.ParameterSetQuantiles``: evaluates ``probabilities``
+        for each parameter vector in ``parameter_sets`` and reports which parameter sets are
+        valid.
+
+        Parameters
+        ----------
+        parameter_sets : sequence of array-like or 2-D array_like
+            ``M`` parameter vectors (rows), each matching this family's parameter layout.
+            Non-finite entries are accepted and flagged invalid in ``valid``.
+        probabilities : array-like of float
+            ``K`` non-exceedance probabilities in ``(0, 1)``.
+
+        Returns
+        -------
+        dict
+            Keys ``quantiles`` (2-D float :class:`numpy.ndarray` of shape ``(M, K)``) and
+            ``valid`` (1-D bool :class:`numpy.ndarray` of length ``M``).
+        """
+        ps_rows = [
+            [_encode_allow_nonfinite(v) for v in np.atleast_1d(np.asarray(row, dtype=float)).ravel()]
+            for row in parameter_sets
+        ]
+        probs = np.atleast_1d(np.asarray(probabilities, dtype=float)).ravel()
+        args = {"parameter_sets": ps_rows, "probabilities": probs.tolist()}
+        res = _core.dist_spec_run(self.to_json(), "parameter_set_quantiles", dumps_spec(args))
+        m = len(ps_rows)
+        k = int(probs.size)
+        vals = np.asarray(res["values"], dtype=float)
+        return {
+            "quantiles": vals[: m * k].reshape(m, k),
+            "valid": vals[m * k : m * k + m] != 0.0,
+        }
+
     def random(self, n: int, seed: int | None = None):
         """Draw ``n`` random values.
 
@@ -300,11 +355,19 @@ class Distribution:
     # -- estimation -----------------------------------------------------------------------
 
     @classmethod
-    def fit(cls, family: str, data, method: str = "mle") -> "Distribution":
+    def fit(
+        cls,
+        family: str,
+        data,
+        method: str = "mle",
+        fixed_location: float | None = None,
+        fixed_parameters=None,
+    ) -> "Distribution":
         """Fit a distribution family to data.
 
-        Mirrors the C# ``Estimate(data, ParameterEstimationMethod)`` API of
-        the Numerics library.
+        Mirrors the C# ``Estimate(data, ParameterEstimationMethod)`` and
+        ``IFixedParameterEstimation.Estimate(data, method, fixedParameters)`` APIs of the
+        Numerics library.
 
         Parameters
         ----------
@@ -316,14 +379,42 @@ class Distribution:
             Estimation method: maximum likelihood (default), L-moments, or
             product moments. Not every family supports every method;
             unsupported combinations raise.
+        fixed_location : float, optional
+            Fix the location parameter (parameter index 0) during estimation for families
+            implementing ``IFixedParameterEstimation`` (such as ``GeneralizedPareto``).
+            Mutually exclusive with ``fixed_parameters``.
+        fixed_parameters : sequence of float or None, optional
+            Per-parameter fixed values (``None`` or ``nan`` marks free parameters to estimate)
+            for families implementing ``IFixedParameterEstimation``. Mutually exclusive with
+            ``fixed_location``.
 
         Returns
         -------
         Distribution
             The fitted distribution.
         """
-        params = _core.dist_fit(family, _as_list(data), method)
-        return cls(family, params)
+        if fixed_location is not None and fixed_parameters is not None:
+            raise ValueError("specify either `fixed_location` or `fixed_parameters`, not both")
+        if fixed_location is None and fixed_parameters is None:
+            params = _core.dist_fit(family, _as_list(data), method)
+            return cls(family, params)
+        fit_spec: dict = {"data": _as_list(data), "method": str(method)}
+        if fixed_location is not None:
+            fit_spec["fixed_location"] = _single_number(
+                fixed_location, "`fixed_location` must be a single finite number", finite=True
+            )
+        else:
+            fp = []
+            for v in fixed_parameters:
+                if v is None:
+                    fp.append(None)
+                else:
+                    fv = float(v)
+                    fp.append(None if math.isnan(fv) else _encode_allow_nonfinite(fv))
+            fit_spec["fixed_parameters"] = fp
+        spec = {"family": family, "fit": fit_spec}
+        res = _core.dist_spec_run(dumps_spec(spec), "parameters", "[]")
+        return cls(family, res["values"])
 
     # -- serialization ----------------------------------------------------------------------
 
@@ -386,6 +477,15 @@ class Distribution:
 
 def _as_list(data) -> list[float]:
     return [float(v) for v in np.asarray(data, dtype=float).ravel()]
+
+
+def _encode_allow_nonfinite(v: float):
+    f = float(v)
+    if math.isnan(f):
+        return "nan"
+    if math.isinf(f):
+        return "-inf" if f < 0 else "inf"
+    return f
 
 
 def _single_number(value, message: str, finite: bool = True) -> float:

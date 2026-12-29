@@ -1,6 +1,6 @@
 {
   "kind": "data_frame",
-  "source": "src/RMC.BestFit/Models/DataFrame/DataFrame.cs @ 0d478ef; hypothesis-test literals from src/RMC.BestFit.Tests/DataFrame/ExactDataHypothesisTests.cs, already transcribed in core/tests/test_data_frame_facades.cpp (P4 Task 5). Datasets are the SAME arrays fixtures/toolbox/hypothesis.json already carries (harricana69/noise126/jb_known13/data30a+data30b/data10a+data10b/trend_cos100), reused verbatim rather than re-transcribed a second time, since that file's arrays are independently verified byte-identical against the checked-out submodule. summary_exact/summary_all/standardized have NO upstream test literal (ExactDataHypothesisTests.cs and NonparametricEmpiricalTests.cs only assert finiteness/NaN patterns for those three methods, not exact values) -- curated with `python3 tools/verify_oracles.py --dump`, each such assertion says so in its own `source`.",
+  "source": "src/RMC.BestFit/Models/DataFrame/DataFrame.cs @ 0d478ef over Numerics v2.3.0 (@ f97fb00); hypothesis-test literals from src/RMC.BestFit.Tests/DataFrame/ExactDataHypothesisTests.cs, already transcribed in core/tests/test_data_frame_facades.cpp (P4 Task 5). Datasets are the SAME arrays fixtures/toolbox/hypothesis.json already carries (harricana69/noise126/jb_known13/data30a+data30b/data10a+data10b/trend_cos100), reused verbatim rather than re-transcribed a second time, since that file's arrays are independently verified byte-identical against the checked-out submodule. summary_exact/summary_all/standardized have NO upstream test literal (ExactDataHypothesisTests.cs and NonparametricEmpiricalTests.cs only assert finiteness/NaN patterns for those three methods, not exact values) -- curated with `python3 tools/verify_oracles.py --dump`, each such assertion says so in its own `source`.",
   "datasets": {
     "unimodal30": [
       4.5, 5.2, 5.1, 4.9, 5.0, 5.3, 5.4, 4.8, 4.7, 5.2,
@@ -133,16 +133,16 @@
       "name": "jarque_bera_data1",
       "data": ["jb_data"],
       "assertions": [
-        { "method": "jarque_bera", "expected": 1.722e-05, "mode": "abs", "tol": 1e-5,
-          "source": "ExactDataHypothesisTests.Test_JarqueBera -- expected = 3.444e-05 / 2.0" }
+        { "method": "jarque_bera", "expected": 3.4437780228269155e-05, "mode": "abs", "tol": 1e-5,
+          "source": "ExactDataHypothesisTests.Test_JarqueBera over Numerics v2.3.0 (@ f97fb00)" }
       ]
     },
     {
       "name": "jarque_bera_data2",
       "data": ["jb_data2"],
       "assertions": [
-        { "method": "jarque_bera", "expected": 0.592128, "mode": "abs", "tol": 1e-6,
-          "source": "ExactDataHypothesisTests.Test_JarqueBera (second dataset)" }
+        { "method": "jarque_bera", "expected": 0.60531041219801263, "mode": "abs", "tol": 1e-6,
+          "source": "ExactDataHypothesisTests.Test_JarqueBera over Numerics v2.3.0 (@ f97fb00) (second dataset)" }
       ]
     },
     {
@@ -244,10 +244,10 @@
         {
           "method": "summary_hypothesis",
           "label": "Jarque-Bera test for normality",
-          "expected": 0.0010565797084871598,
+          "expected": 0.0024391876992014838,
           "mode": "rel",
           "tol": 1e-09,
-          "source": "no upstream test literal (SummaryHypothesisTest's only C# caller is the WPF GUI); curated with `python3 tools/verify_oracles.py --dump` against the real library"
+          "source": "no upstream test literal (SummaryHypothesisTest's only C# caller is the WPF GUI); curated with `python3 tools/verify_oracles.py --dump` against the real library (Numerics v2.3.0 @ f97fb00)"
         },
         {
           "method": "summary_hypothesis",

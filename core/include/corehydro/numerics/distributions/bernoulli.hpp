@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Univariate/Bernoulli.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/Bernoulli.cs @ f97fb00
 //
 // The Bernoulli distribution on two-point support {0, 1}. Single parameter p (probability of 1).
 // Logic mirrors the C# source method-for-method. No estimation interfaces are implemented upstream.
@@ -14,6 +14,15 @@ namespace corehydro::numerics::distributions {
 
 class Bernoulli : public UnivariateDistributionBase {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     Bernoulli() { set_parameters({0.5}); }
     explicit Bernoulli(double probability) { set_parameters({probability}); }
 
@@ -64,25 +73,28 @@ class Bernoulli : public UnivariateDistributionBase {
 
     // --- Distribution functions ---
     double pdf(double k) const override {
+        if (!parameters_valid_) throw std::out_of_range("Bernoulli: invalid parameters");
         if (k < minimum() || k > maximum()) return 0.0;
         if (k == 0.0) return complement();
         if (k == 1.0) return p_;
         return 0.0;
     }
 
-    // CDF: k < 0 → 0; k >= 1 → 1; else → complement
+    // CDF: k < 0 -> 0; k >= 1 -> 1; else -> complement
     double cdf(double k) const override {
+        if (!parameters_valid_) throw std::out_of_range("Bernoulli: invalid parameters");
         if (k < minimum()) return 0.0;
         if (k >= maximum()) return 1.0;
         return complement();
     }
 
-    // InverseCDF: if prob > complement → 1; else → 0
+    // InverseCDF: if prob > complement -> 1; else -> 0
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
+        if (!parameters_valid_) throw std::out_of_range("Bernoulli: invalid parameters");
         if (probability > complement()) return 1.0;
         return 0.0;
     }

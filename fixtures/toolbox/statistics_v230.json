@@ -1,0 +1,496 @@
+{
+  "kind": "toolbox",
+  "group": "statistics",
+  "source": "Numerics/Data/Statistics/{Statistics,PlottingPositions}.cs (v2.3.0 additions); curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "datasets": {
+    "sample_12": [
+      42.1,
+      15.3,
+      28.7,
+      51.0,
+      19.4,
+      33.8,
+      60.2,
+      24.5,
+      37.9,
+      46.6,
+      12.0,
+      55.4
+    ],
+    "col_mat_5x3": [
+      10.0,
+      100.0,
+      1.5,
+      20.0,
+      "nan",
+      2.5,
+      30.0,
+      200.0,
+      3.5,
+      "nan",
+      300.0,
+      4.5,
+      50.0,
+      400.0,
+      "inf"
+    ]
+  },
+  "cases": [
+    {
+      "name": "median_unsorted_and_sorted",
+      "data": [
+        "sample_12"
+      ],
+      "options": {
+        "sorted": false
+      },
+      "assertions": [
+        {
+          "method": "median",
+          "expected": 35.849999999999994,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "median_odd_sorted",
+      "data": [
+        [
+          2.0,
+          5.0,
+          9.0,
+          14.0,
+          21.0
+        ]
+      ],
+      "options": {
+        "sorted": true
+      },
+      "assertions": [
+        {
+          "method": "median",
+          "expected": 9,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "wilson_score_interval_95",
+      "data": [],
+      "options": {
+        "successes": 18,
+        "trials": 50,
+        "confidence_level": 0.95
+      },
+      "assertions": [
+        {
+          "method": "wilson_score_interval",
+          "expected": 0.2413874965184674,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "lower"
+        },
+        {
+          "method": "wilson_score_interval",
+          "expected": 0.498589831238873,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "upper"
+        }
+      ]
+    },
+    {
+      "name": "wilson_score_interval_zero_successes",
+      "data": [],
+      "options": {
+        "successes": 0,
+        "trials": 40,
+        "confidence_level": 0.9
+      },
+      "assertions": [
+        {
+          "method": "wilson_score_interval",
+          "expected": 0,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "lower"
+        },
+        {
+          "method": "wilson_score_interval",
+          "expected": 0.06335344864545805,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "upper"
+        }
+      ]
+    },
+    {
+      "name": "effective_sample_size_kish",
+      "data": [
+        [
+          0.05,
+          0.1,
+          0.15,
+          0.25,
+          0.45
+        ]
+      ],
+      "options": {},
+      "assertions": [
+        {
+          "method": "effective_sample_size",
+          "expected": 3.333333333333333,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "l_moments_nmom_5",
+      "data": [
+        "sample_12"
+      ],
+      "options": {
+        "nmom": 5
+      },
+      "assertions": [
+        {
+          "method": "l_moments",
+          "expected": 35.574999999999996,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "l1"
+        },
+        {
+          "method": "l_moments",
+          "expected": 9.59924242424242,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "l2"
+        },
+        {
+          "method": "l_moments",
+          "expected": 0.005919027701051682,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "t3"
+        },
+        {
+          "method": "l_moments",
+          "expected": -0.007655275826692787,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "t4"
+        },
+        {
+          "method": "l_moments",
+          "expected": 0.021939862678537394,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "t5"
+        }
+      ]
+    },
+    {
+      "name": "plotting_position_percentile_unweighted",
+      "data": [
+        "sample_12",
+        [
+          0.1,
+          0.5,
+          0.9
+        ]
+      ],
+      "options": {
+        "plotting_position": "cunnane",
+        "sorted": false
+      },
+      "assertions": [
+        {
+          "method": "plotting_position_percentile",
+          "expected": 14.046000000000001,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "plotting_position_percentile",
+          "expected": 35.849999999999994,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "plotting_position_percentile",
+          "expected": 57.224000000000004,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        }
+      ]
+    },
+    {
+      "name": "plotting_position_percentile_weighted",
+      "data": [
+        [
+          10.0,
+          20.0,
+          30.0,
+          40.0,
+          50.0
+        ],
+        [
+          0.25,
+          0.5,
+          0.75
+        ],
+        [
+          1.0,
+          2.0,
+          4.0,
+          2.0,
+          1.0
+        ]
+      ],
+      "options": {
+        "plotting_position": "hazen",
+        "sorted": true
+      },
+      "assertions": [
+        {
+          "method": "plotting_position_percentile",
+          "expected": 21.666666666666668,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "plotting_position_percentile",
+          "expected": 30,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "plotting_position_percentile",
+          "expected": 38.33333333333333,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        }
+      ]
+    },
+    {
+      "name": "weighted_plotting_positions_named",
+      "data": [
+        [
+          1.0,
+          2.0,
+          3.0,
+          2.0,
+          2.0
+        ]
+      ],
+      "options": {
+        "plotting_position": "weibull"
+      },
+      "assertions": [
+        {
+          "method": "weighted_plotting_positions",
+          "expected": 0.08333333333333333,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "weighted_plotting_positions",
+          "expected": 0.5,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "weighted_plotting_positions",
+          "expected": 0.8333333333333334,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 4
+        }
+      ]
+    },
+    {
+      "name": "weighted_plotting_positions_alpha",
+      "data": [
+        [
+          1.0,
+          2.0,
+          3.0,
+          2.0,
+          2.0
+        ]
+      ],
+      "options": {
+        "alpha": 0.4
+      },
+      "assertions": [
+        {
+          "method": "weighted_plotting_positions",
+          "expected": 0.05769230769230769,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "weighted_plotting_positions",
+          "expected": 0.4615384615384615,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "weighted_plotting_positions",
+          "expected": 0.8846153846153845,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 4
+        }
+      ]
+    },
+    {
+      "name": "column_statistics_with_excluded",
+      "data": [
+        "col_mat_5x3",
+        [
+          0.25,
+          0.75
+        ]
+      ],
+      "options": {
+        "rows": 5,
+        "cols": 3,
+        "include_excluded": true
+      },
+      "assertions": [
+        {
+          "method": "column_means",
+          "expected": 2,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "column_means",
+          "expected": 27.5,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "column_means",
+          "expected": 250,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "column_means",
+          "expected": 3,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "column_means",
+          "expected": 1,
+          "mode": "equal",
+          "index": 3
+        },
+        {
+          "method": "column_means",
+          "expected": 1,
+          "mode": "equal",
+          "index": 5
+        },
+        {
+          "method": "column_variances",
+          "expected": 291.6666666666667,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "column_variances",
+          "expected": 16666.666666666668,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 1
+        },
+        {
+          "method": "column_standard_deviations",
+          "expected": 17.07825127659933,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "column_standard_deviations",
+          "expected": 1.2909944487358056,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 2
+        },
+        {
+          "method": "column_percentiles",
+          "expected": 3,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "column_percentiles",
+          "expected": 17.5,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "column_percentiles",
+          "expected": 325,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 4
+        },
+        {
+          "method": "column_linear_moments",
+          "expected": 5,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "column_linear_moments",
+          "expected": 27.5,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "column_linear_moments",
+          "expected": 10.833333333333329,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 3
+        },
+        {
+          "method": "column_linear_moments",
+          "expected": -1.7763568394002505e-15,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 11
+        }
+      ]
+    }
+  ]
+}

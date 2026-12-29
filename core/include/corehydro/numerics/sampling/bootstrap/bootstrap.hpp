@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/Bootstrap/Bootstrap.cs @ 7e8e8d1
+// ported from: Numerics/Sampling/Bootstrap/Bootstrap.cs @ f97fb00
 //
 // A general-purpose bootstrap class for parametric or non-parametric bootstrap analysis.
 // This port covers BOTH workflows the C# class supports:
@@ -38,13 +38,14 @@
 // `std::cbrt`, which -- unlike `Math.Pow` -- returns the real cube root for negative `x`;
 // `std::pow(x, 1.0/3.0)` matches `Math.Pow`'s NaN-for-negative-base behavior exactly).
 //
-// Threading: `Parallel.For(0, Replicates, idx => {...})` becomes a plain serial `for` loop.
-// This is PROVABLY order-independent: each replicate `idx` reads only `seeds[idx]` (an
-// up-front array, computed once before the loop) and writes only to `_bootstrapParameterSets
-// [idx]`/`_bootstrapStatistics[idx, *]`/`_validFlags[idx]` -- no replicate reads or mutates
-// another replicate's slot, so serial vs. parallel execution order cannot change any output
-// value. `Interlocked.Increment(ref _failedCount)` becomes a plain `++failed_count_` (safe
-// under the same no-cross-replicate-aliasing argument).
+// Threading / progress / cancellation (severed from C# @ f97fb00): `UseParallel`, `Progress`
+// (`_completedReplicates` / `ReportReplicateCompleted`), and `CancellationToken` (along with
+// `Parallel.For` / `ForEachReplicate`) are omitted in this single-threaded C++ core. Each
+// replicate reads only `seeds[idx]` (an up-front array computed once before the loop) and
+// writes only to its own result slot, and the BCa jackknife sums over the same fixed 64
+// chunks merged in chunk order, so serial execution is bit-identical to C#'s parallel and
+// serial modes. `Interlocked.Increment` becomes plain `++` under the same
+// no-cross-replicate-aliasing invariant.
 //
 // Threading, the PIVOTAL loop specifically (`RunPivotalBootstrap`'s own `Parallel.For`): for
 // pure-function delegates with no side effects, serial and parallel execution produce
@@ -63,16 +64,14 @@
 // `for` in C# as well -- that matters, because it is the loop that consumes `jitterRng`,
 // whose draw ORDER is observable in the output when `AddPivotalJitter` is on.
 //
-// Per-replicate seeding cascade (transcribed verbatim, load-bearing for cross-language
-// reproducibility, and identical for `Run`/`RunDoubleBootstrap`/`RunWithStudentizedBootstrap`/
-// `RunPivotalBootstrap`): ONE master `MersenneTwister(PRNGSeed)` draws `Replicates` seeds up
-// front via `NextIntegers` (`utilities::next_integers`, in order); replicate `idx`'s FIRST
-// attempt seeds a fresh `MersenneTwister` from `seeds[idx]`; a failed attempt's retry `r`
-// (1-based count) reseeds from `seeds[idx] + 10 * r`. The `+` is computed in `uint32_t`
-// (matching C#'s unchecked `int` addition, which wraps mod 2^32 in two's-complement -- the
-// identical bit pattern to unsigned wraparound) to avoid signed-integer-overflow UB while
-// staying bit-exact with the C# stream for every seed value, including near-`int.MaxValue`
-// ones. The pivotal transform then opens a SECOND, independent generator,
+// Per-replicate seeding cascade (transcribed verbatim from v2.3.0, load-bearing for
+// cross-language reproducibility, and identical for `Run`/`RunDoubleBootstrap`/
+// `RunWithStudentizedBootstrap`/`RunPivotalBootstrap`): ONE master `MersenneTwister(PRNGSeed)`
+// draws `Replicates` seeds up front via `NextIntegers` (`utilities::next_integers`, in order);
+// each outer replicate constructs ONE `MersenneTwister(seeds[idx])` ONCE before the retry
+// loop so retries continue that replicate's RNG stream after a failed attempt rather than
+// reseeding it (preventing a retried replicate from colliding with another replicate's seed).
+// The pivotal transform then opens a SECOND, independent generator,
 // `new MersenneTwister(PRNGSeed)` (`jitterRng`), seeded from the same `PRNGSeed` but never
 // advanced by the resampling loop -- it is consumed only when `AddPivotalJitter` is true, one
 // `NextDouble()` per pivotal vector component, in accepted-fit order.
@@ -251,6 +250,10 @@ class Bootstrap {
     // The number of replicates that failed after all retries. For the pivotal bootstrap, this
     // is the raw covariance-aware fit failure count.
     int failed_replicates() const { return failed_count_; }
+    // The number of resample, fit, or statistic attempts that threw an exception in the most
+    // recent run (outer retries plus skipped inner replicates in double/studentized runs).
+    // Reset to 0 at the start of each run.
+    int failed_attempts() const { return failed_attempts_; }
     // Failed leave-one-out fits from the most recent BCa interval computation.
     int failed_jackknife_replicates() const { return failed_jackknife_replicates_; }
 
@@ -260,6 +263,7 @@ class Bootstrap {
     void run() {
         validate_core_delegates();
         validate_replication_settings();
+        failed_attempts_ = 0;
         initialize_state();
         reset_pivotal_state();
 
@@ -267,10 +271,12 @@ class Bootstrap {
         std::vector<int> seeds = utilities::next_integers(prng, replicates);
 
         for (int idx = 0; idx < replicates; ++idx) {
+            // One generator per replicate. A retry continues its stream rather than reseeding,
+            // so a retried replicate cannot restart on another replicate's seed.
+            MersenneTwister rng(static_cast<std::uint32_t>(seeds[static_cast<std::size_t>(idx)]));
             bool succeeded = false;
             for (int retry = 0; retry < max_retries; ++retry) {
                 try {
-                    MersenneTwister rng(replicate_seed(seeds[static_cast<std::size_t>(idx)], retry));
                     TData sample = resample_function(original_data_, original_parameters_, rng);
                     opt::ParameterSet fit_result = fit_function(sample);
                     if (!has_expected_finite_parameter_values(fit_result, num_params_)) continue;
@@ -282,7 +288,8 @@ class Bootstrap {
                     valid_flags_[static_cast<std::size_t>(idx)] = true;
                     succeeded = true;
                 } catch (...) {
-                    // Retry failed regular bootstrap replicates.
+                    // Count the failed attempt and retry the replicate.
+                    ++failed_attempts_;
                 }
                 if (succeeded) break;
             }
@@ -296,6 +303,7 @@ class Bootstrap {
     void run_double_bootstrap(int inner_reps = 300) {
         validate_core_delegates();
         validate_replication_settings();
+        failed_attempts_ = 0;
         if (inner_reps < 1)
             throw std::invalid_argument("The number of inner replicates must be positive.");
 
@@ -306,11 +314,12 @@ class Bootstrap {
         std::vector<int> seeds = utilities::next_integers(prng, replicates);
 
         for (int idx = 0; idx < replicates; ++idx) {
+            // One generator per replicate. A retry continues its stream rather than reseeding,
+            // so a retried replicate cannot restart on another replicate's seed.
+            MersenneTwister rng(static_cast<std::uint32_t>(seeds[static_cast<std::size_t>(idx)]));
             bool succeeded = false;
             for (int retry = 0; retry < max_retries; ++retry) {
                 try {
-                    MersenneTwister rng(replicate_seed(seeds[static_cast<std::size_t>(idx)], retry));
-
                     TData outer_sample = resample_function(original_data_, original_parameters_, rng);
                     opt::ParameterSet outer_fit = fit_function(outer_sample);
                     if (!has_expected_finite_parameter_values(outer_fit, num_params_)) continue;
@@ -334,7 +343,8 @@ class Bootstrap {
                                 stats_inner_sum[static_cast<std::size_t>(i)] += inner_stat[static_cast<std::size_t>(i)];
                             ++valid_inner;
                         } catch (...) {
-                            // Skip failed inner replicate.
+                            // Count the failed inner replicate and skip it.
+                            ++failed_attempts_;
                         }
                     }
 
@@ -361,7 +371,8 @@ class Bootstrap {
                     valid_flags_[static_cast<std::size_t>(idx)] = true;
                     succeeded = true;
                 } catch (...) {
-                    // Retry failed outer replicate.
+                    // Count the failed attempt and retry the outer replicate.
+                    ++failed_attempts_;
                 }
                 if (succeeded) break;
             }
@@ -376,10 +387,14 @@ class Bootstrap {
     void run_with_studentized_bootstrap() {
         validate_core_delegates();
         validate_replication_settings();
+        failed_attempts_ = 0;
         if (inner_replicates < 1)
             throw std::invalid_argument("The number of inner replicates must be positive.");
 
         reset_pivotal_state();
+        // The result arrays are replaced below, so no earlier run stays queryable if this run
+        // stops early.
+        run_type_ = BootstrapRunType::None;
 
         std::vector<double> original_stats = validate_statistics(statistic_function(original_parameters_));
         parent_statistics_ = original_stats;
@@ -404,10 +419,12 @@ class Bootstrap {
         std::vector<int> seeds = utilities::next_integers(prng, replicates);
 
         for (int idx = 0; idx < replicates; ++idx) {
+            // One generator per replicate. A retry continues its stream rather than reseeding,
+            // so a retried replicate cannot restart on another replicate's seed.
+            MersenneTwister rng(static_cast<std::uint32_t>(seeds[static_cast<std::size_t>(idx)]));
             bool succeeded = false;
             for (int retry = 0; retry < max_retries; ++retry) {
                 try {
-                    MersenneTwister rng(replicate_seed(seeds[static_cast<std::size_t>(idx)], retry));
                     TData sample = resample_function(original_data_, original_parameters_, rng);
                     opt::ParameterSet outer_fit = fit_function(sample);
                     if (!has_expected_finite_parameter_values(outer_fit, num_params_)) continue;
@@ -421,8 +438,8 @@ class Bootstrap {
                     for (int j = 0; j < num_stats_; ++j)
                         outer_transformed[static_cast<std::size_t>(j)] = apply_transform(outer_stats[static_cast<std::size_t>(j)]);
 
-                    // The inner PRNG is seeded from `seeds[idx]` DIRECTLY -- NOT offset by
-                    // `retry` -- matching C#'s `new MersenneTwister(seeds[idx])` exactly.
+                    // The inner PRNG is seeded from `seeds[idx]` DIRECTLY -- matching C#'s
+                    // `new MersenneTwister(seeds[idx])` exactly.
                     MersenneTwister inner_prng(static_cast<std::uint32_t>(seeds[static_cast<std::size_t>(idx)]));
                     std::vector<int> inner_seeds = utilities::next_integers(inner_prng, inner_replicates);
                     std::vector<std::vector<double>> inner_transformed(
@@ -446,6 +463,7 @@ class Bootstrap {
                                     apply_transform(inner_stats[static_cast<std::size_t>(j)]);
                             ++valid_inner;
                         } catch (...) {
+                            ++failed_attempts_;
                             for (int j = 0; j < num_stats_; ++j)
                                 inner_transformed[static_cast<std::size_t>(k)][static_cast<std::size_t>(j)] = kNaN;
                         }
@@ -469,7 +487,8 @@ class Bootstrap {
                     valid_flags_[static_cast<std::size_t>(idx)] = true;
                     succeeded = true;
                 } catch (...) {
-                    // Retry failed outer replicate.
+                    // Count the failed attempt and retry the outer replicate.
+                    ++failed_attempts_;
                 }
                 if (succeeded) break;
             }
@@ -492,6 +511,9 @@ class Bootstrap {
     void run_pivotal_bootstrap() {
         validate_pivotal_delegates();
         validate_replication_settings();
+        failed_attempts_ = 0;
+        // No earlier run stays queryable if this run stops early.
+        run_type_ = BootstrapRunType::None;
 
         BootstrapFit parent_fit = create_original_fit();
 
@@ -504,10 +526,12 @@ class Bootstrap {
         int failed = 0;
 
         for (int index = 0; index < replicates; ++index) {
+            // One generator per replicate. A retry continues its stream rather than reseeding,
+            // so a retried replicate cannot restart on another replicate's seed.
+            MersenneTwister rng(static_cast<std::uint32_t>(seeds[static_cast<std::size_t>(index)]));
             bool succeeded = false;
             for (int retry = 0; retry < max_retries; ++retry) {
                 try {
-                    MersenneTwister rng(replicate_seed(seeds[static_cast<std::size_t>(index)], retry));
                     TData sample = resample_function(original_data_, parent_fit.parameters(), rng);
                     BootstrapFit raw_fit = fit_with_covariance_function(sample);
                     if (!is_valid_fit(raw_fit, parent_fit.parameter_count())) continue;
@@ -515,7 +539,8 @@ class Bootstrap {
                     raw_fits[static_cast<std::size_t>(index)] = raw_fit;
                     succeeded = true;
                 } catch (...) {
-                    // Retry failed pivotal bootstrap resamples or covariance-aware fits.
+                    // Count the failed resample or covariance-aware fit and retry it.
+                    ++failed_attempts_;
                 }
 
                 if (succeeded) break;
@@ -828,6 +853,7 @@ class Bootstrap {
     int num_stats_ = 0;
     int num_params_ = 0;
     int failed_count_ = 0;
+    int failed_attempts_ = 0;
     int failed_jackknife_replicates_ = 0;
     std::vector<bool> valid_flags_;
     std::optional<std::vector<std::vector<double>>> studentized_values_;
@@ -1070,12 +1096,6 @@ class Bootstrap {
     }
 
     // --- Private Helpers ---------------------------------------------------------------------
-
-    // Combines a replicate's up-front seed with its (0-based) retry count, in `uint32_t`
-    // (see file header's seeding-cascade note).
-    static std::uint32_t replicate_seed(int seed, int retry) {
-        return static_cast<std::uint32_t>(seed) + static_cast<std::uint32_t>(10 * retry);
-    }
 
     void validate_core_delegates() const {
         if (!resample_function) throw std::runtime_error("ResampleFunction must be set.");

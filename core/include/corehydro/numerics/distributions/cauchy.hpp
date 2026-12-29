@@ -1,6 +1,6 @@
-// ported from: Numerics/Distributions/Univariate/Cauchy.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/Cauchy.cs @ f97fb00
 //
-// The Cauchy distribution with location X0 and scale γ (gamma). Logic mirrors the C# source
+// The Cauchy distribution with location X0 and scale gamma. Logic mirrors the C# source
 // method-for-method. Mean, standard deviation, skewness, and kurtosis are all undefined
 // (NaN), matching the C# return values exactly. No estimation interfaces are implemented
 // because the C# class implements none. The WPF helpers and IBootstrappable are not ported.
@@ -17,6 +17,15 @@ namespace corehydro::numerics::distributions {
 
 class Cauchy : public UnivariateDistributionBase {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     Cauchy() { set_parameters(0.0, 1.0); }
     Cauchy(double location, double scale) { set_parameters(location, scale); }
 
@@ -50,20 +59,37 @@ class Cauchy : public UnivariateDistributionBase {
 
     // --- Distribution functions ---
     double pdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("Cauchy: invalid parameters");
         double z = (x - x0_) / gamma_;
         return 1.0 / (kPi * gamma_ * (1.0 + z * z));
     }
 
     double cdf(double x) const override {
-        return 1.0 / kPi * std::atan2(x - x0_, gamma_) + 0.5;
+        if (!parameters_valid_) throw std::out_of_range("Cauchy: invalid parameters");
+        double d = x - x0_;
+        // Below the location, use atan(gamma / |x - x0|) / pi to avoid lower-tail cancellation.
+        if (d < 0.0) return std::atan(gamma_ / -d) / kPi;
+        return 1.0 / kPi * std::atan2(d, gamma_) + 0.5;
+    }
+
+    double ccdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("Cauchy: invalid parameters");
+        double d = x - x0_;
+        // Above the location, use atan(gamma / (x - x0)) / pi to avoid upper-tail cancellation.
+        if (d > 0.0) return std::atan(gamma_ / d) / kPi;
+        return 0.5 - 1.0 / kPi * std::atan2(d, gamma_);
     }
 
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
-        return x0_ + gamma_ * std::tan(kPi * (probability - 0.5));
+        if (!parameters_valid_) throw std::out_of_range("Cauchy: invalid parameters");
+        if (probability == 0.5) return x0_;
+        // Evaluate the tangent on the tail probability so extreme quantiles keep full precision.
+        if (probability < 0.5) return x0_ - gamma_ / std::tan(kPi * probability);
+        return x0_ + gamma_ / std::tan(kPi * (1.0 - probability));
     }
 
     // --- Parameter display names (X1; C# Cauchy.cs ParametersToString col0 +

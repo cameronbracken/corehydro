@@ -1,9 +1,17 @@
-// ported from: Numerics/Distributions/Univariate/GeneralizedExtremeValue.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/GeneralizedExtremeValue.cs @ f97fb00
 //
-// Generalized Extreme Value distribution: parameters ξ (location), α (scale),
-// κ (shape). Distribution-core surface (moments, PDF/CDF/InverseCDF, log-likelihood).
-// L-moment / MLE estimation lands in a later increment (needs Brent, Statistics,
-// NelderMead). Logic mirrors the C# source method-for-method.
+// Generalized Extreme Value distribution: parameters xi (location), alpha (scale),
+// kappa (shape) in the Hosking sign convention (kappa > 0 bounds the upper tail at xi + alpha/kappa).
+// v2.3.0 sync (@ f97fb00):
+// - Adds static from_poisson_generalized_pareto(rate, location, scale, shape).
+// - Adds parameters_from_moments / moments_from_parameters and prefer_legacy_constraints /
+//   robust_parameter_constraints.
+// - Updates solve_for_kappa with Brent::solve for 3.7 < skew < 10 and skew < -2.
+// - Updates parameters_from_linear_moments to PELGEV + 1 Newton refinement (validating
+//   moments.size() >= 3, L2 > 0, |T3| < 1) and linear_moments_from_parameters to
+//   cancellation-free log_gamma_one_plus + exprel evaluation.
+// - Adds closed-form survival-space inverse_ccdf() and fast parameter_set_quantiles() override
+//   sharing interior_quantile() with inverse_cdf().
 #pragma once
 #include <string>
 #include <cmath>
@@ -42,9 +50,49 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
                                 public IMaximumLikelihoodEstimation,
                                 public IStandardError {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     GeneralizedExtremeValue() { set_parameters(100.0, 10.0, 0.0); }
     GeneralizedExtremeValue(double location, double scale, double shape) {
         set_parameters(location, scale, shape);
+    }
+
+    // Creates the GEV distribution of the annual maximum of a Poisson(rate) number of
+    // independent GPD(location, scale, shape) exceedances (peaks-over-threshold model).
+    static GeneralizedExtremeValue from_poisson_generalized_pareto(double rate, double location,
+                                                                   double scale, double shape) {
+        if (!is_finite(rate) || rate <= 0.0)
+            throw std::out_of_range("The Poisson rate must be positive and finite.");
+        if (!is_finite(location))
+            throw std::out_of_range("The location parameter xi must be a number.");
+        if (!is_finite(scale) || scale <= 0.0)
+            throw std::out_of_range("The scale parameter alpha must be positive.");
+        if (!is_finite(shape))
+            throw std::out_of_range("The shape parameter kappa must be a number.");
+
+        const double log_rate = std::log(rate);
+        double gev_location = 0.0;
+        double gev_scale = 0.0;
+        if (shape == 0.0) {
+            gev_location = location + scale * log_rate;
+            gev_scale = scale;
+        } else {
+            const double tail = -shape;
+            gev_location =
+                location + scale * (corehydro::numerics::expm1(tail * log_rate) / tail);
+            gev_scale = scale * std::pow(rate, tail);
+        }
+        if (!is_finite(gev_location) || !is_finite(gev_scale) || gev_scale <= 0.0)
+            throw std::out_of_range(
+                "The rate and shape give a GEV location or scale outside the range of a double.");
+        return GeneralizedExtremeValue(gev_location, gev_scale, shape);
     }
 
     double xi() const { return xi_; }
@@ -106,10 +154,16 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
         }
     }
 
-    // Solve for the shape parameter κ given the skewness coefficient.
+    // Solve for the shape parameter kappa given the skewness coefficient.
     double solve_for_kappa(double skew) const {
         namespace g = math::special;
-        if (skew > 1.14 && skew < 10.0) {
+        if (skew > 3.7 && skew < 10.0) {
+            return math::rootfinding::solve(
+                [skew](double x) {
+                    return GeneralizedExtremeValue(0.0, 1.0, x).skewness() - skew;
+                },
+                -1.0 / 3.0 + 1e-12, 0.0);
+        } else if (skew > 1.14 && skew <= 3.7) {
             return 0.2858221 - 0.357983 * skew + 0.116659 * std::pow(skew, 2) -
                    0.022725 * std::pow(skew, 3) + 0.002604 * std::pow(skew, 4) -
                    0.000161 * std::pow(skew, 5) + 0.000004 * std::pow(skew, 6);
@@ -131,9 +185,11 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
                 },
                 -(1.0 / 3.0), 1.0);
         } else if (skew < -2.0) {
-            return -0.50405 - 0.00861 * skew + 0.015497 * std::pow(skew, 2) +
-                   0.005613 * std::pow(skew, 3) + 0.00087 * std::pow(skew, 4) +
-                   0.000065 * std::pow(skew, 5);
+            return math::rootfinding::solve(
+                [skew](double x) {
+                    return GeneralizedExtremeValue(0.0, 1.0, x).skewness() - skew;
+                },
+                1.0, 100.0);
         }
         return kNaN;
     }
@@ -154,37 +210,98 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
         return {x, a, k};
     }
 
+    std::vector<double> parameters_from_moments(const std::vector<double>& moments) const {
+        return direct_method_of_moments(moments);
+    }
+
+    std::vector<double> moments_from_parameters(const std::vector<double>& parameters) const {
+        if (static_cast<int>(parameters.size()) != number_of_parameters() ||
+            !validate(parameters[0], parameters[1], parameters[2]))
+            throw std::out_of_range("GEV: invalid parameters");
+        GeneralizedExtremeValue dist(parameters[0], parameters[1], parameters[2]);
+        return {dist.mean(), dist.standard_deviation(), dist.skewness(), dist.kurtosis()};
+    }
+
+    // Hosking PELGEV + 1 Newton refinement (mirrors GeneralizedExtremeValue.cs @ f97fb00).
     std::vector<double> parameters_from_linear_moments(
         const std::vector<double>& moments) const override {
         namespace g = math::special;
-        double L1 = moments[0], L2 = moments[1], T3 = moments[2];
-        double kappa;
-        if (std::fabs(T3) <= 0.5) {
-            double c = 2.0 / (3.0 + T3) - std::log(2.0) / std::log(3.0);
-            kappa = 7.859 * c + 2.9554 * c * c;
+        if (moments.size() < 3 || !is_finite(moments[0]) || !is_finite(moments[1]) ||
+            moments[1] <= 0.0 || !is_finite(moments[2]) || std::fabs(moments[2]) >= 1.0)
+            throw std::out_of_range(
+                "Finite L-moments require positive L-scale and absolute L-skewness below one.");
+        const double L1 = moments[0];
+        const double L2 = moments[1];
+        const double T3 = moments[2];
+        const double ln2 = std::log(2.0);
+        const double ln3 = std::log(3.0);
+        double shape = 0.0;
+        if (T3 > 0.0) {
+            const double z = 1.0 - T3;
+            shape = (-1.0 + z * (1.59921491 + z * (-0.48832213 + z * 0.01573152))) /
+                    (1.0 + z * (-0.64363929 + z * 0.08985247));
         } else {
-            kappa = math::rootfinding::solve(
-                [T3](double x) {
-                    return T3 - (2.0 * (1.0 - std::pow(3.0, -x)) / (1.0 - std::pow(2.0, -x)) - 3.0);
-                },
-                -1.0, 10.0);
+            shape = (0.28377530 +
+                     T3 * (-1.21096399 +
+                           T3 * (-2.50728214 + T3 * (-1.13455566 + T3 * -0.07138022)))) /
+                    (1.0 + T3 * (2.06189696 + T3 * (1.31912239 + T3 * 0.25077104)));
+            if (T3 < -0.8) {
+                if (T3 <= -0.97) shape = 1.0 - std::log(1.0 + T3) / ln2;
+                const double t0 = (T3 + 3.0) * 0.5;
+                for (int iteration = 0; iteration < 20; ++iteration) {
+                    const double x2 = std::pow(2.0, -shape);
+                    const double x3 = std::pow(3.0, -shape);
+                    const double xx2 = 1.0 - x2;
+                    const double xx3 = 1.0 - x3;
+                    const double deriv = (xx2 * x3 * ln3 - xx3 * x2 * ln2) / (xx2 * xx2);
+                    const double previous = shape;
+                    shape -= (xx3 / xx2 - t0) / deriv;
+                    if (std::fabs(shape - previous) <= 1e-6 * shape) break;
+                }
+            }
         }
-        double alpha = L2 * kappa / ((1.0 - std::pow(2.0, -kappa)) * g::function(1.0 + kappa));
-        double xi = L1 - alpha * (1.0 - g::function(1.0 + kappa)) / kappa;
-        return {xi, alpha, kappa};
+        shape = refine_linear_moment_shape(shape, T3, ln2, ln3);
+        if (std::fabs(shape) <= 0.05) {
+            const double logarithm = g::log_gamma_one_plus(shape);
+            const double standard_mean =
+                shape == 0.0 ? kEuler
+                             : -(logarithm / shape) * distribution_numerics::exprel(logarithm);
+            const double small_alpha =
+                L2 / (std::exp(logarithm) * ln2 * distribution_numerics::exprel(-shape * ln2));
+            return {L1 - small_alpha * standard_mean, small_alpha, shape};
+        }
+        const double gamma_val = g::function(1.0 + shape);
+        const double alpha = L2 * shape / (gamma_val * (1.0 - std::pow(2.0, -shape)));
+        const double xi = L1 - alpha * (1.0 - gamma_val) / shape;
+        return {xi, alpha, shape};
     }
 
+    // Cancellation-free L-moments from parameters via log_gamma_one_plus + exprel.
     std::vector<double> linear_moments_from_parameters(
         const std::vector<double>& parameters) const override {
         namespace g = math::special;
-        double xi = parameters[0], alpha = parameters[1], kappa = parameters[2];
-        if (kappa <= -1.0) throw std::out_of_range("L-moments require kappa > -1");
-        double L1 = xi + alpha * (1.0 - g::function(1.0 + kappa)) / kappa;
-        double L2 = alpha * (1.0 - std::pow(2.0, -kappa)) * g::function(1.0 + kappa) / kappa;
-        double T3 = 2.0 * (1.0 - std::pow(3.0, -kappa)) / (1.0 - std::pow(2.0, -kappa)) - 3.0;
-        double T4 = (5.0 * (1.0 - std::pow(4.0, -kappa)) - 10.0 * (1.0 - std::pow(3.0, -kappa)) +
-                     6.0 * (1.0 - std::pow(2.0, -kappa))) /
-                    (1.0 - std::pow(2.0, -kappa));
+        if (static_cast<int>(parameters.size()) != number_of_parameters() ||
+            !validate(parameters[0], parameters[1], parameters[2]))
+            throw std::out_of_range("GEV: invalid parameters");
+        const double xi = parameters[0];
+        const double alpha = parameters[1];
+        const double kappa = parameters[2];
+        if (kappa <= -1.0)
+            throw std::out_of_range("L-moments can only be defined for kappa > -1.");
+        const double ln2 = std::log(2.0);
+        const double ln3 = std::log(3.0);
+        const double ln4 = 2.0 * ln2;
+        const double logarithm = g::log_gamma_one_plus(kappa);
+        const double standard_mean =
+            kappa == 0.0 ? kEuler
+                         : -(logarithm / kappa) * distribution_numerics::exprel(logarithm);
+        const double b2 = ln2 * distribution_numerics::exprel(-kappa * ln2);
+        const double b3 = ln3 * distribution_numerics::exprel(-kappa * ln3);
+        const double b4 = ln4 * distribution_numerics::exprel(-kappa * ln4);
+        const double L1 = xi + alpha * standard_mean;
+        const double L2 = alpha * std::exp(logarithm) * b2;
+        const double T3 = 2.0 * b3 / b2 - 3.0;
+        const double T4 = (5.0 * b4 - 10.0 * b3 + 6.0 * b2) / b2;
         return {L1, L2, T3, T4};
     }
 
@@ -193,18 +310,12 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
                                    std::vector<double>& lowers,
                                    std::vector<double>& uppers) const override {
         distribution_numerics::validate_sample(sample, 4);
-        initials = parameters_from_linear_moments(data::linear_moments(sample));
-        lowers.assign(3, 0.0);
-        uppers.assign(3, 0.0);
-        if (initials[0] == 0.0) initials[0] = kDoubleMachineEpsilon;
-        double locExp = std::ceil(std::log10(std::fabs(initials[0])) + 1.0);
-        lowers[0] = -std::pow(10.0, locExp);
-        uppers[0] = std::pow(10.0, locExp);
-        lowers[1] = kDoubleMachineEpsilon;
-        uppers[1] = std::pow(10.0, std::ceil(std::log10(std::fabs(initials[1])) + 1.0));
-        lowers[2] = -10.0;
-        uppers[2] = 10.0;
-        if (initials[2] <= lowers[2] || initials[2] >= uppers[2]) initials[2] = 0.0;
+        auto constraints = distribution_numerics::prefer_legacy_constraints(
+            [&]() { return legacy_parameter_constraints(sample); },
+            [&]() { return robust_parameter_constraints(sample); });
+        initials = std::move(std::get<0>(constraints));
+        lowers = std::move(std::get<1>(constraints));
+        uppers = std::move(std::get<2>(constraints));
     }
 
     std::vector<double> mle(const std::vector<double>& sample) const {
@@ -323,8 +434,8 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
         if (logarithm == 0.0) return xi_;
         const double magnitude =
             logarithm > 0.0
-                ? logarithm + distribution_numerics::log1m_exp(-logarithm)
-                : distribution_numerics::log1m_exp(logarithm);
+                ? logarithm + corehydro::numerics::log1mexp(-logarithm)
+                : corehydro::numerics::log1mexp(logarithm);
         return xi_ - std::copysign(1.0, kappa_) * std::copysign(1.0, logarithm) *
                          std::exp(std::log(alpha_) + magnitude - std::log(std::fabs(kappa_)));
     }
@@ -419,7 +530,7 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
             x, xi_, alpha_, kappa_));
     }
 
-    double ccdf(double x) const override { return -std::expm1(log_cdf(x)); }
+    double ccdf(double x) const override { return -corehydro::numerics::expm1(log_cdf(x)); }
 
     double log_ccdf(double x) const override {
         if (!parameters_valid_) throw std::out_of_range("GEV: invalid parameters");
@@ -428,7 +539,7 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
         const double y =
             distribution_numerics::hosking_shape_transform(x, xi_, alpha_, kappa_);
         const double exponential = std::exp(-y);
-        return exponential == 0.0 ? -y : distribution_numerics::log1m_exp(-exponential);
+        return exponential == 0.0 ? -y : corehydro::numerics::log1mexp(-exponential);
     }
 
     double inverse_cdf(double probability) const override {
@@ -436,19 +547,63 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
-        const double logarithm = std::log(-std::log(probability));
-        const double product = kappa_ * logarithm;
-        const double unit_quantile =
-            product == -kInf ? 1.0 / kappa_
-                             : distribution_numerics::scaled_exprel_product(
-                                   1.0, -logarithm, product);
-        const double displacement =
-            product == -kInf ? alpha_ / kappa_
-                             : distribution_numerics::scaled_exprel_product(
-                                   alpha_, -logarithm, product);
-        return std::isinf(displacement) && std::isfinite(unit_quantile)
-                   ? alpha_ * (xi_ / alpha_ + unit_quantile)
-                   : xi_ + displacement;
+        if (!parameters_valid_) throw std::out_of_range("GEV: invalid parameters");
+        return interior_quantile(xi_, alpha_, kappa_, std::log(-std::log(probability)));
+    }
+
+    double inverse_ccdf(double probability) const override {
+        if (!(probability >= 0.0 && probability <= 1.0))
+            throw std::out_of_range("probability must be between 0 and 1");
+        if (probability == 0.0) return maximum();
+        if (probability == 1.0) return minimum();
+        if (!parameters_valid_) throw std::out_of_range("GEV: invalid parameters");
+        return interior_quantile(
+            xi_, alpha_, kappa_, std::log(-corehydro::numerics::log1p(-probability)));
+    }
+
+    std::vector<std::vector<double>> parameter_set_quantiles(
+        const std::vector<std::vector<double>>& parameter_sets,
+        const std::vector<double>& probabilities, std::vector<bool>& valid_flags) const override {
+        const std::size_t count = parameter_sets.size();
+        const int arity = number_of_parameters();
+        for (std::size_t i = 0; i < count; ++i) {
+            if (static_cast<int>(parameter_sets[i].size()) != arity) {
+                throw std::invalid_argument("Each parameter set must have exactly " +
+                                            std::to_string(arity) + " parameters.");
+            }
+        }
+        const std::size_t m = probabilities.size();
+        std::vector<double> logarithms(m, 0.0);
+        std::vector<bool> interior(m, false);
+        for (std::size_t k = 0; k < m; ++k) {
+            const double p = probabilities[k];
+            interior[k] = p > 0.0 && p < 1.0;
+            if (interior[k]) logarithms[k] = std::log(-std::log(p));
+        }
+
+        std::vector<std::vector<double>> result(count, std::vector<double>(m, kNaN));
+        valid_flags.assign(count, false);
+        GeneralizedExtremeValue probe(xi_, alpha_, kappa_);
+        for (std::size_t i = 0; i < count; ++i) {
+            const double xi = parameter_sets[i][0];
+            const double alpha = parameter_sets[i][1];
+            const double kappa = parameter_sets[i][2];
+            valid_flags[i] = validate(xi, alpha, kappa);
+            if (!valid_flags[i]) continue;
+            bool applied = false;
+            for (std::size_t k = 0; k < m; ++k) {
+                if (interior[k]) {
+                    result[i][k] = interior_quantile(xi, alpha, kappa, logarithms[k]);
+                    continue;
+                }
+                if (!applied) {
+                    probe.set_parameters(xi, alpha, kappa);
+                    applied = true;
+                }
+                result[i][k] = probe.inverse_cdf(probabilities[k]);
+            }
+        }
+        return result;
     }
 
     double log_likelihood(const std::vector<double>& sample) const {
@@ -459,12 +614,84 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
     }
 
    private:
+    static double refine_linear_moment_shape(double k, double tau3, double ln2, double ln3) {
+        double ratio = 0.0;
+        double derivative = 0.0;
+        if (k == 0.0) {
+            ratio = ln3 / ln2;
+            derivative = 2.0 * ln3 * (ln2 - ln3) / ln2;
+        } else {
+            const double a = -corehydro::numerics::expm1(-k * ln3);
+            const double b = -corehydro::numerics::expm1(-k * ln2);
+            ratio = a / b;
+            derivative =
+                2.0 * (ln3 * std::exp(-k * ln3) * b - ln2 * std::exp(-k * ln2) * a) / (b * b);
+        }
+        const double refined = k - (2.0 * ratio - 3.0 - tau3) / derivative;
+        return is_finite(refined) ? refined : k;
+    }
+
+    static double interior_quantile(double xi, double alpha, double kappa, double logarithm) {
+        const double product = kappa * logarithm;
+        const double unit_quantile =
+            product == -kInf
+                ? 1.0 / kappa
+                : distribution_numerics::scaled_exprel_product(1.0, -logarithm, product);
+        const double displacement =
+            product == -kInf
+                ? alpha / kappa
+                : distribution_numerics::scaled_exprel_product(alpha, -logarithm, product);
+        return std::isinf(displacement) && is_finite(unit_quantile)
+                   ? alpha * (xi / alpha + unit_quantile)
+                   : xi + displacement;
+    }
+
+    distribution_numerics::Constraints legacy_parameter_constraints(
+        const std::vector<double>& sample) const {
+        auto initials = parameters_from_linear_moments(data::linear_moments(sample));
+        std::vector<double> lowers(3, 0.0);
+        std::vector<double> uppers(3, 0.0);
+        if (initials[0] == 0.0) initials[0] = kDoubleMachineEpsilon;
+        const double loc_exp = std::ceil(std::log10(std::fabs(initials[0])) + 1.0);
+        lowers[0] = -std::pow(10.0, loc_exp);
+        uppers[0] = std::pow(10.0, loc_exp);
+        lowers[1] = kDoubleMachineEpsilon;
+        uppers[1] = std::pow(10.0, std::ceil(std::log10(std::fabs(initials[1])) + 1.0));
+        lowers[2] = -10.0;
+        uppers[2] = 10.0;
+        if (initials[2] <= lowers[2] || initials[2] >= uppers[2]) initials[2] = 0.0;
+        return {initials, lowers, uppers};
+    }
+
+    distribution_numerics::Constraints robust_parameter_constraints(
+        const std::vector<double>& sample) const {
+        const double normalization = distribution_numerics::initialization_scale(sample);
+        std::vector<double> normalized(sample.size());
+        for (std::size_t i = 0; i < sample.size(); ++i)
+            normalized[i] = sample[i] / normalization;
+        auto initials = parameters_from_linear_moments(data::linear_moments(normalized));
+        initials[0] *= normalization;
+        initials[1] *= normalization;
+        std::vector<double> lowers(3, 0.0);
+        std::vector<double> uppers(3, 0.0);
+        const auto [minimum_it, maximum_it] =
+            std::minmax_element(sample.begin(), sample.end());
+        distribution_numerics::location_parameter_bounds(
+            initials[0], initials[1], *minimum_it, *maximum_it, false, lowers[0], uppers[0]);
+        distribution_numerics::positive_parameter_bounds(initials[1], lowers[1], uppers[1]);
+        lowers[2] = -10.0;
+        uppers[2] = 10.0;
+        if (!is_finite(initials[2]) || initials[2] <= lowers[2] || initials[2] >= uppers[2])
+            initials[2] = 0.0;
+        return {initials, lowers, uppers};
+    }
+
     static double log_power_variance(double power) {
         const double first = math::special::log_gamma(1.0 + power);
         const double second = math::special::log_gamma(1.0 + 2.0 * power);
         return std::isinf(second) && second > 0.0
                    ? kInf
-                   : second + distribution_numerics::log1m_exp(2.0 * first - second);
+                   : second + corehydro::numerics::log1mexp(2.0 * first - second);
     }
 
     static double normalized_log_gamma_difference(double kappa, int order) {
@@ -477,8 +704,7 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
                                  ? std::pow(3.0, n) - 3.0 * std::pow(2.0, n) + 3.0
                                  : std::pow(4.0, n) - 4.0 * std::pow(3.0, n) +
                                        6.0 * std::pow(2.0, n) - 4.0;
-            sum += (n % 2 == 0 ? 1.0 : -1.0) *
-                   distribution_numerics::zeta_integer(n) * factor * power / n;
+            sum += (n % 2 == 0 ? 1.0 : -1.0) * math::special::zeta_integer(n) * factor * power / n;
             power *= kappa;
         }
         return sum;
@@ -488,7 +714,7 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
         const double k = kappa_;
         if (k == 0.0)
             return {kEuler, kPi / std::sqrt(6.0), 1.1395470994046487, 5.4};
-        const double logarithm = distribution_numerics::log_gamma_one_plus(k);
+        const double logarithm = math::special::log_gamma_one_plus(k);
         const double mean_value =
             -(logarithm / k) * distribution_numerics::exprel(logarithm);
         const double a = normalized_log_gamma_difference(k, 2);

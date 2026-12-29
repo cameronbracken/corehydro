@@ -1,6 +1,6 @@
-// ported from: Numerics/Distributions/Univariate/GeneralizedBeta.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/GeneralizedBeta.cs @ f97fb00
 //
-// The four-parameter (generalized) Beta distribution with shape parameters α, β and support
+// The four-parameter (generalized) Beta distribution with shape parameters alpha, beta and support
 // [min, max]. Logic mirrors the C# source method-for-method. The C# class derives only from
 // UnivariateDistributionBase and implements no estimation interfaces, so none are ported.
 // The static PERT(...) factory methods are consumed by the Pert distribution and are kept here.
@@ -30,21 +30,30 @@ namespace corehydro::numerics::distributions {
 
 class GeneralizedBeta : public UnivariateDistributionBase {
    public:
-    // Constructs a Beta distribution with α = β = 2, defined in the interval (0,1).
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
+    // Constructs a Beta distribution with alpha = beta = 2, defined in the interval (0,1).
     GeneralizedBeta() { set_parameters(2.0, 2.0, 0.0, 1.0); }
-    // Constructs a Beta distribution with the given α and β, defined in the interval (0,1).
+    // Constructs a Beta distribution with the given alpha and beta, defined in the interval (0,1).
     GeneralizedBeta(double alpha, double beta) { set_parameters(alpha, beta, 0.0, 1.0); }
-    // Constructs a Beta distribution with α, β and support [min, max].
+    // Constructs a Beta distribution with alpha, beta and support [min, max].
     GeneralizedBeta(double alpha, double beta, double min, double max) {
         set_parameters(alpha, beta, min, max);
     }
 
-    // Constructs a Beta distribution using the PERT estimation method (default scale λ = 4).
+    // Constructs a Beta distribution using the PERT estimation method (default scale lambda = 4).
     static GeneralizedBeta pert(double min, double mode, double max) {
         return pert(min, mode, max, 4.0);
     }
 
-    // Constructs a Beta distribution using the PERT estimation method with scale λ.
+    // Constructs a Beta distribution using the PERT estimation method with scale lambda.
     static GeneralizedBeta pert(double min, double mode, double max, double scale) {
         if (min > max)
             throw std::out_of_range("The maximum value must be greater than the minimum value.");
@@ -121,16 +130,19 @@ class GeneralizedBeta : public UnivariateDistributionBase {
     double maximum() const override { return max_; }
 
     // --- Distribution functions ---
-    double pdf(double x) const override {
+    double pdf(double x) const override { return std::exp(log_pdf(x)); }
+
+    double log_pdf(double x) const override {
         if (!parameters_valid_)
             throw std::invalid_argument("GeneralizedBeta: invalid parameters");
-        if (x < minimum() || x > maximum()) return 0.0;
-        if (min_ == max_) return 0.0;
-        double constant = 1.0 / math::special::beta::function(alpha_, beta_);
-        double z = (x - min_) / (max_ - min_);
-        double a = std::pow(z, alpha_ - 1.0);
-        double b = std::pow(1.0 - z, beta_ - 1.0);
-        return constant * a * b / (max_ - min_);
+        if (x < minimum() || x > maximum()) return -kInf;
+        if (min_ == max_) return -kInf;
+        const double range = max_ - min_;
+        const double log_beta = math::special::beta::log_function(alpha_, beta_);
+        // A unit shape contributes a factor of one, including at the matching endpoint.
+        const double a = alpha_ == 1.0 ? 0.0 : (alpha_ - 1.0) * std::log((x - min_) / range);
+        const double b = beta_ == 1.0 ? 0.0 : (beta_ - 1.0) * std::log((max_ - x) / range);
+        return a + b - log_beta - std::log(range);
     }
 
     double cdf(double x) const override {
@@ -143,8 +155,21 @@ class GeneralizedBeta : public UnivariateDistributionBase {
         return math::special::beta::incomplete(alpha_, beta_, z);
     }
 
+    double ccdf(double x) const override {
+        if (!parameters_valid_)
+            throw std::invalid_argument("GeneralizedBeta: invalid parameters");
+        if (min_ == max_) return 0.0;
+        if (x <= minimum()) return 1.0;
+        if (x >= maximum()) return 0.0;
+        const double z = (x - min_) / (max_ - min_);
+        if (z <= alpha_ / (alpha_ + beta_))
+            return 1.0 - math::special::beta::incomplete(alpha_, beta_, z);
+        const double w = (max_ - x) / (max_ - min_);
+        return math::special::beta::incomplete(beta_, alpha_, w);
+    }
+
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();

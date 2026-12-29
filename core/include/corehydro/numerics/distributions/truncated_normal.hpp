@@ -1,26 +1,45 @@
-// ported from: Numerics/Distributions/Univariate/TruncatedNormal.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/TruncatedNormal.cs @ f97fb00
 //
 // The Truncated Normal (Gaussian) distribution with parameters mu, sigma, min, max.
-// Uses the standard normal CDF/PDF (Normal.StandardCDF / StandardPDF / StandardZ in C#).
-// Logic mirrors the C# source method-for-method. Only IEstimation (MoM) is implemented.
-// ILinearMomentEstimation is not implemented (C# class does not implement it).
+// v2.3.0 sync (@ f97fb00): nested-Brent MethodOfMoments estimation (moment_parameters) with
+// constant-sample point mass & validate_sample(4), one-tail log-space evaluation
+// (update_standardized_bounds, tail_density_ratios, tail_quantile) whenever alpha > 0 ||
+// beta < 0 across moments/pdf/cdf/inverse_cdf, point-mass (min == max) handling,
+// IBootstrappable, and base vector overloads.
 #pragma once
-#include <string>
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "corehydro/numerics/data/statistics.hpp"
+#include "corehydro/numerics/distributions/base/distribution_numerics.hpp"
+#include "corehydro/numerics/distributions/base/i_bootstrappable.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
+#include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/math/optimization/brent_search.hpp"
+#include "corehydro/numerics/math/rootfinding/brent.hpp"
 #include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::distributions {
 
-class TruncatedNormal : public UnivariateDistributionBase, public IEstimation {
+class TruncatedNormal : public UnivariateDistributionBase,
+                        public IEstimation,
+                        public IBootstrappable {
    public:
-    // Default constructor: mu=0.5, sigma=0.2, min=0, max=1 (mirrors C# default)
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
+    // Default constructor: mu=0.5, sigma=0.2, min=0, max=1 (mirrors C# default).
     TruncatedNormal() { set_parameters(0.5, 0.2, 0.0, 1.0); }
     TruncatedNormal(double mean, double standard_deviation, double min_val, double max_val) {
         set_parameters(mean, standard_deviation, min_val, max_val);
@@ -31,6 +50,28 @@ class TruncatedNormal : public UnivariateDistributionBase, public IEstimation {
     double min_param() const { return min_; }
     double max_param() const { return max_; }
 
+    void set_mu(double value) {
+        parameters_valid_ = validate(value, sigma_, min_, max_);
+        mu_ = value;
+        update_standardized_bounds();
+    }
+    void set_sigma(double value) {
+        if (value < 1E-16 && !std::signbit(value)) value = 1E-16;
+        parameters_valid_ = validate(mu_, value, min_, max_);
+        sigma_ = value;
+        update_standardized_bounds();
+    }
+    void set_min(double value) {
+        parameters_valid_ = validate(mu_, sigma_, value, max_);
+        min_ = value;
+        update_standardized_bounds();
+    }
+    void set_max(double value) {
+        parameters_valid_ = validate(mu_, sigma_, min_, value);
+        max_ = value;
+        update_standardized_bounds();
+    }
+
     // --- Identity / parameters ---
     UnivariateDistributionType type() const override {
         return UnivariateDistributionType::TruncatedNormal;
@@ -39,32 +80,36 @@ class TruncatedNormal : public UnivariateDistributionBase, public IEstimation {
     std::vector<double> get_parameters() const override { return {mu_, sigma_, min_, max_}; }
 
     void set_parameters(double mean, double sigma, double min_val, double max_val) {
-        if (sigma < 1E-16 && std::signbit(sigma) == false) sigma = 1E-16;
+        if (sigma < 1E-16 && !std::signbit(sigma)) sigma = 1E-16;
         mu_ = mean;
         sigma_ = sigma;
         min_ = min_val;
         max_ = max_val;
-        parameters_valid_ = validate(mean, sigma, min_val, max_val);
+        parameters_valid_ = validate(mu_, sigma_, min_, max_);
+        update_standardized_bounds();
     }
-    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
+    void set_parameters(const std::vector<double>& p) override {
+        require_parameter_count(p);
         set_parameters(p[0], p[1], p[2], p[3]);
     }
 
     // --- Moments / support ---
     double mean() const override {
-        double alph = (min_ - mu_) / sigma_;
-        double bet = (max_ - mu_) / sigma_;
-        double Z = std_cdf(bet) - std_cdf(alph);
-        if (Z == 0.0) return mu_;
-        return mu_ + sigma_ * (std_pdf(alph) - std_pdf(bet)) / Z;
+        if (min_ == max_) return min_;
+        if (tail_ != 0) {
+            double ratio_alpha = 0.0, ratio_beta = 0.0;
+            tail_density_ratios(ratio_alpha, ratio_beta);
+            return mu_ + sigma_ * (ratio_alpha - ratio_beta);
+        }
+        if (z_ == 0.0) return mu_;
+        return mu_ + sigma_ * ((Normal::standard_pdf(alpha_) - Normal::standard_pdf(beta_)) / z_);
     }
 
     double median() const override {
-        double alph = (min_ - mu_) / sigma_;
-        double bet = (max_ - mu_) / sigma_;
-        double Z = std_cdf(bet) - std_cdf(alph);
-        if (Z == 0.0) return mu_;
-        return mu_ + sigma_ * std_z((std_cdf(alph) + std_cdf(bet)) / 2.0);
+        if (min_ == max_) return min_;
+        if (tail_ != 0) return tail_quantile(0.5);
+        if (z_ == 0.0) return mu_;
+        return mu_ + sigma_ * Normal::standard_z((cdf_alpha_ + Normal::standard_cdf(beta_)) / 2.0);
     }
 
     double mode() const override {
@@ -75,86 +120,103 @@ class TruncatedNormal : public UnivariateDistributionBase, public IEstimation {
     }
 
     double standard_deviation() const override {
-        double alph = (min_ - mu_) / sigma_;
-        double bet = (max_ - mu_) / sigma_;
-        double Z = std_cdf(bet) - std_cdf(alph);
-        if (Z == 0.0) return sigma_;
-        double term1 = (alph * std_pdf(alph) - bet * std_pdf(bet)) / Z;
-        double term2 = (std_pdf(alph) - std_pdf(bet)) / Z;
+        if (min_ == max_) return 0.0;
+        if (tail_ != 0) {
+            double ratio_alpha = 0.0, ratio_beta = 0.0;
+            tail_density_ratios(ratio_alpha, ratio_beta);
+            double diff = ratio_alpha - ratio_beta;
+            return std::sqrt(sigma_ * sigma_ *
+                             (1.0 + (alpha_ * ratio_alpha - beta_ * ratio_beta) - diff * diff));
+        }
+        if (z_ == 0.0) return sigma_;
+        double term1 = (alpha_ * Normal::standard_pdf(alpha_) - beta_ * Normal::standard_pdf(beta_)) / z_;
+        double term2 = (Normal::standard_pdf(alpha_) - Normal::standard_pdf(beta_)) / z_;
         return std::sqrt(sigma_ * sigma_ * (1.0 + term1 - term2 * term2));
     }
 
     // Skewness: Sugiura & Gomi 1985 formula
     double skewness() const override {
-        double K0 = (min_ - mu_) / sigma_;
-        double K1 = (max_ - mu_) / sigma_;
-        double Z = std_cdf(K1) - std_cdf(K0);
-        if (Z == 0.0) return 0.0;
-        double Z0 = std_pdf(K0) / Z;
-        double Z1 = std_pdf(K1) / Z;
-        double V = 1.0 - (K1 * Z1 - K0 * Z0) - (Z1 - Z0) * (Z1 - Z0);
-        return -(1.0 / std::pow(V, 1.5)) *
-               (2.0 * (Z1 - Z0) * (Z1 - Z0) * (Z1 - Z0) +
-                (3.0 * K1 * Z1 - 3.0 * K0 * Z0 - 1.0) * (Z1 - Z0) +
-                K1 * K1 * Z1 - K0 * K0 * Z0);
+        if (min_ == max_) return kNaN;
+        double k0 = (min_ - mu_) / sigma_;
+        double k1 = (max_ - mu_) / sigma_;
+        double z0 = 0.0, z1 = 0.0;
+        if (tail_ != 0) {
+            tail_density_ratios(z0, z1);
+        } else {
+            if (z_ == 0.0) return 0.0;
+            z0 = Normal::standard_pdf(k0) / z_;
+            z1 = Normal::standard_pdf(k1) / z_;
+        }
+        double dz = z1 - z0;
+        double v = 1.0 - (k1 * z1 - k0 * z0) - dz * dz;
+        return -(1.0 / std::pow(v, 1.5)) *
+               (2.0 * dz * dz * dz + (3.0 * k1 * z1 - 3.0 * k0 * z0 - 1.0) * dz +
+                k1 * k1 * z1 - k0 * k0 * z0);
     }
 
     // Kurtosis: Sugiura & Gomi 1985 formula
     double kurtosis() const override {
-        double K0 = (min_ - mu_) / sigma_;
-        double K1 = (max_ - mu_) / sigma_;
-        double Z = std_cdf(K1) - std_cdf(K0);
-        if (Z == 0.0) return 3.0;
-        double Z0 = std_pdf(K0) / Z;
-        double Z1 = std_pdf(K1) / Z;
-        double V = 1.0 - (K1 * Z1 - K0 * Z0) - (Z1 - Z0) * (Z1 - Z0);
-        return (1.0 / (V * V)) *
-               (-3.0 * std::pow(Z1 - Z0, 4) -
-                6.0 * (K1 * Z1 - K0 * Z0) * (Z1 - Z0) * (Z1 - Z0) -
-                2.0 * (Z1 - Z0) * (Z1 - Z0) -
-                4.0 * (K1 * K1 * Z1 - K0 * K0 * Z0) * (Z1 - Z0) -
-                3.0 * (K1 * Z1 - K0 * Z0) -
-                (K1 * K1 * K1 * Z1 - K0 * K0 * K0 * Z0) + 3.0);
+        if (min_ == max_) return kNaN;
+        double k0 = (min_ - mu_) / sigma_;
+        double k1 = (max_ - mu_) / sigma_;
+        double z0 = 0.0, z1 = 0.0;
+        if (tail_ != 0) {
+            tail_density_ratios(z0, z1);
+        } else {
+            if (z_ == 0.0) return 3.0;
+            z0 = Normal::standard_pdf(k0) / z_;
+            z1 = Normal::standard_pdf(k1) / z_;
+        }
+        double dz = z1 - z0;
+        double v = 1.0 - (k1 * z1 - k0 * z0) - dz * dz;
+        return (1.0 / (v * v)) *
+               (-3.0 * std::pow(dz, 4.0) - 6.0 * (k1 * z1 - k0 * z0) * dz * dz -
+                2.0 * dz * dz - 4.0 * (k1 * k1 * z1 - k0 * k0 * z0) * dz -
+                3.0 * (k1 * z1 - k0 * z0) - (k1 * k1 * k1 * z1 - k0 * k0 * k0 * z0) + 3.0);
     }
 
     double minimum() const override { return min_; }
     double maximum() const override { return max_; }
 
     // --- Distribution functions ---
-    // PDF(x) = StandardPDF((x-mu)/sigma) / (sigma * Z)
     double pdf(double x) const override {
-        if (x < min_ || x > max_) return 0.0;
-        double Xi = (x - mu_) / sigma_;
-        double alph = (min_ - mu_) / sigma_;
-        double bet = (max_ - mu_) / sigma_;
-        double Z = std_cdf(bet) - std_cdf(alph);
-        if (Z == 0.0) return std_pdf(Xi);
-        return std_pdf(Xi) / (sigma_ * Z);
+        if (!parameters_valid_) throw std::out_of_range("TruncatedNormal: invalid parameters");
+        if (x < minimum() || x > maximum()) return 0.0;
+        if (min_ == max_) return 1.0;
+        double xi = (x - mu_) / sigma_;
+        if (tail_ != 0) return std::exp(Normal::standard_log_pdf(xi) - log_z_) / sigma_;
+        if (z_ == 0.0) return Normal::standard_pdf(xi);
+        return Normal::standard_pdf(xi) / (sigma_ * z_);
     }
 
-    // CDF(x) = (Phi((x-mu)/sigma) - Phi(alpha)) / Z
     double cdf(double x) const override {
-        if (x <= min_) return 0.0;
-        if (x >= max_) return 1.0;
-        double Xi = (x - mu_) / sigma_;
-        double alph = (min_ - mu_) / sigma_;
-        double bet = (max_ - mu_) / sigma_;
-        double Z = std_cdf(bet) - std_cdf(alph);
-        if (Z == 0.0) return std_cdf(Xi);
-        return (std_cdf(Xi) - std_cdf(alph)) / Z;
+        if (!parameters_valid_) throw std::out_of_range("TruncatedNormal: invalid parameters");
+        if (min_ == max_) return x < min_ ? 0.0 : 1.0;
+        if (x <= minimum()) return 0.0;
+        if (x >= maximum()) return 1.0;
+        double xi = (x - mu_) / sigma_;
+        if (tail_ != 0) {
+            double log_tail = clamp(distribution_numerics::normal_log_cdf(tail_ > 0 ? -xi : xi),
+                                    log_tail_a_, log_tail_b_);
+            double log_mass =
+                tail_ > 0 ? distribution_numerics::log_difference(log_tail_b_, log_tail)
+                          : distribution_numerics::log_difference(log_tail, log_tail_a_);
+            return std::min(1.0, std::exp(log_mass - log_z_));
+        }
+        if (z_ == 0.0) return Normal::standard_cdf(xi);
+        return (Normal::standard_cdf(xi) - cdf_alpha_) / z_;
     }
 
-    // InverseCDF: mu + sigma * StandardZ(Phi(alpha) + p * Z)
     double inverse_cdf(double probability) const override {
         if (probability < 0.0 || probability > 1.0)
             throw std::out_of_range("probability must be between 0 and 1");
-        if (probability == 0.0) return min_;
-        if (probability == 1.0) return max_;
-        double alph = (min_ - mu_) / sigma_;
-        double bet = (max_ - mu_) / sigma_;
-        double Z = std_cdf(bet) - std_cdf(alph);
-        if (Z == 0.0) return mu_ + sigma_ * std_z(probability);
-        return mu_ + sigma_ * std_z(std_cdf(alph) + probability * Z);
+        if (probability == 0.0) return minimum();
+        if (probability == 1.0) return maximum();
+        if (!parameters_valid_) throw std::out_of_range("TruncatedNormal: invalid parameters");
+        if (min_ == max_) return min_;
+        if (tail_ != 0) return tail_quantile(probability);
+        if (z_ == 0.0) return mu_ + sigma_ * Normal::standard_z(probability);
+        return mu_ + sigma_ * Normal::standard_z(cdf_alpha_ + probability * z_);
     }
 
     // --- Parameter display names (X1; C# TruncatedNormal.cs ParametersToString col0 +
@@ -173,94 +235,189 @@ class TruncatedNormal : public UnivariateDistributionBase, public IEstimation {
     // --- Estimation ---
     void estimate(const std::vector<double>& sample, ParameterEstimationMethod method) override {
         if (method == ParameterEstimationMethod::MethodOfMoments) {
+            if (sample.size() >= 4 && is_finite(sample[0])) {
+                bool constant = true;
+                for (std::size_t i = 1; i < sample.size() && constant; ++i)
+                    constant = (sample[i] == sample[0]);
+                if (constant) {
+                    set_parameters(sample[0], 0.0, sample[0], sample[0]);
+                    return;
+                }
+            }
+            distribution_numerics::validate_sample(sample, 4);
             auto mom = data::product_moments(sample);
-            double mn = *std::min_element(sample.begin(), sample.end());
-            double mx = *std::max_element(sample.begin(), sample.end());
-            set_parameters(mom[0], mom[1], mn, mx);
+            double mn = data::minimum(sample);
+            double mx = data::maximum(sample);
+            set_parameters(moment_parameters(mom[0], mom[1], mn, mx));
         } else {
-            throw std::invalid_argument("TruncatedNormal only supports MethodOfMoments");
+            throw std::logic_error("TruncatedNormal only supports MethodOfMoments");
         }
     }
 
-    // --- Standard Normal helpers (mirrors C# Normal.StandardCDF / StandardPDF / StandardZ) ---
-    static double std_cdf(double x) {
-        return 0.5 * (1.0 + std::erf(x / kSqrt2));
+    std::unique_ptr<UnivariateDistributionBase> bootstrap(ParameterEstimationMethod method,
+                                                          int sample_size,
+                                                          int seed = -1) const override {
+        auto new_distribution = std::make_unique<TruncatedNormal>(mu_, sigma_, min_, max_);
+        auto sample = new_distribution->generate_random_values(sample_size, seed);
+        new_distribution->estimate(sample, method);
+        if (!new_distribution->parameters_valid())
+            throw std::runtime_error("Bootstrapped distribution parameters are invalid.");
+        return new_distribution;
     }
 
-    static double std_pdf(double x) {
-        return std::exp(-0.5 * x * x) / kSqrt2PI;
-    }
-
-    static double std_z(double p) {
-        return r8_normal_01_cdf_inverse(p);
-    }
+    // --- Standard Normal helpers (preserved for existing C++ callers) ---
+    static double std_cdf(double x) { return Normal::standard_cdf(x); }
+    static double std_pdf(double x) { return Normal::standard_pdf(x); }
+    static double std_z(double p) { return Normal::standard_z(p); }
 
    private:
+    static std::vector<double> moment_parameters(double mean_val, double standard_deviation,
+                                                 double min_val, double max_val) {
+        double center = min_val / 2.0 + max_val / 2.0;
+        double half = max_val / 2.0 - min_val / 2.0;
+        double target_mean = (mean_val - center) / half;
+        double target_sd = standard_deviation / half;
+        TruncatedNormal unit(target_mean, target_sd, -1.0, 1.0);
+        constexpr double kMaximumSigma = 10.0;
+
+        auto mean_residual = [&](double mu) {
+            unit.set_mu(mu);
+            return unit.mean() - target_mean;
+        };
+
+        auto mu_for_mean = [&](double sigma) {
+            unit.set_sigma(sigma);
+            double step = std::max(sigma, 1.0);
+            double lower = target_mean - step;
+            double upper = target_mean + step;
+            for (int i = 0; i < 2000 && mean_residual(lower) > 0.0; ++i) {
+                lower -= step;
+                step *= 2.0;
+            }
+            step = std::max(sigma, 1.0);
+            for (int i = 0; i < 2000 && mean_residual(upper) < 0.0; ++i) {
+                upper += step;
+                step *= 2.0;
+            }
+            return math::rootfinding::solve(
+                mean_residual, lower, upper, 1E-14 * std::max(1.0, std::fabs(target_mean)), 1000,
+                false);
+        };
+
+        auto sd_residual = [&](double log_sigma) {
+            double sigma = std::exp(log_sigma);
+            double mu = mu_for_mean(sigma);
+            unit.set_parameters(mu, sigma, -1.0, 1.0);
+            return unit.standard_deviation() - target_sd;
+        };
+
+        double log_lower = std::log(target_sd);
+        double log_upper = log_lower;
+        for (int i = 0; i < 100 && sd_residual(log_lower) > 0.0; ++i)
+            log_lower -= std::log(2.0);
+        double upper_residual = sd_residual(log_upper);
+        double log_max_sigma = std::log(kMaximumSigma);
+        while (upper_residual < 0.0 && log_upper < log_max_sigma) {
+            log_upper = std::min(log_upper + std::log(4.0), log_max_sigma);
+            upper_residual = sd_residual(log_upper);
+        }
+
+        double mu_unit = 0.0, sigma_unit = 0.0;
+        if (upper_residual >= 0.0) {
+            sigma_unit = std::exp(
+                math::rootfinding::solve(sd_residual, log_lower, log_upper, 1E-14, 1000, false));
+            mu_unit = mu_for_mean(sigma_unit);
+        } else {
+            sigma_unit = kMaximumSigma;
+            double matched = mu_for_mean(sigma_unit);
+            auto least_squares = [&](double mu) {
+                unit.set_parameters(mu, sigma_unit, -1.0, 1.0);
+                double dm = unit.mean() - target_mean;
+                double ds = unit.standard_deviation() - target_sd;
+                return dm * dm + ds * ds;
+            };
+            if (matched == 0.0) {
+                mu_unit = 0.0;
+            } else {
+                math::optimization::BrentSearch search(least_squares, std::min(matched, 0.0),
+                                                       std::max(matched, 0.0));
+                search.relative_tolerance = 1E-12;
+                search.compute_hessian = false;
+                search.record_traces = false;
+                search.minimize();
+                mu_unit = search.best_parameter_set().values[0];
+            }
+        }
+        return {center + half * mu_unit, half * sigma_unit, min_val, max_val};
+    }
+
+    void update_standardized_bounds() {
+        alpha_ = (min_ - mu_) / sigma_;
+        beta_ = (max_ - mu_) / sigma_;
+        cdf_alpha_ = Normal::standard_cdf(alpha_);
+        z_ = Normal::standard_cdf(beta_) - cdf_alpha_;
+        tail_ = alpha_ > 0.0 ? 1 : (beta_ < 0.0 ? -1 : 0);
+        if (tail_ == 0) return;
+        tail_a_ = tail_ > 0 ? -beta_ : alpha_;
+        tail_b_ = tail_ > 0 ? -alpha_ : beta_;
+        log_tail_a_ = distribution_numerics::normal_log_cdf(tail_a_);
+        log_tail_b_ = distribution_numerics::normal_log_cdf(tail_b_);
+        log_z_ = distribution_numerics::log_difference(log_tail_b_, log_tail_a_);
+        if (!(log_z_ > -kInf))
+            log_z_ = Normal::standard_log_pdf(tail_a_ / 2.0 + tail_b_ / 2.0) +
+                     std::log(tail_b_ - tail_a_);
+    }
+
+    void tail_density_ratios(double& ratio_alpha, double& ratio_beta) const {
+        ratio_alpha = std::exp(Normal::standard_log_pdf(alpha_) - log_z_);
+        ratio_beta = std::exp(Normal::standard_log_pdf(beta_) - log_z_);
+    }
+
+    double tail_quantile(double probability) const {
+        double q = tail_ > 0 ? 1.0 - probability : probability;
+        double complement = tail_ > 0 ? probability : 1.0 - probability;
+        double log_target =
+            q <= 0.5
+                ? distribution_numerics::log_sum(log_tail_a_, std::log(q) + log_z_)
+                : distribution_numerics::log_difference(
+                      log_tail_b_, std::min(std::log(complement) + log_z_, log_tail_b_));
+        log_target = clamp(log_target, log_tail_a_, log_tail_b_);
+        double u =
+            log_target > -700.0
+                ? Normal::standard_z(std::exp(log_target))
+                : math::rootfinding::solve(
+                      [log_target](double t) {
+                          return distribution_numerics::normal_log_cdf(t) - log_target;
+                      },
+                      tail_a_, tail_b_, 1E-15 * std::fabs(tail_b_), 1000, false);
+        u = clamp(u, tail_a_, tail_b_);
+        double x = mu_ + sigma_ * (tail_ > 0 ? -u : u);
+        return clamp(x, min_, max_);
+    }
+
     static bool validate(double mean, double sigma, double min_val, double max_val) {
         if (std::isnan(mean) || std::isinf(mean)) return false;
         if (std::isnan(sigma) || std::isinf(sigma) || sigma <= 0.0) return false;
-        if (std::isnan(min_val) || std::isnan(max_val) ||
-            std::isinf(min_val) || std::isinf(max_val) || min_val > max_val) return false;
+        if (std::isnan(min_val) || std::isnan(max_val) || std::isinf(min_val) ||
+            std::isinf(max_val) || min_val > max_val)
+            return false;
         return true;
-    }
-
-    // Wichura AS241 standard-normal quantile
-    static double r8_normal_01_cdf_inverse(double p) {
-        static const double a[8] = {3.3871328727963666080,    1.3314166789178437745e+2,
-                                     1.9715909503065514427e+3,  1.3731693765509461125e+4,
-                                     4.5921953931549871457e+4,  6.7265770927008700853e+4,
-                                     3.3430575583588128105e+4,  2.5090809287301226727e+3};
-        static const double b[8] = {1.0,                       4.2313330701600911252e+1,
-                                     6.8718700749205790830e+2,  5.3941960214247511077e+3,
-                                     2.1213794301586595867e+4,  3.9307895800092710610e+4,
-                                     2.8729085735721942674e+4,  5.2264952788528545610e+3};
-        static const double c[8] = {1.42343711074968357734,    4.63033784615654529590,
-                                     5.76949722146069140550,    3.64784832476320460504,
-                                     1.27045825245236838258,    2.41780725177450611770e-1,
-                                     2.27238449892691845833e-2, 7.74545014278341407640e-4};
-        static const double d[8] = {1.0,                       2.05319162663775882187,
-                                     1.67638483018380384940,    6.89767334985100004550e-1,
-                                     1.48103976427480074590e-1, 1.51986665636164571966e-2,
-                                     5.47593808499534494600e-4, 1.05075007164441684324e-9};
-        static const double e[8] = {6.65790464350110377720,    5.46378491116411436990,
-                                     1.78482653991729133580,    2.96560571828504891230e-1,
-                                     2.65321895265761230930e-2, 1.24266094738807843860e-3,
-                                     2.71155556874348757815e-5, 2.01033439929228813265e-7};
-        static const double f[8] = {1.0,                       5.99832206555887937690e-1,
-                                     1.36929880922735805310e-1, 1.48753612908506148525e-2,
-                                     7.86869131145613259100e-4, 1.84631831751005468180e-5,
-                                     1.42151175831644588870e-7, 2.04426310338993978564e-15};
-        if (p <= 0.0) return -kInf;
-        if (p >= 1.0) return kInf;
-        auto poly = [](const double* coeffs, int n, double x) {
-            double v = 0.0;
-            for (int i = n - 1; 0 <= i; --i) v = v * x + coeffs[i];
-            return v;
-        };
-        double q = p - 0.5;
-        double r, value;
-        if (std::fabs(q) <= 0.425) {
-            r = 0.180625 - q * q;
-            value = q * poly(a, 8, r) / poly(b, 8, r);
-        } else {
-            r = q < 0.0 ? p : 1.0 - p;
-            r = std::sqrt(-std::log(r));
-            if (r <= 5.0) {
-                r -= 1.6;
-                value = poly(c, 8, r) / poly(d, 8, r);
-            } else {
-                r -= 5.0;
-                value = poly(e, 8, r) / poly(f, 8, r);
-            }
-            if (q < 0.0) value = -value;
-        }
-        return value;
     }
 
     double mu_ = 0.5;
     double sigma_ = 0.2;
     double min_ = 0.0;
     double max_ = 1.0;
+    double alpha_ = 0.0;
+    double beta_ = 0.0;
+    double cdf_alpha_ = 0.0;
+    double z_ = 1.0;
+    int tail_ = 0;
+    double tail_a_ = 0.0;
+    double tail_b_ = 0.0;
+    double log_tail_a_ = 0.0;
+    double log_tail_b_ = 0.0;
+    double log_z_ = 0.0;
 };
 
 }  // namespace corehydro::numerics::distributions

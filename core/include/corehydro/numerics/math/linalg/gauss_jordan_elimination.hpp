@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Linear Algebra/GaussJordanElimination.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Linear Algebra/GaussJordanElimination.cs @ f97fb00
 //
 // Gauss-Jordan elimination with full (row and column) pivoting, transcribed verbatim from
 // the Numerical Recipes-style C# static `Solve(ref Matrix A, ref Matrix B)`: on return, `A`
@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "corehydro/numerics/math/linalg/matrix.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::math::linalg {
 
@@ -24,9 +25,16 @@ namespace corehydro::numerics::math::linalg {
 // `throw new Exception("Singular matrix")`).
 inline void gauss_jordan_solve(Matrix& a, Matrix& b) {
     if (!a.is_square())
-        throw std::out_of_range("Matrix A must be square for Gauss-Jordan elimination.");
+        throw std::out_of_range("The matrix A must be square.");
     if (b.number_of_rows() != a.number_of_rows())
-        throw std::out_of_range("Matrix B must have the same number of rows as matrix A.");
+        throw std::out_of_range("The matrix B must have the same number of rows as A.");
+    // A NaN never wins the pivot comparison, so it would leave a stale pivot; reject up front.
+    for (int r = 0; r < a.number_of_rows(); ++r) {
+        for (int c = 0; c < a.number_of_columns(); ++c) {
+            if (!corehydro::numerics::is_finite(a(r, c)))
+                throw std::invalid_argument("The matrix A must contain only finite entries.");
+        }
+    }
     int n = a.number_of_rows();
     int m = b.number_of_columns();
     int icol = 0;

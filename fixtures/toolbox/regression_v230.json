@@ -1,0 +1,221 @@
+{
+  "kind": "toolbox",
+  "group": "regression",
+  "source": "Numerics/Data/Regression/LinearRegression.cs (zero-census-failure risk coverage: leverage 1 + h_0 prediction intervals far from sample centroid); curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "cases": [
+    {
+      "name": "prediction_intervals_high_leverage_simple",
+      "data": [
+        [
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          7.0,
+          8.0,
+          9.0,
+          10.0
+        ],
+        [
+          2.8,
+          5.1,
+          6.7,
+          9.3,
+          10.6,
+          13.4,
+          14.8,
+          17.2,
+          18.9,
+          21.5
+        ],
+        [
+          5.5,
+          15.0,
+          -5.0
+        ]
+      ],
+      "options": {
+        "rows": 10,
+        "columns": 1,
+        "predict_rows": 3,
+        "intercept": true,
+        "alpha": 0.05
+      },
+      "assertions": [
+        {
+          "method": "prediction_intervals",
+          "expected": 3,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": 3,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": 11.291958582125153,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": 12.768041417874846,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 1
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": 12.03,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 2
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": 30.37344805417592,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 3
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": 32.45806709733925,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 4
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": 31.41575757575759,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 5
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": -10.494750793737932,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 6
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": -8.29797647898937,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 7
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": -9.39636363636365,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 8
+        }
+      ]
+    },
+    {
+      "name": "prediction_intervals_high_leverage_multiple",
+      "data": [
+        [
+          1.0,
+          0.5,
+          2.0,
+          -0.3,
+          3.0,
+          1.1,
+          4.0,
+          -0.8,
+          5.0,
+          0.2,
+          6.0,
+          1.5,
+          7.0,
+          -1.0,
+          8.0,
+          0.7,
+          9.0,
+          -0.4,
+          10.0,
+          1.3
+        ],
+        [
+          3.1,
+          4.2,
+          7.8,
+          6.9,
+          10.5,
+          14.2,
+          12.1,
+          17.5,
+          17.9,
+          22.8
+        ],
+        [
+          5.5,
+          0.2,
+          16.0,
+          4.0
+        ]
+      ],
+      "options": {
+        "rows": 10,
+        "columns": 2,
+        "predict_rows": 2,
+        "intercept": true,
+        "alpha": 0.1
+      },
+      "assertions": [
+        {
+          "method": "prediction_intervals",
+          "expected": 10.802799979526414,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": 12.338435139261815,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 1
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": 11.570617559394115,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 2
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": 37.40153124125388,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 3
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": 40.36069009008075,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 4
+        },
+        {
+          "method": "prediction_intervals",
+          "expected": 38.881110665667315,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 5
+        }
+      ]
+    }
+  ]
+}

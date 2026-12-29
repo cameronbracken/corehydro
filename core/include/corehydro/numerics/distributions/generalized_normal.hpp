@@ -1,8 +1,8 @@
-// ported from: Numerics/Distributions/Univariate/GeneralizedNormal.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/GeneralizedNormal.cs @ f97fb00
 //
-// The Generalized Normal distribution (LogNormal-3), parameterized by location ξ (Xi),
-// scale α (Alpha), and shape κ (Kappa). κ→0 is the plain Normal; κ < 0 is bounded below at
-// ξ + α/κ; κ > 0 is bounded above at the same point.
+// The Generalized Normal distribution (LogNormal-3), parameterized by location xi (Xi),
+// scale alpha (Alpha), and shape kappa (Kappa). kappa->0 is the plain Normal; kappa < 0 is bounded below at
+// xi + alpha/kappa; kappa > 0 is bounded above at the same point.
 //
 // Structurally the closest kin to generalized_extreme_value.hpp and generalized_logistic.hpp
 // (same three parameters, same interface set, same L-moment/MLE shape), and this file mirrors
@@ -45,6 +45,15 @@ class GeneralizedNormal : public UnivariateDistributionBase,
                           public IStandardError,
                           public IBootstrappable {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     // Location 100, scale 10, shape 0 (C# GeneralizedNormal(), line 26).
     GeneralizedNormal() { set_parameters(100.0, 10.0, 0.0); }
 
@@ -108,13 +117,13 @@ class GeneralizedNormal : public UnivariateDistributionBase,
         return u_[3];
     }
 
-    // C# Minimum (line 222): unbounded below unless κ < -NearZero.
+    // C# Minimum (line 222): unbounded below unless kappa < -NearZero.
     double minimum() const override {
         if (kappa_ >= 0.0) return -kInf;
         return finite_shape_endpoint();
     }
 
-    // C# Maximum (line 238): unbounded above unless κ > NearZero.
+    // C# Maximum (line 238): unbounded above unless kappa > NearZero.
     double maximum() const override {
         if (kappa_ <= 0.0) return kInf;
         return finite_shape_endpoint();
@@ -166,8 +175,8 @@ class GeneralizedNormal : public UnivariateDistributionBase,
         set_parameters(p[0], p[1], p[2]);
     }
 
-    // C# ValidateParameters(double, double, double, bool) (line 322): ξ and κ must be numbers,
-    // α must be positive. The C# `throwException` flag and the returned exception object
+    // C# ValidateParameters(double, double, double, bool) (line 322): xi and kappa must be numbers,
+    // alpha must be positive. The C# `throwException` flag and the returned exception object
     // collapse to a bool here, matching every sibling port; the throwing call sites below
     // raise std::invalid_argument instead.
     static bool validate(double location, double scale, double shape) {
@@ -177,8 +186,8 @@ class GeneralizedNormal : public UnivariateDistributionBase,
         return true;
     }
 
-    // C# ParametersFromLinearMoments (line 351): Hosking's rational approximation for κ, then
-    // α and ξ in closed form. Coefficients transcribed exactly from the C# source.
+    // C# ParametersFromLinearMoments (line 351): Hosking's rational approximation for kappa, then
+    // alpha and xi in closed form. Coefficients transcribed exactly from the C# source.
     std::vector<double> parameters_from_linear_moments(
         const std::vector<double>& moments) const override {
         if (moments.size() < 3 || !std::isfinite(moments[0]) ||

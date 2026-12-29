@@ -1,14 +1,15 @@
-// ported from: Numerics/Distributions/Univariate/InverseGamma.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/InverseGamma.cs @ f97fb00
 //
-// Inverse-Gamma distribution with scale β (beta) and shape α (alpha). Logic mirrors
+// Inverse-Gamma distribution with scale beta and shape alpha. Logic mirrors
 // the C# source method-for-method. No estimation interfaces are implemented upstream.
-// CDF = UpperIncomplete(α, β/x); InverseCDF = β / InverseUpperIncomplete(α, p).
+// CDF = UpperIncomplete(alpha, beta/x); InverseCDF = beta / InverseUpperIncomplete(alpha, p).
 #pragma once
 #include <string>
 #include <cmath>
 #include <stdexcept>
 #include <vector>
 
+#include "corehydro/numerics/distributions/base/gamma_distribution_numerics.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/math/special/gamma.hpp"
 #include "corehydro/numerics/tools.hpp"
@@ -19,7 +20,16 @@ namespace sf_ig = corehydro::numerics::math::special;
 
 class InverseGamma : public UnivariateDistributionBase {
    public:
-    // Constructs an Inverse-Gamma distribution with scale β = 0.5 and shape α = 2.
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
+    // Constructs an Inverse-Gamma distribution with scale beta = 0.5 and shape alpha = 2.
     InverseGamma() { set_parameters(0.5, 2.0); }
 
     // Constructs an Inverse-Gamma distribution with given scale and shape.
@@ -73,10 +83,19 @@ class InverseGamma : public UnivariateDistributionBase {
     // --- Distribution functions ---
     double pdf(double x) const override {
         if (!parameters_valid_) throw std::invalid_argument("InverseGamma: invalid parameters");
-        if (x < minimum() || x > maximum()) return 0.0;
-        if (x == 0.0) return std::numeric_limits<double>::quiet_NaN();
-        return std::pow(beta_, alpha_) / sf_ig::function(alpha_)
-               * std::pow(x, -alpha_ - 1.0) * std::exp(-beta_ / x);
+        return std::exp(log_pdf(x));
+    }
+
+    double log_pdf(double x) const override {
+        if (!parameters_valid_) throw std::invalid_argument("InverseGamma: invalid parameters");
+        if (x <= minimum() || x == kInf) return -kInf;
+        const double y = beta_ / x;
+        if (y == kInf) return -kInf;
+        // When beta / x underflows, exp(-beta / x) is one and the power-law tail remains.
+        if (y == 0.0)
+            return alpha_ * std::log(beta_) - sf_ig::log_gamma(alpha_) -
+                   (alpha_ + 1.0) * std::log(x);
+        return distribution_numerics::gamma_log_density(alpha_, y) + std::log(y) - std::log(x);
     }
 
     double cdf(double x) const override {
@@ -86,8 +105,30 @@ class InverseGamma : public UnivariateDistributionBase {
         return sf_ig::upper_incomplete(alpha_, beta_ / x);
     }
 
+    double log_cdf(double x) const override {
+        if (!parameters_valid_) throw std::invalid_argument("InverseGamma: invalid parameters");
+        if (x <= minimum()) return -kInf;
+        if (x >= maximum()) return 0.0;
+        const double y = beta_ / x;
+        return y == 0.0 ? corehydro::numerics::log1mexp(log_ccdf(x))
+                        : distribution_numerics::gamma_log_survival(alpha_, y);
+    }
+
+    double ccdf(double x) const override { return std::exp(log_ccdf(x)); }
+
+    double log_ccdf(double x) const override {
+        if (!parameters_valid_) throw std::invalid_argument("InverseGamma: invalid parameters");
+        if (x <= minimum()) return 0.0;
+        if (x >= maximum()) return -kInf;
+        const double y = beta_ / x;
+        // When beta / x underflows, P(alpha, y) = y^alpha / Gamma(alpha + 1).
+        return y == 0.0 ? alpha_ * (std::log(beta_) - std::log(x)) -
+                              sf_ig::log_gamma_one_plus(alpha_)
+                        : distribution_numerics::gamma_log_cdf(alpha_, y);
+    }
+
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();

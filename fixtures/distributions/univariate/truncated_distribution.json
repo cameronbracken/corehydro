@@ -44,9 +44,9 @@
         { "method": "mean",     "args": [], "expected": 0.5000000000000003,     "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump" },
         { "method": "median",   "args": [], "expected": 0.5,     "mode": "abs", "tol": 1e-4 },
         { "method": "mode",     "args": [], "expected": 0.4999999999999999,     "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump" },
-        { "method": "sd",       "args": [], "expected": 0.19091944320518664,    "mode": "rel", "tol": 1e-12, "source": "curated via oracle_emitter --dump" },
+        { "method": "sd",       "args": [], "expected": 0.19091949726891613,    "mode": "rel", "tol": 1e-12, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)" },
         { "method": "skewness", "args": [], "expected": -6.369037242048847e-15, "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump" },
-        { "method": "kurtosis", "args": [], "expected": 2.6241978216496076,     "mode": "rel", "tol": 1e-12, "source": "curated via oracle_emitter --dump" },
+        { "method": "kurtosis", "args": [], "expected": 2.6242201609275848,     "mode": "rel", "tol": 1e-12, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)" },
         { "method": "minimum",  "args": [], "expected": 0, "mode": "equal" },
         { "method": "maximum",  "args": [], "expected": 1, "mode": "equal" },
         { "method": "parameters_valid", "args": [], "expected": true, "mode": "bool" }

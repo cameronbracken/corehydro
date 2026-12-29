@@ -1,0 +1,1013 @@
+{
+  "kind": "toolbox",
+  "group": "regional",
+  "source": "Numerics/Distributions/Regional/{RegionalData,RegionalGrowthCurve,RegionalHomogeneityTest}.cs; Cascades dataset from Test_RegionalLmomRFAOracle.cs, curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "datasets": {
+    "cascades_n": [
+      98,
+      59,
+      90,
+      61,
+      65,
+      86,
+      78,
+      72,
+      67,
+      99,
+      49,
+      61,
+      69,
+      73,
+      70,
+      66,
+      59,
+      74,
+      82
+    ],
+    "cascades_mean": [
+      19.685,
+      62.58,
+      40.852,
+      46.045,
+      45.021,
+      31.042,
+      80.143,
+      41.305,
+      30.585,
+      32.932,
+      17.56,
+      69.518,
+      47.653,
+      102.501,
+      52.413,
+      79.696,
+      44.643,
+      58.655,
+      39.024
+    ],
+    "cascades_lcv": [
+      0.1209,
+      0.0915,
+      0.1124,
+      0.1032,
+      0.0967,
+      0.1328,
+      0.1008,
+      0.1143,
+      0.1107,
+      0.1179,
+      0.1308,
+      0.1119,
+      0.1018,
+      0.1025,
+      0.1054,
+      0.1174,
+      0.1115,
+      0.1003,
+      0.1046
+    ],
+    "cascades_t3": [
+      0.0488,
+      0.0105,
+      0.0614,
+      0.0417,
+      -0.0134,
+      -0.0176,
+      0.0943,
+      0.0555,
+      0.0478,
+      0.0492,
+      0.094,
+      -0.0429,
+      0.0435,
+      0.0182,
+      -0.0224,
+      0.0124,
+      -0.0346,
+      0.0446,
+      0.0128
+    ],
+    "cascades_t4": [
+      0.1433,
+      0.1569,
+      0.1541,
+      0.1429,
+      0.1568,
+      0.1206,
+      0.1967,
+      0.121,
+      0.1371,
+      0.09,
+      0.1273,
+      0.0927,
+      0.1446,
+      0.1047,
+      0.1664,
+      0.1317,
+      0.1032,
+      0.145,
+      0.1583
+    ],
+    "cascades_t5": [
+      -0.0004,
+      0.002,
+      -0.0058,
+      -0.0022,
+      0.0173,
+      0.0235,
+      0.0856,
+      0.0487,
+      0.0316,
+      0.0225,
+      0.0352,
+      -0.0061,
+      -0.0056,
+      -0.0221,
+      0.0035,
+      -0.0176,
+      0.0083,
+      -0.0379,
+      0.0443
+    ],
+    "raw_site1": [
+      112.0,
+      95.4,
+      140.2,
+      128.5,
+      87.3,
+      155.1,
+      103.8,
+      119.0,
+      162.4,
+      98.7,
+      134.6,
+      121.2,
+      145.9,
+      108.3,
+      116.5
+    ],
+    "raw_site2": [
+      210.5,
+      185.0,
+      245.3,
+      "nan",
+      198.2,
+      275.8,
+      222.4,
+      190.1,
+      260.0,
+      205.7,
+      238.9,
+      215.6,
+      250.2,
+      230.4,
+      195.8,
+      241.0
+    ],
+    "raw_site3": [
+      65.2,
+      58.1,
+      79.4,
+      71.0,
+      62.5,
+      88.3,
+      68.9,
+      74.2,
+      92.1,
+      60.4,
+      77.6,
+      69.8,
+      82.5,
+      64.0
+    ],
+    "raw_site4": [
+      310.0,
+      280.4,
+      365.2,
+      330.8,
+      295.1,
+      412.6,
+      305.9,
+      345.0,
+      390.3,
+      290.7,
+      355.4,
+      318.2,
+      372.8,
+      302.5,
+      338.1,
+      326.0,
+      349.5
+    ],
+    "raw_site5": [
+      150.0,
+      138.2,
+      182.5,
+      165.0,
+      142.8,
+      210.3,
+      156.4,
+      172.9,
+      198.0,
+      145.5,
+      178.1,
+      160.2,
+      188.7
+    ]
+  },
+  "cases": [
+    {
+      "name": "raw_samples_summary_and_sites",
+      "data": [
+        "raw_site1",
+        "raw_site2",
+        "raw_site3",
+        "raw_site4",
+        "raw_site5"
+      ],
+      "options": {
+        "names": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5"
+        ],
+        "significance": 0.1
+      },
+      "assertions": [
+        {
+          "method": "regional_summary",
+          "expected": 5,
+          "mode": "equal",
+          "label": "n_sites"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 74,
+          "mode": "equal",
+          "label": "total_n"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 1,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "regional_l1"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 0.08103612379503597,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "regional_t"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 0.10510186860501762,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "regional_t3"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 0.059451423900273394,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "regional_t4"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 0.029859686397053924,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "regional_t5"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 1.333,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "discordancy_critical_value"
+        },
+        {
+          "method": "regional_sites",
+          "expected": 5,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "regional_sites",
+          "expected": 7,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "regional_sites",
+          "expected": 15,
+          "mode": "equal",
+          "index": 7
+        },
+        {
+          "method": "regional_sites",
+          "expected": 121.92666666666668,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 1
+        },
+        {
+          "method": "regional_sites",
+          "expected": 1.309826240133983,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 6
+        },
+        {
+          "method": "regional_sites",
+          "expected": 0.7046450976313537,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 20
+        }
+      ]
+    },
+    {
+      "name": "raw_samples_gev_quantiles",
+      "data": [
+        "raw_site1",
+        "raw_site2",
+        "raw_site3",
+        "raw_site4",
+        "raw_site5"
+      ],
+      "options": {
+        "family": "gev",
+        "probabilities": [
+          0.5,
+          0.9,
+          0.99
+        ]
+      },
+      "assertions": [
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.9383258496445009,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "location"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.12753891852563926,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "scale"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.1035142757790982,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "shape"
+        },
+        {
+          "method": "regional_growth_factors",
+          "expected": 0.9841948892571746,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "regional_growth_factors",
+          "expected": 1.4051020017055733,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 2
+        },
+        {
+          "method": "regional_site_quantiles",
+          "expected": 5,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "regional_site_quantiles",
+          "expected": 3,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "regional_site_quantiles",
+          "expected": 119.99960219749644,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "regional_site_quantiles",
+          "expected": 236.55432622560136,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 14
+        }
+      ]
+    },
+    {
+      "name": "cascades_summary_and_discordancy",
+      "data": [
+        "cascades_n",
+        "cascades_mean",
+        "cascades_lcv",
+        "cascades_t3",
+        "cascades_t4",
+        "cascades_t5"
+      ],
+      "options": {
+        "from_moments": true,
+        "significance": 0.05
+      },
+      "assertions": [
+        {
+          "method": "regional_summary",
+          "expected": 19,
+          "mode": "equal",
+          "label": "n_sites"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 1378,
+          "mode": "equal",
+          "label": "total_n"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 0.11029847605224963,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "regional_t"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 0.027859216255442666,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "regional_t3"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 0.13661306240928883,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "regional_t4"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 0.012227939042089986,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "regional_t5"
+        },
+        {
+          "method": "regional_summary",
+          "expected": 4,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "discordancy_critical_value"
+        },
+        {
+          "method": "regional_sites",
+          "expected": 0.5974991586472593,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 6
+        },
+        {
+          "method": "regional_sites",
+          "expected": 2.633537184631208,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 41
+        },
+        {
+          "method": "regional_sites",
+          "expected": 0.3758138233865566,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 132
+        }
+      ]
+    },
+    {
+      "name": "cascades_growth_glo",
+      "data": [
+        "cascades_n",
+        "cascades_mean",
+        "cascades_lcv",
+        "cascades_t3",
+        "cascades_t4"
+      ],
+      "options": {
+        "from_moments": true,
+        "family": "glo",
+        "probabilities": [
+          0.05,
+          0.5,
+          0.95,
+          0.99
+        ]
+      },
+      "assertions": [
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.9949473343350704,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "location"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.1101577127468239,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "scale"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": -0.027859216255442666,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "shape"
+        },
+        {
+          "method": "regional_growth_factors",
+          "expected": 0.6835415408272342,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "regional_growth_factors",
+          "expected": 0.9949473343350704,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "regional_growth_factors",
+          "expected": 1.3329746224229628,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "regional_growth_factors",
+          "expected": 1.5349634035844346,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "name": "cascades_growth_gev",
+      "data": [
+        "cascades_n",
+        "cascades_mean",
+        "cascades_lcv",
+        "cascades_t3",
+        "cascades_t4"
+      ],
+      "options": {
+        "from_moments": true,
+        "family": "gev",
+        "probabilities": [
+          0.1,
+          0.5,
+          0.9,
+          0.99
+        ]
+      },
+      "assertions": [
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.9270387499855614,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "location"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.18950151548410113,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "scale"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.23436534939759043,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "shape"
+        },
+        {
+          "method": "regional_growth_factors",
+          "expected": 0.7524837832253635,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "regional_growth_factors",
+          "expected": 1.4605061121604903,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "name": "cascades_growth_gno",
+      "data": [
+        "cascades_n",
+        "cascades_mean",
+        "cascades_lcv",
+        "cascades_t3",
+        "cascades_t4"
+      ],
+      "options": {
+        "from_moments": true,
+        "family": "gno",
+        "probabilities": [
+          0.1,
+          0.5,
+          0.99
+        ]
+      },
+      "assertions": [
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.9944285180997218,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "location"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.1952342112449996,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "scale"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": -0.05702845967572791,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "shape"
+        },
+        {
+          "method": "regional_growth_factors",
+          "expected": 1.4801166919560278,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        }
+      ]
+    },
+    {
+      "name": "cascades_growth_pe3",
+      "data": [
+        "cascades_n",
+        "cascades_mean",
+        "cascades_lcv",
+        "cascades_t3",
+        "cascades_t4"
+      ],
+      "options": {
+        "from_moments": true,
+        "family": "pe3",
+        "probabilities": [
+          0.1,
+          0.5,
+          0.99
+        ]
+      },
+      "assertions": [
+        {
+          "method": "regional_growth_parameters",
+          "expected": 1,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "mean"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.19567766379778195,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "sd"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.17099074231072695,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "skew"
+        },
+        {
+          "method": "regional_growth_factors",
+          "expected": 1.4796546686911438,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        }
+      ]
+    },
+    {
+      "name": "cascades_growth_gpa",
+      "data": [
+        "cascades_n",
+        "cascades_mean",
+        "cascades_lcv",
+        "cascades_t3",
+        "cascades_t4"
+      ],
+      "options": {
+        "from_moments": true,
+        "family": "gpa",
+        "probabilities": [
+          0.1,
+          0.5,
+          0.99
+        ]
+      },
+      "assertions": [
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.6810627429561391,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "location"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.6032964634154808,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "scale"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.8915835327840496,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "shape"
+        },
+        {
+          "method": "regional_growth_factors",
+          "expected": 1.3465718741365698,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        }
+      ]
+    },
+    {
+      "name": "cascades_growth_kappa_four_and_single_site",
+      "data": [],
+      "options": {
+        "family": "kappa_four",
+        "l_cv": 0.11029847605224963,
+        "tau3": 0.02785921625544267,
+        "tau4": 0.13661306240928883,
+        "probabilities": [
+          0.5,
+          0.9,
+          0.99
+        ],
+        "site_mean": 50.0
+      },
+      "assertions": [
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.9541619665971114,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "location"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.15327105718386028,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "scale"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": 0.12359467971154683,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "shape_k"
+        },
+        {
+          "method": "regional_growth_parameters",
+          "expected": -0.295491469403066,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "shape_h"
+        },
+        {
+          "method": "regional_growth_factors",
+          "expected": 1.4918146288204972,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 2
+        },
+        {
+          "method": "regional_site_quantiles",
+          "expected": 49.68642986729735,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "regional_site_quantiles",
+          "expected": 74.59073144102486,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 2
+        }
+      ]
+    },
+    {
+      "name": "cascades_homogeneity_seeded",
+      "data": [
+        "cascades_n",
+        "cascades_mean",
+        "cascades_lcv",
+        "cascades_t3",
+        "cascades_t4",
+        "cascades_t5"
+      ],
+      "options": {
+        "from_moments": true,
+        "simulations": 100,
+        "seed": 12345,
+        "critical_value": 1.64
+      },
+      "assertions": [
+        {
+          "method": "regional_homogeneity",
+          "expected": 0.48101549657574183,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "h1"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": -1.3516693499020629,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "h2"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": -2.202672323054627,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "h3"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0.010438443057687518,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "observed_v1"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0.03392299189640255,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "observed_v2"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0.04046829422721754,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "observed_v3"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0.9541619665971114,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "kappa_xi"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0.15327105718386028,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "kappa_alpha"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0.12359467971154683,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "kappa_k"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": -0.295491469403066,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "kappa_h"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0,
+          "mode": "equal",
+          "label": "is_glo_parent"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0.0004144911025218967,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "tau4_bias"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0.007823308224642028,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "tau4_sd"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 3.9772017678999703,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "z_glo"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": -3.221186768696241,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "z_gev"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": -1.6600434498007883,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "z_gno"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": -1.7086935634119222,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "z_pe3"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": -16.602409410044203,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "z_gpa"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0.1673134466086396,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "tau4_glo"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0.11099823436611755,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "tau4_gev"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0,
+          "mode": "equal",
+          "label": "acceptable_gno"
+        },
+        {
+          "method": "regional_homogeneity",
+          "expected": 0,
+          "mode": "equal",
+          "label": "acceptable_gpa"
+        }
+      ]
+    }
+  ]
+}

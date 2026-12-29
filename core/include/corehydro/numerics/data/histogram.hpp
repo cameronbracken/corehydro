@@ -1,4 +1,7 @@
-// ported from: Numerics/Data/Statistics/Histogram.cs @ 7e8e8d1
+// ported from: Numerics/Data/Statistics/Histogram.cs @ f97fb00
+//
+// v2.3.0 sync (@ f97fb00): fixed median() to use `double half_total = total / 2.0` instead
+// of integer division truncation `total / 2` (which stopped one count early for odd totals).
 //
 // Bins a sample into a Histogram, used by ParameterResults to summarize MCMC posterior
 // draws. Ports the full public surface except the internal deserialization ctor (took
@@ -123,7 +126,9 @@ class Histogram {
         int total = 0;
         for (const auto& b : bins_) total += b.frequency;
         if (total == 0) return std::numeric_limits<double>::quiet_NaN();
-        int half_total = total / 2;
+        // The median bin holds the (n/2)-th count for even n and the ((n+1)/2)-th for odd n;
+        // truncating n/2 to an integer stopped one count early for odd n.
+        double half_total = static_cast<double>(total) / 2.0;
         std::size_t m = 0;
         int v = 0;
         while (m < bins_.size()) {

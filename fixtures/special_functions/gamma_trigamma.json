@@ -2,12 +2,12 @@
   "kind": "special_function",
   "target": "Gamma.trigamma",
   "source": "Numerics/Mathematics/Special Functions/Gamma.cs",
-  "reference": "Numerics @ a2c4dbf; Gamma.Trigamma — algorithm AS121. Oracle values from Test_Gamma.cs Test_Trigamma + dotnet run.",
+  "reference": "Numerics v2.3.0 (@ f97fb00); Gamma.Trigamma — algorithm AS121. Oracle values from Test_Gamma.cs Test_Trigamma + dotnet run.",
   "cases": [
     {
       "name": "trigamma_1p0",
       "args": [1.0],
-      "assertions": [ { "method": "value", "expected": 1.6449340654732836, "mode": "abs", "tol": 1e-12 } ]
+      "assertions": [ { "method": "value", "expected": 1.6449340668482264, "mode": "abs", "tol": 1e-12 } ]
     },
     {
       "name": "trigamma_1p2_from_test",
@@ -32,7 +32,7 @@
     {
       "name": "trigamma_2p0",
       "args": [2.0],
-      "assertions": [ { "method": "value", "expected": 0.64493406547328358, "mode": "abs", "tol": 1e-12 } ]
+      "assertions": [ { "method": "value", "expected": 0.64493406684822641, "mode": "abs", "tol": 1e-12 } ]
     },
     {
       "name": "trigamma_0p2_small_from_test",
@@ -57,7 +57,7 @@
     {
       "name": "trigamma_5p0_large",
       "args": [5.0],
-      "assertions": [ { "method": "value", "expected": 0.22132295436217247, "mode": "abs", "tol": 1e-12 } ]
+      "assertions": [ { "method": "value", "expected": 0.22132295573711533, "mode": "abs", "tol": 1e-12 } ]
     },
     {
       "name": "trigamma_10p0_large",

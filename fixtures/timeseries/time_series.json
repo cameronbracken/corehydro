@@ -1,7 +1,7 @@
 {
   "kind": "toolbox",
   "group": "timeseries",
-  "source": "Numerics/Data/Time Series/TimeSeries.cs @ 7e8e8d1. Every value is a Test_TimeSeries.cs literal (Test_MovingAverage, Test_MovingSum, Test_Difference, Test_Cumulative, Test_Missing, Test_ConvertTimeInterval_1hr_to_6hr, Test_SummaryStats, Test_Stats, Test_MonthlyStats, Test_MonthlyFrequency) except the SummaryHypothesisTest case, whose upstream literals are R's own outputs compared at 1E-1; those seven were harvested with verify_oracles.py --dump so the gate pins the C# values rather than the looser R reference. core/tests/test_time_series_container.cpp asserts the R literals separately at the C# tolerance.",
+  "source": "Numerics/Data/Time Series/TimeSeries.cs @ Numerics v2.3.0 (@ f97fb00). Every value is a Test_TimeSeries.cs literal (Test_MovingAverage, Test_MovingSum, Test_Difference, Test_Cumulative, Test_Missing, Test_ConvertTimeInterval_1hr_to_6hr, Test_SummaryStats, Test_Stats, Test_MonthlyStats, Test_MonthlyFrequency) except the SummaryHypothesisTest case, whose upstream literals are R's own outputs compared at 1E-1; those seven were harvested with verify_oracles.py --dump so the gate pins the C# values rather than the looser R reference. core/tests/test_time_series_container.cpp asserts the R literals separately at the C# tolerance.",
   "reference": "Dates travel as seconds since 1970-01-01; a series result is a row-major {date, value} matrix, so an even index selects a date and an odd index the value beside it.",
   "cases": [
     {
@@ -1953,9 +1953,9 @@
         {
           "method": "summary_hypothesis_test",
           "label": "Jarque-Bera test for normality",
-          "expected": 0.0010565797084871598,
+          "expected": 0.0024391876992014838,
           "mode": "abs",
-          "source": "curated with verify_oracles.py --dump against the real library: Test_SummaryHypothesisTest asserts these against R at 1E-1; the exact C# values are harvested here so the gate pins the port rather than the R reference",
+          "source": "curated with verify_oracles.py --dump against the real library (Numerics v2.3.0 @ f97fb00): Test_SummaryHypothesisTest asserts these against R at 1E-1; the exact C# values are harvested here so the gate pins the port rather than the R reference",
           "tol": 1e-09
         },
         {

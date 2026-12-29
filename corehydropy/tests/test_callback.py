@@ -195,9 +195,9 @@ def test_quadrature_supports_method_variants():
     # Absent `method` still reaches the AdaptiveGaussKronrod path, byte-identical to before.
     assert ch.quadrature(lambda x: x**2, 0, 3).status == "Success"
 
-    # `min_depth`/`max_depth` only apply to method="adaptive_simpsons".
+    # `min_depth`/`max_depth` only apply to method="gauss_kronrod" or "adaptive_simpsons".
     with pytest.raises(ValueError, match="adaptive_simpsons"):
-        ch.quadrature(lambda x: x, 0, 1, min_depth=1)
+        ch.quadrature(lambda x: x, 0, 1, method="gauss_lobatto", min_depth=1)
     # `steps` only applies to the fixed-step statics and midpoint.
     with pytest.raises(ValueError, match="steps"):
         ch.quadrature(lambda x: x, 0, 1, method="gauss_lobatto", steps=10)

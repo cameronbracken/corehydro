@@ -102,17 +102,17 @@ mvdist_normal <- function(mean, covariance, seed = NULL, max_evaluations = NULL,
 #' @param df degrees of freedom.
 #' @param location numeric vector of location parameters, length `d`.
 #' @param scale optional `d x d` scale matrix; `NULL` (the default) uses the identity.
+#' @param seed optional integer seed for the Genz-Bretz quasi-Monte-Carlo integrator (MVTDST)
+#'   behind [mvdist_cdf()] at dimension two and above. `NULL` leaves the reproducible upstream
+#'   default (`12345`) untouched.
+#' @param max_evaluations,abs_error,rel_error optional integrator tuning; `NULL` (the default)
+#'   for each leaves the ported upstream default untouched.
 #' @return a `corehydro_mvdist` of family `"MultivariateStudentT"`.
-#' @details `MultivariateStudentT` has no `seed` argument here (unlike [mvdist_normal()]). Its CDF
-#'   at dimension three and above draws 200 inner `MultivariateNormal::cdf()` evaluations from a
-#'   clock-seeded stream that this class never lets the caller set, faithfully mirroring the
-#'   upstream C# `_MVNUNI = new MersenneTwister()` default; that CDF is therefore not reproducible
-#'   run to run, and R and Python cannot agree on a value there. [mvdist_random()] draws from a
-#'   separate, genuinely seedable stream and is unaffected.
 #' @examples
 #' mvdist_dimension(mvdist_student_t(5, c(0, 0)))
 #' @export
-mvdist_student_t <- function(df, location, scale = NULL) {
+mvdist_student_t <- function(df, location, scale = NULL, seed = NULL, max_evaluations = NULL,
+                             abs_error = NULL, rel_error = NULL) {
   if (!is.numeric(df) || length(df) != 1L || !is.finite(df)) {
     stop("`df` must be a single finite number", call. = FALSE)
   }
@@ -128,7 +128,11 @@ mvdist_student_t <- function(df, location, scale = NULL) {
     family = "MultivariateStudentT",
     df = as.double(df),
     location = spec_array(as.double(location)),
-    scale = scale_rows
+    scale = scale_rows,
+    seed = if (is.null(seed)) NULL else as.integer(seed),
+    max_evaluations = if (is.null(max_evaluations)) NULL else as.integer(max_evaluations),
+    abs_error = if (is.null(abs_error)) NULL else as.double(abs_error),
+    rel_error = if (is.null(rel_error)) NULL else as.double(rel_error)
   ))
   new_mvdist("MultivariateStudentT", spec)
 }
@@ -474,6 +478,45 @@ mvdist_params <- function(mv) {
     stop(sprintf("mvdist_params() has no family-specific parameters for '%s'", mv$family),
          call. = FALSE)
   )
+}
+
+#' Categorical bin indices from uniform draws
+#'
+#' Mirrors the C# `Multinomial.CategoricalIndices`: maps each uniform value in `uniforms` to its
+#' 0-BASED category index against a vector of cumulative weights (defaulting to the cumulative
+#' sum of `d`'s category probabilities). Available for `"Multinomial"` only.
+#'
+#' @param d a `corehydro_mvdist` of family `"Multinomial"`.
+#' @param uniforms numeric vector of values in `[0, 1]` (or `[0, sum(weights)]` when
+#'   `cumulative_weights` is unnormalized).
+#' @param cumulative_weights optional non-decreasing numeric vector of cumulative category
+#'   weights. When `NULL` (default), uses the cumulative probabilities of `d`.
+#' @param inclusive logical; when `FALSE` (default), uses strict `<` boundary comparison
+#'   (first category with `u < cum_w[k]`); when `TRUE`, uses `<=` (`u <= cum_w[k]`).
+#' @return an integer vector of 0-based category indices, the same length as `uniforms`.
+#' @examples
+#' mn <- mvdist_multinomial(10, c(0.2, 0.3, 0.5))
+#' mvdist_categorical_indices(mn, c(0.1, 0.2, 0.5, 0.9))
+#' mvdist_categorical_indices(mn, c(0.1, 0.2, 0.5, 0.9), inclusive = TRUE)
+#' @export
+mvdist_categorical_indices <- function(d, uniforms, cumulative_weights = NULL, inclusive = FALSE) {
+  check_mvdist(d)
+  if (!is.numeric(uniforms)) {
+    stop("`uniforms` must be numeric", call. = FALSE)
+  }
+  if (!is.null(cumulative_weights) && !is.numeric(cumulative_weights)) {
+    stop("`cumulative_weights` must be numeric or NULL", call. = FALSE)
+  }
+  args_obj <- list(
+    uniforms = spec_array(as.double(uniforms)),
+    cumulative_weights = if (is.null(cumulative_weights)) {
+      NULL
+    } else {
+      spec_array(as.double(cumulative_weights))
+    },
+    inclusive = isTRUE(inclusive)
+  )
+  as.integer(ch_mvdist_run_(d$spec, "categorical_indices", to_spec_json(args_obj))$values)
 }
 
 #' List the supported multivariate distribution families

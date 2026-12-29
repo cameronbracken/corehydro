@@ -1,4 +1,4 @@
-// ported from: Numerics/Functions/CompositeFunction.cs @ 7e8e8d1
+// ported from: Numerics/Functions/CompositeFunction.cs @ f97fb00
 #pragma once
 
 #include <algorithm>

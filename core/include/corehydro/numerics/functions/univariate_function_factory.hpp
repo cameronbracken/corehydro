@@ -1,4 +1,4 @@
-// ported from: Numerics/Functions/UnivariateFunctionFactory.cs @ 7e8e8d1
+// ported from: Numerics/Functions/UnivariateFunctionFactory.cs @ f97fb00
 //
 // The C# XML dispatch is represented by the shared JSON spec grammar used by the R, Python,
 // fixture, and oracle runners. XML persistence remains outside the corehydro package boundary.

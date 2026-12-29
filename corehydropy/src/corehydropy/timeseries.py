@@ -18,7 +18,7 @@ import numpy as np
 
 from .toolbox import _toolbox_run
 
-__all__ = ["TimeSeries", "ts_interval_names"]
+__all__ = ["TimeSeries", "ts_interval_names", "ts_anchored_dates"]
 
 # The accepted interval names, in the C# enum's own order.
 _INTERVALS = (
@@ -44,6 +44,37 @@ _MONTH_ABB = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
 def ts_interval_names() -> list[str]:
     """The time intervals a :class:`TimeSeries` can carry, in the library's own order."""
     return list(_INTERVALS)
+
+
+def ts_anchored_dates(start_date, count: int, time_interval: str = "one_day") -> np.ndarray:
+    """Generate a calendar-anchored sequence of dates on a regular time interval.
+
+    Mirrors ``TimeSeries.AnchoredDates``: anchors month/quarter/year sequences to the starting
+    day-of-month (clamping short months rather than drifting across month-ends).
+
+    Parameters
+    ----------
+    start_date : datetime-like, str, or float
+        Anchor date (first date in the sequence).
+    count : int
+        Number of dates to generate.
+    time_interval : str, default "one_day"
+        One of :func:`ts_interval_names`.
+
+    Returns
+    -------
+    numpy.ndarray
+        1-D array of ``numpy.datetime64[s]`` of length ``count``.
+    """
+    time_interval = _match_token(time_interval, _INTERVALS, "time_interval")
+    start_sec = _epoch_scalar(start_date, "start_date")
+    r = _toolbox_run(
+        "timeseries",
+        "anchored_dates",
+        [[start_sec]],
+        {"count": int(count), "time_interval": time_interval},
+    )
+    return _as_datetime64(r["values"])
 
 
 def _match_token(value, choices, arg: str) -> str:
@@ -257,10 +288,27 @@ class TimeSeries:
         """
         return self._run_series("cumulative_sum")
 
-    def difference(self, lag: int = 1, differences: int = 1) -> "TimeSeries":
-        """Successive differences. The result keeps this series' start date, not a shifted one."""
-        return self._run_series("difference",
-                                {"lag": int(lag), "differences": int(differences)})
+    @staticmethod
+    def anchored_dates(start_date, count: int, time_interval: str = "one_day") -> np.ndarray:
+        """Generate a calendar-anchored sequence of dates. See :func:`ts_anchored_dates`."""
+        return ts_anchored_dates(start_date, count, time_interval=time_interval)
+
+    def difference(
+        self, lag: int = 1, differences: int = 1, label_at_later_date: bool = False
+    ) -> "TimeSeries":
+        """Successive differences.
+
+        With ``label_at_later_date=False`` (default), keeps this series' earlier dates; with
+        ``label_at_later_date=True``, labels each difference at the later observation's date.
+        """
+        return self._run_series(
+            "difference",
+            {
+                "lag": int(lag),
+                "differences": int(differences),
+                "label_at_later_date": bool(label_at_later_date),
+            },
+        )
 
     def smoothed_series(self, smoothing: str = "none", period: int = 1) -> "TimeSeries":
         """Return the exact preprocessing used by :meth:`peaks_over_threshold`.
@@ -378,6 +426,46 @@ class TimeSeries:
         to = _match_token(to, _INTERVALS, "to")
         return self._run_series("convert_interval", {"to_interval": to, "average": bool(average)},
                                 interval=to)
+
+    def aggregate_by_interval(
+        self,
+        to_interval: str,
+        block_function: str = "average",
+        min_valid_count: int = 1,
+    ) -> "TimeSeries":
+        """Aggregate observations into coarser calendar or fixed-length intervals.
+
+        Mirrors ``TimeSeries.AggregateByInterval``: supports calendar intervals (``"one_month"``,
+        ``"one_quarter"``, ``"one_year"``) as well as fixed intervals, reducing each bucket with
+        ``block_function`` whenever at least ``min_valid_count`` non-missing observations fall
+        in the bucket.
+
+        Parameters
+        ----------
+        to_interval : str
+            Target interval (one of :func:`ts_interval_names`).
+        block_function : {"average", "sum", "minimum", "maximum"}, default "average"
+            Aggregation function applied within each target interval bucket.
+        min_valid_count : int, default 1
+            Minimum number of finite observations required for a bucket to emit a finite value.
+
+        Returns
+        -------
+        TimeSeries
+        """
+        to_interval = _match_token(to_interval, _INTERVALS, "to_interval")
+        block_function = _match_token(
+            block_function, ("minimum", "maximum", "average", "sum"), "block_function"
+        )
+        return self._run_series(
+            "aggregate_by_interval",
+            {
+                "to_interval": to_interval,
+                "block_function": block_function,
+                "min_valid_count": int(min_valid_count),
+            },
+            interval=to_interval,
+        )
 
     # --- Statistics -----------------------------------------------------------------------
 

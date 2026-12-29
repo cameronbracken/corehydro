@@ -1,16 +1,19 @@
-// ported from: Numerics/Distributions/Univariate/Triangular.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/Triangular.cs @ f97fb00
 //
 // The Triangular distribution with min (a), mode (c), and max (b). Logic mirrors the C# source
-// method-for-method. Implements IEstimation (MoM and MLE via NelderMead). The IBootstrappable
-// interface is a desktop/application concern and is not ported.
+// method-for-method. v2.3.0 sync (@ f97fb00): get_parameter_constraints delegates to
+// distribution_numerics::min_mode_max_constraints, adds base vector overloads and IBootstrappable.
 #pragma once
-#include <string>
 #include <algorithm>
 #include <cmath>
 #include <numeric>
 #include <stdexcept>
+#include <string>
+#include <tuple>
 #include <vector>
 
+#include "corehydro/numerics/distributions/base/distribution_numerics.hpp"
+#include "corehydro/numerics/distributions/base/i_bootstrappable.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
@@ -22,8 +25,18 @@ namespace corehydro::numerics::distributions {
 
 class Triangular : public UnivariateDistributionBase,
                    public IEstimation,
-                   public IMaximumLikelihoodEstimation {
+                   public IMaximumLikelihoodEstimation,
+                   public IBootstrappable {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     Triangular() { set_parameters(0.0, 0.5, 1.0); }
     Triangular(double min, double mode, double max) { set_parameters(min, mode, max); }
 
@@ -44,7 +57,8 @@ class Triangular : public UnivariateDistributionBase,
         mode_ = mode;
         max_ = max;
     }
-    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
+    void set_parameters(const std::vector<double>& p) override {
+        require_parameter_count(p);
         set_parameters(p[0], p[1], p[2]);
     }
 
@@ -83,6 +97,7 @@ class Triangular : public UnivariateDistributionBase,
 
     // --- Distribution functions ---
     double pdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("Triangular: invalid parameters");
         // Degenerate case: all three parameters equal (C# AlmostEquals default tolerance 1e-15)
         if (std::fabs(min_ - max_) <= 1e-15 && std::fabs(min_ - mode_) <= 1e-15)
             return 0.0;
@@ -98,6 +113,7 @@ class Triangular : public UnivariateDistributionBase,
     }
 
     double cdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("Triangular: invalid parameters");
         // Degenerate case
         if (std::fabs(min_ - max_) <= 1e-15 && std::fabs(min_ - mode_) <= 1e-15)
             return 1.0;
@@ -119,6 +135,7 @@ class Triangular : public UnivariateDistributionBase,
             return min_;
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
+        if (!parameters_valid_) throw std::out_of_range("Triangular: invalid parameters");
         double fc = (mode_ - min_) / (max_ - min_);
         if (probability < fc) {
             return min_ + std::sqrt(probability * (max_ - min_) * (mode_ - min_));
@@ -158,29 +175,27 @@ class Triangular : public UnivariateDistributionBase,
         }
     }
 
+    std::unique_ptr<UnivariateDistributionBase> bootstrap(ParameterEstimationMethod method,
+                                                          int sample_size,
+                                                          int seed = -1) const override {
+        auto new_distribution = std::make_unique<Triangular>(min_, mode_, max_);
+        auto sample = new_distribution->generate_random_values(sample_size, seed);
+        new_distribution->estimate(sample, method);
+        if (!new_distribution->parameters_valid())
+            throw std::runtime_error("Bootstrapped distribution parameters are invalid.");
+        return new_distribution;
+    }
+
     void get_parameter_constraints(const std::vector<double>& sample,
                                    std::vector<double>& initials, std::vector<double>& lowers,
                                    std::vector<double>& uppers) const override {
-        double s_min = *std::min_element(sample.begin(), sample.end());
-        double s_max = *std::max_element(sample.begin(), sample.end());
-        double s_mean = std::accumulate(sample.begin(), sample.end(), 0.0) /
-                        static_cast<double>(sample.size());
-        double s_mode = s_mean * 3.0 - s_max - s_min;
-
-        initials.resize(3);
-        lowers.resize(3);
-        uppers.resize(3);
-
-        initials[0] = s_min - kDoubleMachineEpsilon;
-        initials[1] = s_mode;
-        initials[2] = s_max + kDoubleMachineEpsilon;
-
-        lowers[0] = -std::pow(10.0, std::ceil(std::log10(std::fabs(s_min)) + 1.0));
-        uppers[0] = s_min;
-        lowers[1] = s_min;
-        uppers[1] = s_max;
-        lowers[2] = s_max;
-        uppers[2] = std::pow(10.0, std::ceil(std::log10(std::fabs(s_max)) + 1.0));
+        auto constraints = distribution_numerics::min_mode_max_constraints(
+            sample, [](double mean_val, double min_v, double max_v) {
+                return mean_val * 3.0 - max_v - min_v;
+            });
+        initials = std::move(std::get<0>(constraints));
+        lowers = std::move(std::get<1>(constraints));
+        uppers = std::move(std::get<2>(constraints));
     }
 
     std::vector<double> mle(const std::vector<double>& sample) const {

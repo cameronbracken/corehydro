@@ -4,15 +4,18 @@
 \alias{gof_test}
 \title{Goodness-of-fit test statistic for a fitted distribution}
 \usage{
-gof_test(x, d, test = c("ks", "ad", "chi_squared"))
+gof_test(x, d, test = c("ks", "ad", "chi_squared"), data_is_sorted = FALSE)
 }
 \arguments{
-\item{x}{numeric vector of observations. Sorted internally, as the C# methods require.}
+\item{x}{numeric vector of observations. Sorted internally unless \code{data_is_sorted = TRUE}.}
 
 \item{d}{a \code{corehydro_dist} object.}
 
 \item{test}{one of \code{"ks"} (Kolmogorov-Smirnov D), \code{"ad"} (Anderson-Darling A squared), or
 \code{"chi_squared"}.}
+
+\item{data_is_sorted}{logical; set \code{TRUE} when \code{x} is already sorted ascending to skip the
+internal sort for \code{"ks"} and \code{"ad"}. Default \code{FALSE}.}
 }
 \value{
 a single numeric test statistic.

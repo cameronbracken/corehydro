@@ -1,0 +1,165 @@
+{
+  "target": "GeneralizedPareto",
+  "kind": "univariate_distribution",
+  "source": "Numerics/Distributions/Univariate/GeneralizedPareto.cs (known-location MLE via IFixedParameterEstimation and extreme-tail InverseCCDF); curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "datasets": {
+    "exceedances_above_100": [
+      102.3,
+      105.8,
+      109.1,
+      114.6,
+      118.2,
+      125.4,
+      131.0,
+      139.5,
+      148.2,
+      159.7,
+      174.1,
+      192.8,
+      218.5,
+      251.0,
+      305.4,
+      104.1,
+      111.7,
+      122.9,
+      136.4,
+      165.3
+    ]
+  },
+  "cases": [
+    {
+      "name": "gpd_mle_fixed_location",
+      "construct": {
+        "fit": {
+          "dataset": "exceedances_above_100",
+          "method": "mle",
+          "fixed_location": 100.0
+        }
+      },
+      "assertions": [
+        {
+          "method": "param",
+          "args": [
+            0
+          ],
+          "expected": 100,
+          "mode": "equal"
+        },
+        {
+          "method": "param",
+          "args": [
+            1
+          ],
+          "expected": 50.45709755550849,
+          "mode": "abs",
+          "tol": 1e-09
+        },
+        {
+          "method": "param",
+          "args": [
+            2
+          ],
+          "expected": -0.02591796594517131,
+          "mode": "abs",
+          "tol": 1e-09
+        },
+        {
+          "method": "cdf",
+          "args": [
+            150.0
+          ],
+          "expected": 0.624098968957838,
+          "mode": "abs",
+          "tol": 1e-10
+        },
+        {
+          "method": "quantile",
+          "args": [
+            0.9
+          ],
+          "expected": 219.71853184004766,
+          "mode": "abs",
+          "tol": 1e-09
+        },
+        {
+          "method": "inverse_ccdf",
+          "args": [
+            0.1
+          ],
+          "expected": 219.71853184004766,
+          "mode": "abs",
+          "tol": 1e-09
+        },
+        {
+          "method": "inverse_ccdf",
+          "args": [
+            1e-06
+          ],
+          "expected": 938.2252501058294,
+          "mode": "abs",
+          "tol": 1e-06
+        },
+        {
+          "method": "inverse_ccdf",
+          "args": [
+            1e-10
+          ],
+          "expected": 1689.1083742631931,
+          "mode": "rel",
+          "tol": 1e-09
+        }
+      ]
+    },
+    {
+      "name": "gpd_mle_fixed_parameters_array",
+      "construct": {
+        "fit": {
+          "dataset": "exceedances_above_100",
+          "method": "mle",
+          "fixed_parameters": [
+            100.0,
+            null,
+            null
+          ]
+        }
+      },
+      "assertions": [
+        {
+          "method": "param",
+          "args": [
+            0
+          ],
+          "expected": 100,
+          "mode": "equal"
+        },
+        {
+          "method": "param",
+          "args": [
+            1
+          ],
+          "expected": 50.45709755550849,
+          "mode": "abs",
+          "tol": 1e-09
+        },
+        {
+          "method": "param",
+          "args": [
+            2
+          ],
+          "expected": -0.02591796594517131,
+          "mode": "abs",
+          "tol": 1e-09
+        },
+        {
+          "method": "inverse_ccdf",
+          "args": [
+            0.0001
+          ],
+          "expected": 624.8854669190844,
+          "mode": "abs",
+          "tol": 1e-08
+        }
+      ]
+    }
+  ]
+}

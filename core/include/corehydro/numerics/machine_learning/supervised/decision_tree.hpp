@@ -1,4 +1,4 @@
-// ported from: Numerics/Machine Learning/Supervised/DecisionTree.cs @ 7e8e8d1
+// ported from: Numerics/Machine Learning/Supervised/DecisionTree.cs @ f97fb00
 //
 // Decision tree for regression or classification. Training carries a multiset of source-row
 // indices through the recursion, sorts each candidate feature once, and evaluates every distinct

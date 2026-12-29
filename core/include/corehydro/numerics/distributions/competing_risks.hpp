@@ -1,17 +1,21 @@
-// ported from: Numerics/Distributions/Univariate/CompetingRisks.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/CompetingRisks.cs @ f97fb00
 //
 // Competing risks (series / parallel system) distribution.
+// v2.3.0 sync (@ f97fb00): null-component guard in constructors and set_parameters,
+// skip zero-parameter (table-backed) components in set_parameters(vector<double>),
+// combine_support_bounds for minimum()/maximum(), log_cdf()/log_ccdf()/ccdf() using
+// corehydro::numerics::log1mexp, and base vector overloads.
 // Constructor: CompetingRisks(vector of component unique_ptrs).
 // Two modes via minimum_of_random_variables (default true, mirrors C#):
-//   true  → min-of-components: CDF = Union   = 1 − ∏ Si(x) = 1 − ∏(1−Fi(x))
-//   false → max-of-components: CDF = Product = ∏ Fi(x)
-// PDF (min-rule, Independent): f(x) = [Σ hᵢ(x)] · S(x) where hᵢ=fᵢ/Sᵢ, S=∏Sᵢ
-// PDF (max-rule, Independent): f(x) = [Σ fᵢ/Fᵢ] · ∏Fᵢ
+//   true  -> min-of-components: CDF = Union   = 1 - prod Si(x) = 1 - prod(1-Fi(x))
+//   false -> max-of-components: CDF = Product = prod Fi(x)
+// PDF (min-rule, Independent): f(x) = [sum h_i(x)] * S(x) where h_i=f_i/S_i, S=prod S_i
+// PDF (max-rule, Independent): f(x) = [sum f_i/F_i] * prod F_i
 // LogPDF (Independent): numerically stable log-space versions using log-sum-exp.
 // PDF/LogPDF for any non-Independent dependency: central-difference numerical derivative
 //   of cdf() (mirrors C# NumericalDerivative.Derivative -- narrow port of just
 //   CentralDifference + CalculateStepSize(order=1), see numerical_derivative() below).
-// InverseCDF: Brent root-finding on CDF(y) − p = 0; bracket from per-component quantiles.
+// InverseCDF: Brent root-finding on CDF(y) - p = 0; bracket from per-component quantiles.
 //   On solve failure, falls back to bisection on [minimum, maximum].
 // Moments use the shared log-density integration kernel.
 // Mode: BrentSearch maximizing the PDF over [InverseCDF(0.001), InverseCDF(0.999)]
@@ -99,15 +103,29 @@ class CompetingRisks : public UnivariateDistributionBase,
                        public IEstimation,
                        public IMaximumLikelihoodEstimation {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     // Construct from already-created component unique_ptrs (takes ownership).
     explicit CompetingRisks(
         std::vector<std::unique_ptr<UnivariateDistributionBase>> components)
         : components_(std::move(components)) {
+        throw_if_null_component(components_);
         validate_and_set();
     }
 
     // Convenience: construct by cloning components from raw pointers.
     explicit CompetingRisks(const std::vector<UnivariateDistributionBase*>& components) {
+        for (const auto* c : components) {
+            if (c == nullptr)
+                throw std::out_of_range("There must be at least one non-null distribution.");
+        }
         components_.reserve(components.size());
         for (auto* c : components) components_.push_back(c->clone());
         validate_and_set();
@@ -174,28 +192,33 @@ class CompetingRisks : public UnivariateDistributionBase,
         return result;
     }
 
-    // Mirrors C# SetParameters(IList<double>): distribute flat array to components in
-    // order. v2.1.4: throws on a flattened-length mismatch (mirrors the new C#
-    // `ArgumentException`); an empty component list marks parameters invalid without
-    // throwing (mirrors C#'s early `_parametersValid = false; return;`).
     void set_parameters(const std::vector<double>& parameters) override {
         if (components_.empty()) {
             parameters_valid_ = false;
             return;
         }
-        if (parameters.size() != static_cast<std::size_t>(number_of_parameters())) {
+        throw_if_null_component(components_);
+        std::vector<std::size_t> counts(components_.size());
+        std::size_t total = 0;
+        for (std::size_t i = 0; i < components_.size(); ++i) {
+            counts[i] = components_[i]->get_parameters().size();
+            total += counts[i];
+        }
+        if (parameters.size() != total) {
             throw std::invalid_argument("The length of the parameter array is invalid.");
         }
-        int t = 0;
-        for (const auto& c : components_) {
-            int n = c->number_of_parameters();
-            std::vector<double> p(parameters.begin() + t, parameters.begin() + t + n);
-            c->set_parameters(p);
-            t += n;
+        std::size_t t = 0;
+        for (std::size_t i = 0; i < components_.size(); ++i) {
+            if (counts[i] == 0) continue;
+            std::vector<double> p(parameters.begin() + static_cast<std::ptrdiff_t>(t),
+                                  parameters.begin() + static_cast<std::ptrdiff_t>(t + counts[i]));
+            components_[i]->set_parameters(p);
+            t += counts[i];
         }
         parameters_valid_ = validate_components();
         moments_computed_ = false;
         mvn_created_ = false;
+        empirical_cdf_created_ = false;
     }
 
     // Validates the flat parameter vector: returns nullopt if valid, else an error
@@ -252,18 +275,8 @@ class CompetingRisks : public UnivariateDistributionBase,
         if (!moments_computed_) compute_moments();
         return u_[3];
     }
-    // Minimum = min over components (mirrors C# Distributions.Min(p => p.Minimum)).
-    double minimum() const override {
-        double m = kInf;
-        for (const auto& c : components_) m = std::min(m, c->minimum());
-        return m;
-    }
-    // Maximum = max over components (mirrors C# Distributions.Max(p => p.Maximum)).
-    double maximum() const override {
-        double m = -kInf;
-        for (const auto& c : components_) m = std::max(m, c->maximum());
-        return m;
-    }
+    double minimum() const override { return combine_support_bounds(false); }
+    double maximum() const override { return combine_support_bounds(true); }
 
     // --- Distribution functions ---
     // Mirrors C# PDF: exact for Independent; numerical derivative of cdf() for every
@@ -292,15 +305,49 @@ class CompetingRisks : public UnivariateDistributionBase,
         return pdf_val > kMinDensity ? std::log(pdf_val) : -std::numeric_limits<double>::infinity();
     }
 
-    // Mirrors C# CDF verbatim, including its dependency-mode dispatch:
-    //   min-rule, Independent/PerfectlyPositive: Probability.Union
-    //   min-rule, PerfectlyNegative/CorrelationMatrix: Probability.UnionPCM(cov)
-    //   max-rule, Independent/PerfectlyPositive: Probability.JointProbability(dependency)
-    //   max-rule, PerfectlyNegative/CorrelationMatrix: Probability.JointProbability(ind, cov)
-    // See probability.hpp's header comment: the PerfectlyNegative/CorrelationMatrix paths
-    // route through JointProbabilityHPCM (deterministic, no RNG), never MultivariateNormal
-    // .CDF()'s seeded Genz-Bretz integrator.
+    double log_cdf(double x) const override {
+        if (components_.empty() || !validate_components())
+            throw std::out_of_range("CompetingRisks: invalid component parameters");
+        if (dependency_ != prob::DependencyType::Independent) return std::log(cdf(x));
+        if (!minimum_of_random_variables) {
+            double sum = 0.0;
+            for (const auto& c : components_) sum += c->log_cdf(x);
+            return sum;
+        }
+        double union_val = -kInf, preceding_survival = 0.0;
+        for (const auto& c : components_) {
+            union_val = distribution_numerics::log_sum(union_val,
+                                                       preceding_survival + c->log_cdf(x));
+            preceding_survival += c->log_ccdf(x);
+        }
+        return union_val;
+    }
+
+    double log_ccdf(double x) const override {
+        if (components_.empty() || !validate_components())
+            throw std::out_of_range("CompetingRisks: invalid component parameters");
+        if (dependency_ != prob::DependencyType::Independent)
+            return corehydro::numerics::log1mexp(std::log(cdf(x)));
+        if (minimum_of_random_variables) {
+            double sum = 0.0;
+            for (const auto& c : components_) sum += c->log_ccdf(x);
+            return sum;
+        }
+        double union_val = -kInf, preceding_cdf = 0.0;
+        for (const auto& c : components_) {
+            union_val = distribution_numerics::log_sum(union_val,
+                                                       preceding_cdf + c->log_ccdf(x));
+            preceding_cdf += c->log_cdf(x);
+        }
+        return union_val;
+    }
+
+    double ccdf(double x) const override { return std::exp(log_ccdf(x)); }
+
     double cdf(double x) const override {
+        if (components_.empty() || !validate_components())
+            throw std::out_of_range("CompetingRisks: invalid component parameters");
+        if (dependency_ == prob::DependencyType::Independent) return std::exp(log_cdf(x));
         if (components_.size() == 1) return components_[0]->cdf(x);
         std::size_t n = components_.size();
         std::vector<int> ind(n, 1);
@@ -330,7 +377,7 @@ class CompetingRisks : public UnivariateDistributionBase,
         return p < 0.0 ? 0.0 : p > 1.0 ? 1.0 : p;
     }
 
-    // Mirrors C# InverseCDF: Brent root-finding on CDF(y) − probability = 0.
+    // Mirrors C# InverseCDF: Brent root-finding on CDF(y) - probability = 0.
     // Bracket from per-component quantile values. Falls back to bisection on failure.
     double inverse_cdf(double probability) const override {
         if (probability < 0.0 || probability > 1.0)
@@ -371,7 +418,7 @@ class CompetingRisks : public UnivariateDistributionBase,
             x = math::rootfinding::solve(fn, minX, maxX, 1E-6, 100, true);
         } catch (...) {
             // Bisection fallback (mirrors C# fall-back to EmpiricalDistribution;
-            // we bisect instead — noted in the header comment).
+            // we bisect instead -- noted in the header comment).
             double lo = minimum(), hi = maximum();
             if (std::isinf(lo)) lo = minX - 50.0;
             if (std::isinf(hi)) hi = maxX + 50.0;
@@ -612,6 +659,42 @@ class CompetingRisks : public UnivariateDistributionBase,
     static constexpr double kMinDensity = 1E-300;
     static constexpr double kLogZero = -745.0;
 
+    static void throw_if_null_component(
+        const std::vector<std::unique_ptr<UnivariateDistributionBase>>& components) {
+        for (const auto& c : components) {
+            if (!c)
+                throw std::out_of_range("There must be at least one non-null distribution.");
+        }
+    }
+
+    double combine_support_bounds(bool upper) const {
+        if (components_.empty())
+            throw std::runtime_error("CompetingRisks: there are no component distributions.");
+        double value = upper ? components_[0]->maximum() : components_[0]->minimum();
+        if (minimum_of_random_variables) {
+            if (std::isnan(value)) return value;
+            for (std::size_t i = 1; i < components_.size(); ++i) {
+                double bound = upper ? components_[i]->maximum() : components_[i]->minimum();
+                if (bound < value)
+                    value = bound;
+                else if (std::isnan(bound))
+                    return bound;
+            }
+            return value;
+        }
+        std::size_t k = 1;
+        while (std::isnan(value)) {
+            if (k == components_.size()) return value;
+            value = upper ? components_[k]->maximum() : components_[k]->minimum();
+            ++k;
+        }
+        for (; k < components_.size(); ++k) {
+            double bound = upper ? components_[k]->maximum() : components_[k]->minimum();
+            if (bound > value) value = bound;
+        }
+        return value;
+    }
+
     void validate_and_set() {
         parameters_valid_ = !components_.empty() && validate_components();
         moments_computed_ = false;
@@ -683,7 +766,7 @@ class CompetingRisks : public UnivariateDistributionBase,
         return true;
     }
 
-    // log-sum-exp trick: log(Σ exp(v[i])).
+    // log-sum-exp trick: log(sum exp(v[i])).
     static double log_sum_exp(const std::vector<double>& v) {
         if (v.empty()) return -std::numeric_limits<double>::infinity();
         double max_val = *std::max_element(v.begin(), v.end());
@@ -693,7 +776,7 @@ class CompetingRisks : public UnivariateDistributionBase,
         return max_val + std::log(sum);
     }
 
-    // PDF for min-rule (Independent): f(x) = [Σ hᵢ(x)] · S(x).
+    // PDF for min-rule (Independent): f(x) = [sum h_i(x)] * S(x).
     // Mirrors C# PDFMinimumIndependent.
     double pdf_min_independent(double x) const {
         double sum_hazard = 0.0;
@@ -711,7 +794,7 @@ class CompetingRisks : public UnivariateDistributionBase,
         return sum_hazard * product_survival;
     }
 
-    // PDF for max-rule (Independent): f(x) = [Σ fᵢ/Fᵢ] · ∏Fᵢ.
+    // PDF for max-rule (Independent): f(x) = [sum f_i/F_i] * prod F_i.
     // Mirrors C# PDFMaximumIndependent.
     double pdf_max_independent(double x) const {
         double sum_ratio = 0.0;

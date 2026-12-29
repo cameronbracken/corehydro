@@ -40,14 +40,19 @@ int main() {
                                  1688, 1577, 1736, 1640, 1584, 1293, 1277, 1742, 1491};
         GeneralizedExtremeValue g;
         g.estimate(s, EstimationMethod::MethodOfLinearMoments);
-        CHECK_NEAR(g.xi(), 1543.933, 0.001);
-        CHECK_NEAR(g.alpha(), 218.1148, 0.001);
-        CHECK_NEAR(g.kappa(), 0.1068473, 0.001);
+        // Exact root of the tau3 equation for the sample L-moments (Test_GeneralizedExtremeValue.cs
+        // @ f97fb00: PELGEV + Newton refinement, mpmath 1.3.0 50 digits).
+        constexpr double true_x = 1543.8805732587272924;
+        constexpr double true_a = 218.02814344122047698;
+        constexpr double true_k = 0.1063218096908424871;
+        CHECK_NEAR(g.xi(), true_x, 1e-11 * true_x);
+        CHECK_NEAR(g.alpha(), true_a, 1e-11 * true_a);
+        CHECK_NEAR(g.kappa(), true_k, 1e-12);
         auto lmom = g.linear_moments_from_parameters({g.xi(), g.alpha(), g.kappa()});
-        CHECK_NEAR(lmom[0], 1648.806, 0.001);
-        CHECK_NEAR(lmom[1], 138.2366, 0.001);
-        CHECK_NEAR(lmom[2], 0.1030703, 0.001);
-        CHECK_NEAR(lmom[3], 0.1277244, 0.001);
+        CHECK_NEAR(lmom[0], 1648.8064516129032258, 1e-9);
+        CHECK_NEAR(lmom[1], 138.23655913978494624, 1e-9);
+        CHECK_NEAR(lmom[2], 0.10339033967770315216, 1e-13);
+        CHECK_NEAR(lmom[3], 0.12781548866149448569, 1e-13);
     }
 
     // --- Maximum likelihood (Example 7.1.1) ---
@@ -56,7 +61,10 @@ int main() {
         g.estimate(sample, EstimationMethod::MaximumLikelihood);
         CHECK_REL(g.xi(), 10849.0, 0.01);
         CHECK_REL(g.alpha(), 5745.6, 0.01);
-        CHECK_REL(g.kappa(), 0.005, 0.01);
+        // Upstream Test_GEV_MLE_Fit @ f97fb00: likelihood is flat in shape near zero, so kappa is
+        // checked against the scipy 1.18.1 MLE 0.0050428 to 2e-4 along with the log-likelihood.
+        CHECK_NEAR(g.kappa(), 0.0050428, 2e-4);
+        CHECK_NEAR(g.log_likelihood(sample), -634.66351948, 1e-5);
     }
 
     // --- Quantile round-trip (Example 7.1.2) ---

@@ -1,4 +1,4 @@
-// ported from: Numerics/Data/Time Series/TimeSeries.cs @ 7e8e8d1
+// ported from: Numerics/Data/Time Series/TimeSeries.cs @ f97fb00
 //
 // The Numerics `TimeSeries : Series<DateTime, double>` container.
 //
@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <optional>
@@ -70,8 +71,8 @@ class TimeSeries : public Series<DateTime, double> {
                      std::numeric_limits<double>::quiet_NaN()) {}
 
     // Constructs a time-series spanning [start_date, end_date] filled with a constant
-    // (C# 72-86). The NaN-filling ctor above is the same body with a NaN fixed value, which is
-    // exactly how C# writes the two.
+    // (C# 87-102). Stops at the last stepped date on or before end_date so no ordinate falls
+    // after end_date. The NaN-filling ctor above delegates here with NaN.
     TimeSeries(TimeInterval time_interval, const DateTime& start_date, const DateTime& end_date,
                double fixed_value)
         : time_interval_(time_interval) {
@@ -81,12 +82,14 @@ class TimeSeries : public Series<DateTime, double> {
         if (start_date > end_date)
             throw std::invalid_argument("Start date must be less than or equal to end date.");
         add(Ordinate(start_date, fixed_value));
-        while (series_ordinates_.back().index() < end_date)
-            add(Ordinate(add_time_interval(series_ordinates_.back().index(), time_interval_),
-                         fixed_value));
+        while (series_ordinates_.back().index() < end_date) {
+            DateTime next = add_time_interval(series_ordinates_.back().index(), time_interval_);
+            if (next > end_date) break;
+            add(Ordinate(next, fixed_value));
+        }
     }
 
-    // Constructs a time-series from a start date and a list of data values (C# 94-106).
+    // Constructs a time-series from a start date and a list of data values (C# 110-122).
     TimeSeries(TimeInterval time_interval, const DateTime& start_date,
                const std::vector<double>& data)
         : time_interval_(time_interval) {
@@ -99,6 +102,24 @@ class TimeSeries : public Series<DateTime, double> {
             add(Ordinate(add_time_interval((*this)[static_cast<int>(i) - 1].index(),
                                            time_interval_),
                          data[i]));
+    }
+
+    // Constructs a time-series from ordinate dates given as ticks and their values (C# 139-155).
+    // Any interval is accepted (including Irregular); ordinates are kept in the given order
+    // without sorting or a regularity check, and values keep their exact bit patterns.
+    TimeSeries(TimeInterval time_interval, const std::vector<int64_t>& ticks,
+               const std::vector<double>& values)
+        : time_interval_(time_interval) {
+        if (ticks.size() != values.size())
+            throw std::invalid_argument("The ticks and values must have the same length.");
+        series_ordinates_.reserve(ticks.size());
+        for (std::size_t i = 0; i < ticks.size(); ++i) {
+            int64_t tick = ticks[i];
+            if (tick < 0 || tick > DateTime::kMaxTicks)
+                throw std::out_of_range("The tick count at index " + std::to_string(i) +
+                                        " is outside the range of DateTime.");
+            series_ordinates_.emplace_back(DateTime(tick), values[i]);
+        }
     }
 
     // The base's ordinate-taking `add` would otherwise be hidden by the value-taking `add`
@@ -350,64 +371,65 @@ class TimeSeries : public Series<DateTime, double> {
         }
     }
 
-    // Interpolates runs of missing values shorter than the limit (C# 561). Sorts by time first,
-    // then interpolates LINEARLY IN OA-DATE SPACE (`DateTime.ToOADate()`), so an irregular
-    // spacing is honoured. The trailing `j == Count - 1` branch EXTRAPOLATES from the two
-    // preceding ordinates instead, and is guarded by `i >= 2` here but not in the indexed
-    // overload below.
+    // Interpolates runs of missing values shorter than the limit (C# 655). Sorts by time first,
+    // then interpolates linearly in time with exact int64_t tick differences (converted to double
+    // only as differences). A trailing gap within the limit is extrapolated from the two
+    // preceding ordinates.
     void interpolate_missing_data(int max_number_of_missing) {
         sort_by_time();
         for (int i = 1; i < count(); ++i) {
             if (std::isnan((*this)[i].value())) {
-                double x = (*this)[i].index().to_oa_date();
-                double x1 = (*this)[i - 1].index().to_oa_date();
+                int64_t x = (*this)[i].index().ticks();
+                int64_t x1 = (*this)[i - 1].index().ticks();
                 double y1 = (*this)[i - 1].value();
                 int upper = i + max_number_of_missing;
                 for (int j = i; j <= std::min(count() - 1, upper); ++j) {
                     if (!std::isnan((*this)[j].value())) {
-                        double x2 = (*this)[j].index().to_oa_date();
+                        int64_t x2 = (*this)[j].index().ticks();
                         double y2 = (*this)[j].value();
-                        (*this)[i].set_value(y1 + (x - x1) / (x2 - x1) * (y2 - y1));
+                        (*this)[i].set_value(y1 + static_cast<double>(x - x1) /
+                                                      static_cast<double>(x2 - x1) * (y2 - y1));
                         break;
                     }
                     if (j == count() - 1 && i >= 2) {
-                        x1 = (*this)[i - 2].index().to_oa_date();
-                        double x2 = (*this)[i - 1].index().to_oa_date();
+                        x1 = (*this)[i - 2].index().ticks();
+                        int64_t x2 = (*this)[i - 1].index().ticks();
                         y1 = (*this)[i - 2].value();
                         double y2 = (*this)[i - 1].value();
-                        (*this)[i].set_value(y1 - (x1 - x) * (y2 - y1) / (x2 - x1));
+                        (*this)[i].set_value(y1 - static_cast<double>(x1 - x) * (y2 - y1) /
+                                                      static_cast<double>(x2 - x1));
                     }
                 }
             }
         }
     }
 
-    // C# `InterpolateMissingData(int, IList<int>)`. UPSTREAM ASYMMETRY, mirrored: the
-    // extrapolation branch reads `this[idx - 2]` with NO `idx >= 2` guard (the non-indexed
-    // overload has one), so an index of 1 reads position -1. C++ cannot read position -1, so the
-    // guard here throws at the point C#'s indexer would.
+    // C# `InterpolateMissingData(int, IList<int>)` (C# 713). Same exact tick-difference
+    // interpolation as the non-indexed overload, applied at the listed indexes only.
     void interpolate_missing_data(int max_number_of_missing, const std::vector<int>& indexes) {
         sort_by_time();
         for (std::size_t i = 0; i < indexes.size(); ++i) {
             int idx = indexes[i];
             if (idx >= 1 && idx < count() && std::isnan((*this)[idx].value())) {
-                double x = (*this)[idx].index().to_oa_date();
-                double x1 = (*this)[idx - 1].index().to_oa_date();
+                int64_t x = (*this)[idx].index().ticks();
+                int64_t x1 = (*this)[idx - 1].index().ticks();
                 double y1 = (*this)[idx - 1].value();
                 int upper = idx + max_number_of_missing;
                 for (int j = idx; j <= std::min(count() - 1, upper); ++j) {
                     if (!std::isnan((*this)[j].value())) {
-                        double x2 = (*this)[j].index().to_oa_date();
+                        int64_t x2 = (*this)[j].index().ticks();
                         double y2 = (*this)[j].value();
-                        (*this)[idx].set_value(y1 + (x - x1) / (x2 - x1) * (y2 - y1));
+                        (*this)[idx].set_value(y1 + static_cast<double>(x - x1) /
+                                                        static_cast<double>(x2 - x1) * (y2 - y1));
                         break;
                     }
                     if (j == count() - 1 && idx >= 2) {
-                        x1 = (*this)[idx - 2].index().to_oa_date();
-                        double x2 = (*this)[idx - 1].index().to_oa_date();
+                        x1 = (*this)[idx - 2].index().ticks();
+                        int64_t x2 = (*this)[idx - 1].index().ticks();
                         y1 = (*this)[idx - 2].value();
                         double y2 = (*this)[idx - 1].value();
-                        (*this)[idx].set_value(y1 - (x1 - x) * (y2 - y1) / (x2 - x1));
+                        (*this)[idx].set_value(y1 - static_cast<double>(x1 - x) * (y2 - y1) /
+                                                        static_cast<double>(x2 - x1));
                     }
                 }
             }
@@ -477,6 +499,38 @@ class TimeSeries : public Series<DateTime, double> {
             case TimeInterval::OneYear: return time.add_years(-1);
             default: return time;
         }
+    }
+
+    // Returns a sequence of dates counting each month/quarter/year interval from `start_date`
+    // (C# `AnchoredDates`, 972-1001). Fixed intervals step with `add_time_interval`.
+    static std::vector<DateTime> anchored_dates(const DateTime& start_date, int count,
+                                                TimeInterval time_interval) {
+        if (time_interval == TimeInterval::Irregular)
+            throw std::invalid_argument("The time interval cannot be irregular.");
+        if (count < 0)
+            throw std::out_of_range("The count must be non-negative.");
+
+        std::vector<DateTime> dates(static_cast<std::size_t>(count));
+        if (count == 0) return dates;
+        dates[0] = start_date;
+        for (int k = 1; k < count; ++k) {
+            std::size_t uk = static_cast<std::size_t>(k);
+            switch (time_interval) {
+                case TimeInterval::OneMonth:
+                    dates[uk] = start_date.add_months(k);
+                    break;
+                case TimeInterval::OneQuarter:
+                    dates[uk] = start_date.add_months(3 * k);
+                    break;
+                case TimeInterval::OneYear:
+                    dates[uk] = start_date.add_years(k);
+                    break;
+                default:
+                    dates[uk] = add_time_interval(dates[uk - 1], time_interval);
+                    break;
+            }
+        }
+        return dates;
     }
 
     // The interval in hours (C# `TimeIntervalInHours`). Month, quarter, year and irregular
@@ -642,20 +696,17 @@ class TimeSeries : public Series<DateTime, double> {
         return time_series;
     }
 
-    // Converts the series to another time interval (C# 1233), returning nothing when neither
-    // interval has a defined hour count (both `TimeIntervalInHours` values are NaN, so every
-    // comparison below is false and the C# falls out returning null).
+    // Converts the series to another time interval (C# 1403), returning nothing when either
+    // interval has no fixed length in hours.
     //
-    // Four branches, transcribed as written:
+    // Five branches, transcribed as written:
     //   - equal step sizes: a clone.
     //   - a SMALLER step, averaging: linear interpolation of the value at each new time.
-    //   - a LARGER step, averaging: the mean over each block of `blockDuration` source ordinates.
+    //   - a LARGER step, averaging: the mean over each block of `blockDuration` source ordinates,
+    //     guarded by `t < count()` (v2.3.0) so no bogus trailing empty block is emitted.
     //   - a SMALLER step, cumulating: the containing block's value divided by the step ratio,
     //     located with `Linear::search` (the interpolater is built but only searched).
-    //   - a LARGER step, cumulating: the sum over each block.
-    // The loop bound `N` is a DOUBLE computed from the total hours spanned, not an integer count,
-    // and the block branches divide by `min(t + blockDuration, Count) - t`, which is zero or
-    // negative once `t` reaches `Count` -- both preserved rather than tidied.
+    //   - a LARGER step, cumulating: the sum over each block, guarded by `t < count()`.
     std::optional<TimeSeries> convert_time_interval(TimeInterval time_interval,
                                                     bool average = true) const {
         double ts = time_interval_in_hours(time_interval_);
@@ -691,7 +742,7 @@ class TimeSeries : public Series<DateTime, double> {
         } else if (new_ts > ts && average == true) {
             int t = 0;
             TimeSeries time_series(time_interval);
-            for (int i = 0; i < n; ++i) {
+            for (int i = 0; i < n && t < count(); ++i) {
                 double avg = 0;
                 for (int j = t; j < std::min(t + block_duration, count()); ++j)
                     avg += (*this)[j].value();
@@ -728,7 +779,7 @@ class TimeSeries : public Series<DateTime, double> {
         } else if (new_ts > ts && average == false) {
             int t = 0;
             TimeSeries time_series(time_interval);
-            for (int i = 0; i < n; ++i) {
+            for (int i = 0; i < n && t < count(); ++i) {
                 double sum = 0;
                 for (int j = t; j < std::min(t + block_duration, count()); ++j)
                     sum += (*this)[j].value();
@@ -742,6 +793,85 @@ class TimeSeries : public Series<DateTime, double> {
         }
 
         return std::nullopt;
+    }
+
+    // Aggregates the series into calendar-aligned blocks of a time interval (C# 1529-1626).
+    // Does not modify the receiver; skips NaN; blocks with fewer than `min_valid_count` values
+    // (including empty gaps) report NaN.
+    TimeSeries aggregate_by_interval(TimeInterval time_interval,
+                                     BlockFunctionType block_function = BlockFunctionType::Average,
+                                     int min_valid_count = 1) const {
+        if (time_interval == TimeInterval::Irregular)
+            throw std::invalid_argument("The time interval cannot be irregular.");
+        if (min_valid_count < 1)
+            throw std::out_of_range("The minimum valid count must be at least 1.");
+
+        TimeSeries result(time_interval);
+        int n = count();
+        if (n == 0) return result;
+
+        // Flat copies in time order, without changing the series; equal times keep collection order.
+        std::vector<int64_t> ticks(static_cast<std::size_t>(n));
+        std::vector<double> values(static_cast<std::size_t>(n));
+        bool sorted = true;
+        for (int i = 0; i < n; ++i) {
+            std::size_t ui = static_cast<std::size_t>(i);
+            ticks[ui] = series_ordinates_[ui].index().ticks();
+            values[ui] = series_ordinates_[ui].value();
+            if (i > 0 && ticks[ui] < ticks[ui - 1]) sorted = false;
+        }
+        if (!sorted) {
+            std::vector<int> order(static_cast<std::size_t>(n));
+            for (int i = 0; i < n; ++i) order[static_cast<std::size_t>(i)] = i;
+            std::vector<int64_t> keys = ticks;
+            std::sort(order.begin(), order.end(), [&keys](int a, int b) {
+                int64_t ka = keys[static_cast<std::size_t>(a)];
+                int64_t kb = keys[static_cast<std::size_t>(b)];
+                return ka != kb ? ka < kb : a < b;
+            });
+            std::vector<double> sorted_values(static_cast<std::size_t>(n));
+            for (int i = 0; i < n; ++i) {
+                std::size_t ui = static_cast<std::size_t>(i);
+                std::size_t oi = static_cast<std::size_t>(order[ui]);
+                ticks[ui] = keys[oi];
+                sorted_values[ui] = values[oi];
+            }
+            values = std::move(sorted_values);
+        }
+
+        DateTime first(ticks[0]);
+        DateTime block_start = interval_start(first, time_interval, first);
+        DateTime block_end = add_time_interval(block_start, time_interval);
+        int k = 0;
+        while (k < n) {
+            int64_t end_ticks = block_end.ticks();
+            double sum = 0.0, min_val = 0.0, max_val = 0.0;
+            int valid = 0;
+            for (; k < n && ticks[static_cast<std::size_t>(k)] < end_ticks; ++k) {
+                double v = values[static_cast<std::size_t>(k)];
+                if (std::isnan(v)) continue;
+                valid++;
+                sum += v;
+                if (valid == 1 || v < min_val) min_val = v;
+                if (valid == 1 || v > max_val) max_val = v;
+            }
+
+            double value = std::numeric_limits<double>::quiet_NaN();
+            if (valid >= min_valid_count) {
+                if (block_function == BlockFunctionType::Minimum)
+                    value = min_val;
+                else if (block_function == BlockFunctionType::Maximum)
+                    value = max_val;
+                else if (block_function == BlockFunctionType::Sum)
+                    value = sum;
+                else if (block_function == BlockFunctionType::Average)
+                    value = sum / valid;
+            }
+            result.series_ordinates_.emplace_back(block_start, value);
+            block_start = block_end;
+            block_end = add_time_interval(block_start, time_interval);
+        }
+        return result;
     }
 
     // --- Summary statistics (C# 1338-1417). ---
@@ -809,11 +939,15 @@ class TimeSeries : public Series<DateTime, double> {
         return std::sqrt(variance / (n - 1));
     }
 
-    // Returns a time-series of the successive differences (C# 496-515). Copies the value array,
-    // repeats `differences` passes each computing temp[i] = result[i+lag] - result[i] over
-    // result.size()-lag, throwing when result.size() <= lag; the result keeps the ORIGINAL start
-    // date rather than shifting forward by the lag, because C# rebuilds from `StartDate`.
+    // Returns a time-series of the successive differences, labelled with the earlier ordinate's
+    // date (C# 560-563). Preserves original ordinate dates so gapped and irregular series work.
     TimeSeries difference(int lag = 1, int differences = 1) const {
+        return difference(lag, differences, false);
+    }
+
+    // Returns a time-series of the successive differences, labelled with the earlier or the later
+    // ordinate's date (C# 581-602).
+    TimeSeries difference(int lag, int differences, bool label_at_later_date) const {
         if (lag < 0)
             throw std::out_of_range("The lag must be non-negative.");
         if (differences < 0)
@@ -825,9 +959,15 @@ class TimeSeries : public Series<DateTime, double> {
             std::vector<double> temp(result.size() - static_cast<std::size_t>(lag));
             for (std::size_t i = 0; i < result.size() - static_cast<std::size_t>(lag); ++i)
                 temp[i] = result[i + static_cast<std::size_t>(lag)] - result[i];
-            result = temp;
+            result = std::move(temp);
         }
-        return TimeSeries(time_interval_, start_date(), result);
+        int offset = label_at_later_date ? count() - static_cast<int>(result.size()) : 0;
+        TimeSeries time_series(time_interval_);
+        time_series.series_ordinates_.reserve(result.size());
+        for (std::size_t i = 0; i < result.size(); ++i)
+            time_series.series_ordinates_.emplace_back(
+                series_ordinates_[i + static_cast<std::size_t>(offset)].index(), result[i]);
+        return time_series;
     }
 
     // Percentiles at the 5th, 25th, 50th, 75th and 95th (C# `SummaryPercentiles`, 1422).
@@ -999,27 +1139,34 @@ class TimeSeries : public Series<DateTime, double> {
         return frequencies;
     }
 
-    // An annual (irregular) block series over calendar years (C# 1591).
+    // An annual (irregular) block series over calendar years (C# 1895-1913).
     TimeSeries calendar_year_series(BlockFunctionType block_function = BlockFunctionType::Maximum,
                                     SmoothingFunctionType smoothing_function =
                                         SmoothingFunctionType::None,
                                     int period = 1) {
         TimeSeries result(TimeInterval::Irregular);
-        TimeSeries smoothed = smoothed_series(smoothing_function, period);
-        for (int i = smoothed.start_date().year(); i <= smoothed.end_date().year(); ++i) {
-            std::vector<Ordinate> block_data;
-            for (const auto& o : smoothed)
-                if (o.index().year() == i) block_data.push_back(o);
-            Ordinate ordinate = apply_block_function(block_data, block_function);
-            if (!std::isnan(ordinate.value())) result.add(ordinate);
+        std::vector<DateTime> dates;
+        std::vector<double> values;
+        get_block_source(smoothing_function, period, false, dates, values);
+        if (dates.empty()) return result;
+
+        std::vector<int> keys(dates.size());
+        for (std::size_t i = 0; i < dates.size(); ++i) keys[i] = dates[i].year();
+        BlockBuckets buckets(keys);
+
+        for (int i = buckets.min_key(); i <= buckets.max_key(); ++i) {
+            BlockReducer reducer(block_function);
+            buckets.accumulate(i, dates, values, reducer);
+            DateTime date;
+            double value = 0.0;
+            if (reducer.try_get_result(date, value)) result.add(Ordinate(date, value));
         }
         return result;
     }
 
     // An annual (irregular) block series over a 12-month year starting at `start_month` -- the
-    // water-year form (C# 1682). The series is shifted FORWARD by `12 - start_month + 1` months,
-    // grouped by the shifted year, and the result shifted BACK, which is why the returned dates
-    // are the original event dates.
+    // water-year form (C# 1936-1968). Buckets on shifted year while keeping original unshifted
+    // dates (never clamping month-end days), and normalizes -0.0 to +0.0 when shift != 0.
     TimeSeries custom_year_series(int start_month = 10,
                                   BlockFunctionType block_function = BlockFunctionType::Maximum,
                                   SmoothingFunctionType smoothing_function =
@@ -1029,24 +1176,32 @@ class TimeSeries : public Series<DateTime, double> {
             throw std::out_of_range("The start month be between 1 and 12.");
 
         TimeSeries result(TimeInterval::Irregular);
-        TimeSeries smoothed = smoothed_series(smoothing_function, period);
 
         int shift = start_month != 1 ? 12 - start_month + 1 : 0;
-        if (start_month != 1) smoothed = smoothed.shift_dates_by_month(shift);
+        std::vector<DateTime> dates;
+        std::vector<double> values;
+        get_block_source(smoothing_function, period, start_month != 1, dates, values);
+        if (dates.empty()) return result;
 
-        for (int i = smoothed.start_date().year(); i <= smoothed.end_date().year(); ++i) {
-            std::vector<Ordinate> block_data;
-            for (const auto& o : smoothed)
-                if (o.index().year() == i) block_data.push_back(o);
-            Ordinate ordinate = apply_block_function(block_data, block_function);
-            if (!std::isnan(ordinate.value())) result.add(ordinate);
+        std::vector<int> keys(dates.size());
+        for (std::size_t i = 0; i < dates.size(); ++i) {
+            keys[i] = shift != 0 ? dates[i].add_months(shift).year() : dates[i].year();
+            // A negative zero is reported as positive zero, so block values do not depend on zero's sign.
+            if (shift != 0 && values[i] == 0.0) values[i] = 0.0;
         }
+        BlockBuckets buckets(keys);
 
-        if (start_month != 1) result = result.shift_dates_by_month(-shift);
+        for (int i = buckets.min_key(); i <= buckets.max_key(); ++i) {
+            BlockReducer reducer(block_function);
+            buckets.accumulate(i, dates, values, reducer);
+            DateTime date;
+            double value = 0.0;
+            if (reducer.try_get_result(date, value)) result.add(Ordinate(date, value));
+        }
         return result;
     }
 
-    // An annual (irregular) block series over an arbitrary month window (C# 1786). When
+    // An annual (irregular) block series over an arbitrary month window (C# 1985-2022). When
     // `start_month > end_month` the window straddles two calendar years and the earlier months are
     // taken from year i - 1.
     TimeSeries custom_year_series(int start_month, int end_month,
@@ -1060,52 +1215,58 @@ class TimeSeries : public Series<DateTime, double> {
             throw std::out_of_range("The start month be between 1 and 12.");
 
         TimeSeries result(TimeInterval::Irregular);
-        TimeSeries smoothed = smoothed_series(smoothing_function, period);
+        std::vector<DateTime> dates;
+        std::vector<double> values;
+        get_block_source(smoothing_function, period, false, dates, values);
+        if (dates.empty()) return result;
 
-        for (int i = smoothed.start_date().year(); i <= smoothed.end_date().year(); ++i) {
-            std::vector<Ordinate> block_data;
+        int start_year = 0, end_year = 0;
+        BlockBuckets buckets = month_buckets(dates, start_year, end_year);
+        for (int i = start_year; i <= end_year; ++i) {
+            BlockReducer reducer(block_function);
             if (start_month <= end_month) {
                 for (int j = start_month; j <= end_month; ++j)
-                    for (const auto& o : smoothed)
-                        if (o.index().year() == i && o.index().month() == j)
-                            block_data.push_back(o);
+                    buckets.accumulate(month_key(i, j), dates, values, reducer);
             } else {
                 for (int j = start_month; j <= 12; ++j)
-                    for (const auto& o : smoothed)
-                        if (o.index().year() == i - 1 && o.index().month() == j)
-                            block_data.push_back(o);
+                    buckets.accumulate(month_key(i - 1, j), dates, values, reducer);
                 for (int j = 1; j <= end_month; ++j)
-                    for (const auto& o : smoothed)
-                        if (o.index().year() == i && o.index().month() == j)
-                            block_data.push_back(o);
+                    buckets.accumulate(month_key(i, j), dates, values, reducer);
             }
-            Ordinate ordinate = apply_block_function(block_data, block_function);
-            if (!std::isnan(ordinate.value())) result.add(ordinate);
+            DateTime date;
+            double value = 0.0;
+            if (reducer.try_get_result(date, value)) result.add(Ordinate(date, value));
         }
         return result;
     }
 
-    // A monthly (irregular) block series (C# 1909).
+    // A monthly (irregular) block series (C# 2036-2054).
     TimeSeries monthly_series(BlockFunctionType block_function = BlockFunctionType::Maximum,
                               SmoothingFunctionType smoothing_function =
                                   SmoothingFunctionType::None,
                               int period = 1) {
         TimeSeries result(TimeInterval::Irregular);
-        TimeSeries smoothed = smoothed_series(smoothing_function, period);
-        for (int i = smoothed.start_date().year(); i <= smoothed.end_date().year(); ++i) {
+        std::vector<DateTime> dates;
+        std::vector<double> values;
+        get_block_source(smoothing_function, period, false, dates, values);
+        if (dates.empty()) return result;
+
+        int start_year = 0, end_year = 0;
+        BlockBuckets buckets = month_buckets(dates, start_year, end_year);
+        for (int i = start_year; i <= end_year; ++i) {
             for (int k = 1; k <= 12; ++k) {
-                std::vector<Ordinate> block_data;
-                for (const auto& o : smoothed)
-                    if (o.index().year() == i && o.index().month() == k) block_data.push_back(o);
-                Ordinate ordinate = apply_block_function(block_data, block_function);
-                if (!std::isnan(ordinate.value())) result.add(ordinate);
+                BlockReducer reducer(block_function);
+                buckets.accumulate(month_key(i, k), dates, values, reducer);
+                DateTime date;
+                double value = 0.0;
+                if (reducer.try_get_result(date, value)) result.add(Ordinate(date, value));
             }
         }
         return result;
     }
 
-    // A quarterly (irregular) block series (C# 2004), over the fixed Jan-Mar / Apr-Jun / Jul-Sep /
-    // Oct-Dec quarters.
+    // A quarterly (irregular) block series (C# 2067-2089), over the fixed Jan-Mar / Apr-Jun /
+    // Jul-Sep / Oct-Dec quarters.
     TimeSeries quarterly_series(BlockFunctionType block_function = BlockFunctionType::Maximum,
                                 SmoothingFunctionType smoothing_function =
                                     SmoothingFunctionType::None,
@@ -1114,17 +1275,21 @@ class TimeSeries : public Series<DateTime, double> {
         const int q_end[4] = {3, 6, 9, 12};
 
         TimeSeries result(TimeInterval::Irregular);
-        TimeSeries smoothed = smoothed_series(smoothing_function, period);
+        std::vector<DateTime> dates;
+        std::vector<double> values;
+        get_block_source(smoothing_function, period, false, dates, values);
+        if (dates.empty()) return result;
 
-        for (int i = smoothed.start_date().year(); i <= smoothed.end_date().year(); ++i) {
+        int start_year = 0, end_year = 0;
+        BlockBuckets buckets = month_buckets(dates, start_year, end_year);
+        for (int i = start_year; i <= end_year; ++i) {
             for (int q = 0; q < 4; ++q) {
-                std::vector<Ordinate> block_data;
+                BlockReducer reducer(block_function);
                 for (int j = q_start[q]; j <= q_end[q]; ++j)
-                    for (const auto& o : smoothed)
-                        if (o.index().year() == i && o.index().month() == j)
-                            block_data.push_back(o);
-                Ordinate ordinate = apply_block_function(block_data, block_function);
-                if (!std::isnan(ordinate.value())) result.add(ordinate);
+                    buckets.accumulate(month_key(i, j), dates, values, reducer);
+                DateTime date;
+                double value = 0.0;
+                if (reducer.try_get_result(date, value)) result.add(Ordinate(date, value));
             }
         }
         return result;
@@ -1279,65 +1444,220 @@ class TimeSeries : public Series<DateTime, double> {
         return TimeSeries(time_interval_, start_date(), synthetic);
     }
 
-    // Creates a deep copy (C# 2329 `Clone()`, which round-trips through `ToXElement()`). XML is
-    // severed, and the round trip is value-preserving anyway: C# writes the index with the "o"
-    // format and the value with "G17", both round-trip formats, and `NaN` survives
-    // `double.TryParse(..., NumberStyles.Any, ...)`. So a direct deep copy is exactly equivalent,
-    // and `core/tests/test_time_series_container.cpp` pins that equivalence bit-for-bit.
+    // Creates a deep copy (C# 2582 `Clone()`). Every NaN is canonicalized to quiet_NaN() while
+    // finite, infinite, and signed-zero values preserve their exact bit patterns.
     TimeSeries clone() const {
         TimeSeries out(time_interval_);
-        out.series_ordinates_ = series_ordinates_;
+        out.series_ordinates_.reserve(series_ordinates_.size());
+        for (const auto& ordinate : series_ordinates_)
+            out.series_ordinates_.emplace_back(ordinate.index(), clone_value(ordinate.value()));
         return out;
     }
 
+    // Returns the ordinate dates as a vector of DateTime ticks in collection order (C# 2629).
+    std::vector<int64_t> index_ticks_to_array() const {
+        std::vector<int64_t> result(series_ordinates_.size());
+        for (std::size_t i = 0; i < series_ordinates_.size(); ++i)
+            result[i] = series_ordinates_[i].index().ticks();
+        return result;
+    }
+
    protected:
-    // The block function every block-series method applies (C# copies this body four times per
-    // method, five methods over). Extracted because the five copies are byte-for-byte the same
-    // computation, and the details ARE the contract:
-    //   - Minimum seeds at `double.MaxValue` and Maximum at `double.MinValue`, both with a STRICT
-    //     comparison, so a block whose values are all NaN leaves the ordinate at its NaN default
-    //     and the caller's `if (!IsNaN)` guard drops it -- which is how a year holding one missing
-    //     value disappears from a Sum or Average series.
-    //   - Minimum and Maximum stamp the EXTREMUM's own date; Sum and Average stamp the LAST
-    //     ordinate's date.
-    static Ordinate apply_block_function(const std::vector<Ordinate>& block_data,
-                                         BlockFunctionType block_function) {
-        Ordinate ordinate;
-        ordinate.set_value(std::numeric_limits<double>::quiet_NaN());
-        if (block_function == BlockFunctionType::Minimum) {
-            double min = std::numeric_limits<double>::max();
-            for (std::size_t j = 0; j < block_data.size(); ++j) {
-                if (block_data[j].value() < min) {
-                    min = block_data[j].value();
-                    ordinate.set_index(block_data[j].index());
-                    ordinate.set_value(block_data[j].value());
-                }
+    static double clone_value(double value) {
+        if (std::isnan(value)) return std::numeric_limits<double>::quiet_NaN();
+        return value;
+    }
+
+    // Start of the calendar-aligned block containing `time` (C# `IntervalStart`, 1608-1626).
+    static DateTime interval_start(const DateTime& time, TimeInterval time_interval,
+                                   const DateTime& origin) {
+        switch (time_interval) {
+            case TimeInterval::OneMonth:
+                return DateTime(time.year(), time.month(), 1, 0, 0, 0);
+            case TimeInterval::OneQuarter:
+                return DateTime(time.year(), 3 * ((time.month() - 1) / 3) + 1, 1, 0, 0, 0);
+            case TimeInterval::OneYear:
+                return DateTime(time.year(), 1, 1, 0, 0, 0);
+            case TimeInterval::SevenDay: {
+                int64_t weeks =
+                    (time.date().ticks() - origin.date().ticks()) / DateTime::kTicksPerDay / 7;
+                return origin.date().add_days(static_cast<double>(7 * weeks));
             }
-        } else if (block_function == BlockFunctionType::Maximum) {
-            double max = std::numeric_limits<double>::lowest();
-            for (std::size_t j = 0; j < block_data.size(); ++j) {
-                if (block_data[j].value() > max) {
-                    max = block_data[j].value();
-                    ordinate.set_index(block_data[j].index());
-                    ordinate.set_value(block_data[j].value());
-                }
-            }
-        } else if (block_function == BlockFunctionType::Sum) {
-            double sum = 0;
-            for (std::size_t j = 0; j < block_data.size(); ++j) sum += block_data[j].value();
-            if (!block_data.empty()) {
-                ordinate.set_index(block_data.back().index());
-                ordinate.set_value(sum);
-            }
-        } else if (block_function == BlockFunctionType::Average) {
-            double sum = 0;
-            for (std::size_t j = 0; j < block_data.size(); ++j) sum += block_data[j].value();
-            if (!block_data.empty()) {
-                ordinate.set_index(block_data.back().index());
-                ordinate.set_value(sum / static_cast<double>(block_data.size()));
+            default: {
+                // Minute, hour and day intervals divide a day, so flooring the ticks aligns
+                // blocks to midnight.
+                int64_t length = static_cast<int64_t>(
+                    std::llround(time_interval_in_hours(time_interval) *
+                                 static_cast<double>(DateTime::kTicksPerHour)));
+                return DateTime(time.ticks() - time.ticks() % length);
             }
         }
-        return ordinate;
+    }
+
+    // Applies a block function to the ordinates of one block, in order (C# `BlockReducer`,
+    // 2251-2327).
+    struct BlockReducer {
+        explicit BlockReducer(BlockFunctionType function)
+            : function_(function),
+              extreme_(function == BlockFunctionType::Minimum
+                           ? std::numeric_limits<double>::max()
+                           : std::numeric_limits<double>::lowest()) {}
+
+        void add(const DateTime& date, double value) {
+            if (function_ == BlockFunctionType::Minimum) {
+                if (value < extreme_) {
+                    extreme_ = value;
+                    index_ = date;
+                    selected_ = true;
+                }
+            } else if (function_ == BlockFunctionType::Maximum) {
+                if (value > extreme_) {
+                    extreme_ = value;
+                    index_ = date;
+                    selected_ = true;
+                }
+            } else {
+                sum_ += value;
+                count_++;
+                index_ = date;
+                selected_ = true;
+            }
+        }
+
+        bool try_get_result(DateTime& index, double& value) const {
+            index = index_;
+            value = std::numeric_limits<double>::quiet_NaN();
+            if (!selected_) return false;
+            if (function_ == BlockFunctionType::Minimum ||
+                function_ == BlockFunctionType::Maximum) {
+                value = extreme_;
+            } else if (function_ == BlockFunctionType::Sum) {
+                value = sum_;
+            } else if (function_ == BlockFunctionType::Average) {
+                value = sum_ / count_;
+            }
+            return !std::isnan(value);
+        }
+
+       private:
+        BlockFunctionType function_;
+        double extreme_;
+        double sum_ = 0.0;
+        int count_ = 0;
+        bool selected_ = false;
+        DateTime index_{};
+    };
+
+    // Stable counting-sort buckets of ordinate positions by integer key (C# `BlockBuckets`,
+    // 2185-2240).
+    class BlockBuckets {
+       public:
+        explicit BlockBuckets(const std::vector<int>& keys) {
+            int min_k = std::numeric_limits<int>::max();
+            int max_k = std::numeric_limits<int>::min();
+            for (int key : keys) {
+                if (key < min_k) min_k = key;
+                if (key > max_k) max_k = key;
+            }
+            min_key_ = min_k;
+            max_key_ = max_k;
+            start_.assign(static_cast<std::size_t>(max_k - min_k + 2), 0);
+            for (int key : keys) start_[static_cast<std::size_t>(key - min_k + 1)]++;
+            for (std::size_t k = 1; k < start_.size(); ++k) start_[k] += start_[k - 1];
+            std::vector<int> next = start_;
+            order_.resize(keys.size());
+            for (std::size_t i = 0; i < keys.size(); ++i) {
+                std::size_t bucket = static_cast<std::size_t>(keys[i] - min_k);
+                order_[static_cast<std::size_t>(next[bucket]++)] = static_cast<int>(i);
+            }
+        }
+
+        int min_key() const { return min_key_; }
+        int max_key() const { return max_key_; }
+
+        void accumulate(int key, const std::vector<DateTime>& dates,
+                        const std::vector<double>& values, BlockReducer& reducer) const {
+            if (key < min_key_ || key > max_key_) return;
+            std::size_t idx = static_cast<std::size_t>(key - min_key_);
+            for (int j = start_[idx]; j < start_[idx + 1]; ++j) {
+                std::size_t pos = static_cast<std::size_t>(order_[static_cast<std::size_t>(j)]);
+                reducer.add(dates[pos], values[pos]);
+            }
+        }
+
+       private:
+        int min_key_ = 0;
+        int max_key_ = 0;
+        std::vector<int> order_;
+        std::vector<int> start_;
+    };
+
+    static int month_key(int year, int month) { return year * 12 + month - 1; }
+
+    static BlockBuckets month_buckets(const std::vector<DateTime>& dates, int& start_year,
+                                      int& end_year) {
+        std::vector<int> keys(dates.size());
+        start_year = std::numeric_limits<int>::max();
+        end_year = std::numeric_limits<int>::min();
+        for (std::size_t i = 0; i < dates.size(); ++i) {
+            int y = dates[i].year();
+            keys[i] = month_key(y, dates[i].month());
+            if (y < start_year) start_year = y;
+            if (y > end_year) end_year = y;
+        }
+        return BlockBuckets(keys);
+    }
+
+    // Gets the dates and values a block series method aggregates (C# `GetBlockSource`, 2103-2145).
+    void get_block_source(SmoothingFunctionType smoothing_function, int period,
+                          bool sort_by_time_flag, std::vector<DateTime>& dates,
+                          std::vector<double>& values) {
+        std::optional<TimeSeries> owned_source;
+        const TimeSeries* source = this;
+        bool cloned = true;
+        if (smoothing_function == SmoothingFunctionType::MovingAverage && period != 1) {
+            owned_source = moving_average(period);
+            source = &(*owned_source);
+            cloned = false;
+        } else if (smoothing_function == SmoothingFunctionType::MovingSum && period != 1) {
+            owned_source = moving_sum(period);
+            source = &(*owned_source);
+            cloned = false;
+        } else if (smoothing_function == SmoothingFunctionType::Difference) {
+            owned_source = difference(period);
+            source = &(*owned_source);
+            cloned = false;
+        }
+
+        int n = source->count();
+        dates.resize(static_cast<std::size_t>(n));
+        values.resize(static_cast<std::size_t>(n));
+        bool ascending = true;
+        for (int i = 0; i < n; ++i) {
+            std::size_t ui = static_cast<std::size_t>(i);
+            const Ordinate& ordinate = source->series_ordinates_[ui];
+            dates[ui] = ordinate.index();
+            values[ui] = cloned ? clone_value(ordinate.value()) : ordinate.value();
+            if (i > 0 && dates[ui] <= dates[ui - 1]) ascending = false;
+        }
+        if (!sort_by_time_flag || ascending) return;
+
+        // Distinct ascending dates are already in the only sorted order. Otherwise use the same
+        // sort as sort_by_time(), so equal dates end up in the same order.
+        std::vector<Ordinate> ordinates;
+        ordinates.reserve(static_cast<std::size_t>(n));
+        for (int i = 0; i < n; ++i) {
+            std::size_t ui = static_cast<std::size_t>(i);
+            ordinates.emplace_back(dates[ui], values[ui]);
+        }
+        utilities::dotnet_list_sort(ordinates, [](const Ordinate& x, const Ordinate& y) {
+            return x.index().compare_to(y.index());
+        });
+        for (int i = 0; i < n; ++i) {
+            std::size_t ui = static_cast<std::size_t>(i);
+            dates[ui] = ordinates[ui].index();
+            values[ui] = ordinates[ui].value();
+        }
     }
 
     // C#'s indexed math overloads all guard with `indexes[i] >= 0 && indexes[i] < Count`.

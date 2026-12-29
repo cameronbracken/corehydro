@@ -1,7 +1,7 @@
-"""The general-purpose optimizer surface over the fourteen ported Numerics optimizers (DE, particle
-swarm, shuffled complex evolution, simulated annealing, multi-start, MLSL, BFGS, Powell, ADAM,
-gradient descent, Nelder-Mead, Brent, golden section, augmented Lagrange). Unlike every other
-verb in toolbox.py/gof.py
+"""The general-purpose optimizer surface over the seventeen ported Numerics optimizers (DE, particle
+swarm, shuffled complex evolution, simulated annealing, CMA-ES, DDS, multi-start, MLSL, BFGS,
+L-BFGS-B, Powell, ADAM, gradient descent, Nelder-Mead, Brent, golden section, augmented Lagrange).
+Unlike every other verb in toolbox.py/gof.py
 (which pass serializable data through the shared ``toolbox_run`` dispatcher), an optimizer takes a
 live Python function, so this goes through its own runner (``core/include/corehydro/numerics/
 support/optimizer_runner.hpp``) and its own bindings (``optim_run`` / ``optim_run_grad`` /
@@ -12,6 +12,7 @@ for verb.
 from __future__ import annotations
 
 import json
+import math
 
 import numpy as np
 
@@ -20,41 +21,56 @@ from ._json import dumps_spec
 
 __all__ = ["Constraint", "OptimResult", "optim_minimize", "optim_maximize"]
 
-# The three tolerance/iteration knobs every one of the fourteen optimizer classes exposes, plus the
-# three only the classes deriving from the ported `Optimizer` base take. ``"nelder_mead"`` and
-# ``"brent"`` are the two standalone classes (see optimizer_runner.hpp's file header);
-# ``"golden_section"`` IS an ``Optimizer`` subclass, so it takes the full base set.
+# The three tolerance/iteration knobs every one of the seventeen optimizer classes exposes, plus
+# the three every class deriving from the ported `Optimizer` base takes. ``"nelder_mead"`` is the
+# one standalone class (see optimizer_runner.hpp's file header); ``"brent"`` now derives from
+# ``Optimizer`` as of v2.3.0 (while keeping ``compute_hessian`` omitted unless explicitly
+# requested so existing callers pay no extra finite-difference probes).
 _SCALAR_CONTROLS = ("max_iterations", "absolute_tolerance", "relative_tolerance")
 _BASE_CONTROLS = _SCALAR_CONTROLS + (
     "max_function_evaluations", "report_failure", "compute_hessian",
 )
-# Per-method: which control names it accepts, whether it needs `initial`, whether it is stochastic
-# (accepts a seed), and whether it takes an analytic gradient. Every validation message below reads
-# off this one table so the Python and R surfaces cannot drift. Every method needs `lower`/`upper`
-# (even "de", "brent" and "golden_section", which take no `initial`); a method with
-# ``needs_initial`` additionally needs an initial guess, and all three of `initial`/`lower`/`upper`
-# are then required to be the same length, which the underlying C++ constructors validate once the
-# request reaches them (NelderMead's ctor does not validate this itself -- see
-# optimizer_runner.hpp's "nelder_mead" arm -- so the length check below is load-bearing, not just a
-# friendlier error, for that one method).
+# Per-method: which control names it accepts, whether it needs `initial` (or accepts an optional
+# `initial`, as CMA-ES and DDS do), whether it is stochastic (accepts a seed), whether it takes an
+# analytic gradient, and whether it accepts infinite box bounds (`lbfgsb`). Every validation
+# message below reads off this one table so the Python and R surfaces cannot drift. Every method
+# needs `lower`/`upper`; a method with ``needs_initial`` additionally needs an initial guess, and
+# all three of `initial`/`lower`/`upper` are then required to be the same length, which the
+# underlying C++ constructors validate once the request reaches them (NelderMead's ctor does not
+# validate this itself -- see optimizer_runner.hpp's "nelder_mead" arm -- so the length check
+# below is load-bearing, not just a friendlier error, for that one method).
 _METHOD_TABLE = {
-    "de": {"controls": _BASE_CONTROLS + ("population_size",),
+    "de": {"controls": _BASE_CONTROLS + ("population_size", "polish", "polish_method",
+                                         "integer_parameters", "initial_population"),
            "needs_initial": False, "stochastic": True, "gradient": False},
-    "particle_swarm": {"controls": _BASE_CONTROLS + ("population_size",),
+    "particle_swarm": {"controls": _BASE_CONTROLS + ("population_size", "polish", "polish_method"),
                        "needs_initial": False, "stochastic": True, "gradient": False},
-    "sce": {"controls": _BASE_CONTROLS + ("complexes", "cce_iterations", "tolerance_steps"),
+    "sce": {"controls": _BASE_CONTROLS + ("complexes", "cce_iterations", "tolerance_steps",
+                                          "polish", "polish_method"),
             "needs_initial": False, "stochastic": True, "gradient": False},
     "simulated_annealing": {
         "controls": _BASE_CONTROLS + ("initial_temperature", "min_temperature", "cooling_rate",
-                                      "update_cycles", "temperature_cycles", "tolerance_steps"),
+                                      "update_cycles", "temperature_cycles", "tolerance_steps",
+                                      "polish", "polish_method"),
         "needs_initial": False, "stochastic": True, "gradient": False},
+    "cmaes": {"controls": _BASE_CONTROLS + ("population_size", "initial_step_size", "restarts",
+                                            "polish", "polish_method"),
+              "needs_initial": False, "optional_initial": True, "stochastic": True,
+              "gradient": False},
+    "dds": {"controls": _BASE_CONTROLS + ("evaluation_budget", "perturbation_size",
+                                          "polish", "polish_method"),
+            "needs_initial": False, "optional_initial": True, "stochastic": True,
+            "gradient": False},
     "multi_start": {"controls": _BASE_CONTROLS + ("local_method", "local_absolute_tolerance",
                                                   "local_relative_tolerance", "polish"),
                     "needs_initial": True, "stochastic": True, "gradient": False},
     "mlsl": {"controls": _BASE_CONTROLS + ("local_method",),
              "needs_initial": True, "stochastic": True, "gradient": False},
-    "bfgs": {"controls": _BASE_CONTROLS, "needs_initial": True, "stochastic": False,
-             "gradient": True},
+    "bfgs": {"controls": _BASE_CONTROLS + ("scale_initial_inverse_hessian",),
+             "needs_initial": True, "stochastic": False, "gradient": True},
+    "lbfgsb": {"controls": _BASE_CONTROLS + ("memory_size", "max_line_search_steps"),
+               "needs_initial": True, "stochastic": False, "gradient": True,
+               "unbounded_box": True},
     "powell": {"controls": _BASE_CONTROLS, "needs_initial": True, "stochastic": False,
                "gradient": False},
     "adam": {"controls": _BASE_CONTROLS + ("alpha", "beta1", "beta2"),
@@ -63,7 +79,7 @@ _METHOD_TABLE = {
                          "needs_initial": True, "stochastic": False, "gradient": True},
     "nelder_mead": {"controls": _SCALAR_CONTROLS, "needs_initial": True, "stochastic": False,
                     "gradient": False},
-    "brent": {"controls": _SCALAR_CONTROLS, "needs_initial": False, "stochastic": False,
+    "brent": {"controls": _BASE_CONTROLS, "needs_initial": False, "stochastic": False,
               "gradient": False},
     "golden_section": {"controls": _BASE_CONTROLS, "needs_initial": False, "stochastic": False,
                        "gradient": False},
@@ -77,7 +93,12 @@ _METHODS = tuple(_METHOD_TABLE)
 _CONTROL_KEYS = {name for spec in _METHOD_TABLE.values() for name in spec["controls"]}
 _STOCHASTIC_METHODS = {m for m, spec in _METHOD_TABLE.items() if spec["stochastic"]}
 _NEEDS_INITIAL = {m for m, spec in _METHOD_TABLE.items() if spec["needs_initial"]}
+_ACCEPTS_INITIAL = {
+    m for m, spec in _METHOD_TABLE.items()
+    if spec["needs_initial"] or spec.get("optional_initial")
+}
 _GRADIENT_METHODS = {m for m, spec in _METHOD_TABLE.items() if spec["gradient"]}
+_UNBOUNDED_BOX_METHODS = {m for m, spec in _METHOD_TABLE.items() if spec.get("unbounded_box")}
 # The methods taking `constraints` and `inner`. Read off the same table (an absent ``constrained``
 # key means False) so the two arguments can never drift from the method list above.
 _CONSTRAINT_METHODS = {m for m, spec in _METHOD_TABLE.items() if spec.get("constrained")}
@@ -87,10 +108,12 @@ _CONSTRAINT_TYPES = ("eq", "le", "ge")
 # The keys an ``inner`` sub-spec may carry. ``seed`` is there because an inner optimizer may be one
 # of the stochastic methods; the C++ runner reads exactly these.
 _INNER_KEYS = ("method", "initial", "lower", "upper", "control", "seed")
-# The three local methods MLSL and MultiStart actually construct. ADAM and GradientDescent are
-# LocalMethod members upstream but throw "Unsupported local method" inside both classes (see
+# The four local methods MLSL and MultiStart construct. ADAM and GradientDescent are LocalMethod
+# members upstream but throw "Unsupported local method" inside both classes (see
 # optimization/support/local_method.hpp), so they are not offered here.
-_LOCAL_METHODS = ("bfgs", "nelder_mead", "powell")
+_LOCAL_METHODS = ("bfgs", "nelder_mead", "powell", "lbfgsb")
+# Global polishing (Optimizer::validate_polish_method) supports BFGS, Nelder-Mead, and Powell.
+_POLISH_METHODS = ("bfgs", "nelder_mead", "powell")
 
 
 class Constraint:
@@ -197,15 +220,32 @@ class OptimResult:
         return out
 
 
+def _encode_bounds(arr: np.ndarray, allow_inf: bool) -> list:
+    """Internal: serialize box bounds, encoding +/-inf as string tokens for L-BFGS-B."""
+    if not allow_inf:
+        return arr.tolist()
+    out: list = []
+    for v in arr:
+        fv = float(v)
+        if math.isinf(fv):
+            out.append("-inf" if fv < 0 else "inf")
+        else:
+            out.append(fv)
+    return out
+
+
 def _inner_spec(inner: dict) -> dict:
     """Internal: the ``inner`` sub-spec, shaped exactly like a top-level spec (the C++ runner reads
     both through the same reader) minus ``maximize``, which AugmentedLagrange never gives its inner
     optimizer -- it always drives it through minimize(), whatever the outer request. A vector left
     out here falls back to the top-level one C++-side, so naming only a method is enough."""
     spec: dict = {"method": inner["method"]}
-    for key in ("lower", "upper", "initial"):
+    allow_inf = inner["method"] in _UNBOUNDED_BOX_METHODS
+    for key in ("lower", "upper"):
         if inner.get(key) is not None:
-            spec[key] = np.asarray(inner[key], dtype=float).ravel().tolist()
+            spec[key] = _encode_bounds(np.asarray(inner[key], dtype=float).ravel(), allow_inf)
+    if inner.get("initial") is not None:
+        spec["initial"] = np.asarray(inner["initial"], dtype=float).ravel().tolist()
     if inner.get("seed") is not None:
         spec["seed"] = int(inner["seed"])
     if inner.get("control"):
@@ -276,11 +316,17 @@ def _optim_run(objective, lower, upper, initial, method: str, seed, control: dic
             f"`local_method` must be one of {list(_LOCAL_METHODS)}; "
             f"got {control['local_method']!r}"
         )
-    # `initial` is only read by the arms of the methods that need it; the others never look at it,
-    # so a caller-supplied `initial` for one of those would silently do nothing.
-    if initial is not None and method not in _NEEDS_INITIAL:
+    if "polish_method" in control and control["polish_method"] not in _POLISH_METHODS:
         raise ValueError(
-            f"`initial` only applies to method(s) {sorted(_NEEDS_INITIAL)}; got method {method!r}"
+            f"`polish_method` must be one of {list(_POLISH_METHODS)}; "
+            f"got {control['polish_method']!r}"
+        )
+    # `initial` is only read by the arms of the methods that need or optionally accept it; the
+    # others never look at it, so a caller-supplied `initial` for one of those would silently do
+    # nothing.
+    if initial is not None and method not in _ACCEPTS_INITIAL:
+        raise ValueError(
+            f"`initial` only applies to method(s) {sorted(_ACCEPTS_INITIAL)}; got method {method!r}"
         )
     for name, value in (("constraints", constraints), ("inner", inner)):
         if value is not None and method not in _CONSTRAINT_METHODS:
@@ -308,9 +354,10 @@ def _optim_run(objective, lower, upper, initial, method: str, seed, control: dic
                     f"`inner['method']` must be one of {_METHODS}; got {inner['method']!r}"
                 )
 
+    allow_inf = method in _UNBOUNDED_BOX_METHODS
     spec: dict = {"method": method, "maximize": bool(maximize)}
-    spec["lower"] = lower_a.tolist()
-    spec["upper"] = upper_a.tolist()
+    spec["lower"] = _encode_bounds(lower_a, allow_inf)
+    spec["upper"] = _encode_bounds(upper_a, allow_inf)
     if initial_a is not None:
         spec["initial"] = initial_a.tolist()
     if seed is not None:
@@ -382,7 +429,7 @@ def optim_minimize(objective, lower=None, upper=None, initial=None, method: str 
                    inner: dict | None = None) -> OptimResult:
     """Minimize a user-written objective.
 
-    Runs one of the fourteen ported Numerics optimizers over a Python function. The optimizer's
+    Runs one of the seventeen ported Numerics optimizers over a Python function. The optimizer's
     random number generator lives in C++, so a seeded run reproduces exactly, and reproduces
     identically in corehydror.
 
@@ -394,44 +441,51 @@ def optim_minimize(objective, lower=None, upper=None, initial=None, method: str 
         Parameter bounds, the same length as the parameter vector. Required for every method,
         including ``"de"``, ``"brent"`` and ``"golden_section"``, which take no ``initial``.
         ``"brent"`` and ``"golden_section"`` are one-dimensional: pass a single bound each.
+        ``"lbfgsb"`` additionally accepts ``-inf``/``inf`` for unbounded coordinates.
     initial : array_like, optional
         Starting values, the same length as ``lower``/``upper``. Required for ``"bfgs"``,
-        ``"powell"``, ``"mlsl"``, ``"multi_start"``, ``"adam"``, ``"gradient_descent"`` and
-        ``"nelder_mead"``.
-    method : {"de", "particle_swarm", "sce", "simulated_annealing", "multi_start", "mlsl", "bfgs", \
-"powell", "adam", "gradient_descent", "nelder_mead", "brent", "golden_section", \
-"augmented_lagrange"}
-        ``"de"`` (differential evolution) is the default. The five global methods are ``"de"``,
-        ``"particle_swarm"``, ``"sce"`` (shuffled complex evolution), ``"simulated_annealing"``
-        and ``"multi_start"``; ``"mlsl"`` is multi-level single linkage; ``"augmented_lagrange"``
-        is the one constrained method; the rest are local.
+        ``"lbfgsb"``, ``"powell"``, ``"mlsl"``, ``"multi_start"``, ``"adam"``,
+        ``"gradient_descent"``, ``"nelder_mead"``, and ``"augmented_lagrange"``; optional for
+        ``"cmaes"`` and ``"dds"``.
+    method : {"de", "particle_swarm", "sce", "simulated_annealing", "cmaes", "dds", "multi_start", \
+"mlsl", "bfgs", "lbfgsb", "powell", "adam", "gradient_descent", "nelder_mead", "brent", \
+"golden_section", "augmented_lagrange"}
+        ``"de"`` (differential evolution) is the default. The seven global methods are ``"de"``,
+        ``"particle_swarm"``, ``"sce"`` (shuffled complex evolution), ``"simulated_annealing"``,
+        ``"cmaes"`` (covariance matrix adaptation evolution strategy), ``"dds"`` (dynamically
+        dimensioned search), and ``"multi_start"``; ``"mlsl"`` is multi-level single linkage;
+        ``"augmented_lagrange"`` is the one constrained method; the rest are local.
     seed : int, optional
         Seed for the stochastic methods (``"de"``, ``"particle_swarm"``, ``"sce"``,
-        ``"simulated_annealing"``, ``"multi_start"``, ``"mlsl"``); an error for any other method.
+        ``"simulated_annealing"``, ``"cmaes"``, ``"dds"``, ``"multi_start"``, ``"mlsl"``); an
+        error for any other method.
     control : dict, optional
         Optimizer settings. Every method accepts ``max_iterations``, ``absolute_tolerance`` and
-        ``relative_tolerance``. Every method except ``"nelder_mead"`` and ``"brent"`` (the two
-        classes that do not derive from the ported ``Optimizer`` base) additionally accepts
+        ``relative_tolerance``. Every method except ``"nelder_mead"`` additionally accepts
         ``max_function_evaluations``, ``report_failure`` (default ``True``, which surfaces a
         configuration failure as a Python exception rather than returning a failed status
-        quietly) and ``compute_hessian``. The method-specific settings are ``population_size``
-        (``"de"``, ``"particle_swarm"``); ``complexes``, ``cce_iterations`` and
-        ``tolerance_steps`` (``"sce"``); ``initial_temperature``, ``min_temperature``,
-        ``cooling_rate``, ``update_cycles``, ``temperature_cycles`` and ``tolerance_steps``
-        (``"simulated_annealing"``); ``local_method`` (``"multi_start"``, ``"mlsl"``, one of
-        ``"bfgs"``, ``"nelder_mead"``, ``"powell"``); ``local_absolute_tolerance``,
-        ``local_relative_tolerance``, ``polish`` (``"multi_start"``); ``alpha``, the step size or
-        learning rate (``"adam"``, ``"gradient_descent"``); and ``beta1``, ``beta2``, the two decay
-        factors (``"adam"``). Passing a setting a method
-        does not read is an error rather than a silent no-op. ``compute_hessian`` DEFAULTS TO
-        ``True`` for the ``Optimizer``-base methods (matching the ported C# ``Optimizer`` base),
-        so a successful run returns a Hessian, computed by extra objective evaluations, unless
-        ``control={"compute_hessian": False}`` turns it off.
+        quietly) and ``compute_hessian`` (defaults to ``False`` for ``"brent"`` unless
+        explicitly requested). The method-specific settings are ``population_size`` (``"de"``,
+        ``"particle_swarm"``, ``"cmaes"``); ``integer_parameters`` and ``initial_population``
+        (``"de"``); ``complexes``, ``cce_iterations`` and ``tolerance_steps`` (``"sce"``);
+        ``initial_temperature``, ``min_temperature``, ``cooling_rate``, ``update_cycles``,
+        ``temperature_cycles`` and ``tolerance_steps`` (``"simulated_annealing"``);
+        ``initial_step_size`` and ``restarts`` (``"cmaes"``); ``evaluation_budget`` and
+        ``perturbation_size`` (``"dds"``); ``polish`` and ``polish_method`` (``"bfgs"``,
+        ``"nelder_mead"``, or ``"powell"`` for ``"de"``, ``"particle_swarm"``, ``"sce"``,
+        ``"simulated_annealing"``, ``"cmaes"``, ``"dds"``); ``local_method`` (``"multi_start"``,
+        ``"mlsl"``, one of ``"bfgs"``, ``"nelder_mead"``, ``"powell"``, ``"lbfgsb"``);
+        ``local_absolute_tolerance``, ``local_relative_tolerance``, ``polish``
+        (``"multi_start"``); ``scale_initial_inverse_hessian`` (``"bfgs"``); ``memory_size`` and
+        ``max_line_search_steps`` (``"lbfgsb"``); ``alpha``, the step size or learning rate
+        (``"adam"``, ``"gradient_descent"``); and ``beta1``, ``beta2``, the two decay factors
+        (``"adam"``). Passing a setting a method does not read is an error rather than a silent
+        no-op.
     gradient : callable, optional
         Takes the parameter vector and returns one partial derivative per parameter. Accepted by
-        ``"bfgs"``, ``"adam"``, and ``"gradient_descent"``, an error for every other method.
-        Omitted, these methods differentiate the objective numerically, exactly as the upstream C# classes do with
-        a null gradient.
+        ``"bfgs"``, ``"lbfgsb"``, ``"adam"``, and ``"gradient_descent"``, an error for every
+        other method. Omitted, these methods differentiate the objective numerically, exactly as
+        the upstream C# classes do with a null gradient.
     constraints : list of Constraint, optional
         Required by, and accepted only by, ``method="augmented_lagrange"``.
     inner : dict, optional

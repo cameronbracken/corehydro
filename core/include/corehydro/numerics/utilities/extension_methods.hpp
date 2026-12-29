@@ -1,4 +1,5 @@
-// ported from: Numerics/Utilities/ExtensionMethods.cs @ 7e8e8d1
+// ported from: Numerics/Utilities/ExtensionMethods.cs @ f97fb00
+// (v2.3.0 @ f97fb00 contains XML doc-comment updates only; no behavioral changes.)
 //
 // C# extends `System.Random`/arrays/`Vector`/`Matrix` with instance-style extension
 // methods; C++ has no such mechanism, so each ported member becomes a free function

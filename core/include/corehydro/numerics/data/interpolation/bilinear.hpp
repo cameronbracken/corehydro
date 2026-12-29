@@ -1,4 +1,4 @@
-// ported from: Numerics/Data/Interpolation/Bilinear.cs @ 2a0357a
+// ported from: Numerics/Data/Interpolation/Bilinear.cs @ f97fb00
 //
 // 2D interpolation via repeated 1D linear interpolation, with independent optional
 // transforms (None/Logarithmic/NormalZ) on x1, x2, and y. Designed to be compatible with
@@ -73,6 +73,18 @@ class Bilinear {
         use_smart_search_ = value;
         x1_li_.set_use_smart_search(value);
         x2_li_.set_use_smart_search(value);
+    }
+
+    // Given pairs of x1 and x2 values, returns an interpolated y-value for each pair, evaluated
+    // in order through the scalar method (C# Interpolate(IList<double>, IList<double>),
+    // lines 129-139).
+    std::vector<double> interpolate(const std::vector<double>& x1,
+                                    const std::vector<double>& x2) const {
+        if (x1.size() != x2.size())
+            throw std::invalid_argument("The x1 and x2 values must have the same length.");
+        std::vector<double> result(x1.size());
+        for (std::size_t i = 0; i < x1.size(); ++i) result[i] = interpolate(x1[i], x2[i]);
+        return result;
     }
 
     // Given a value x1 and x2, returns an interpolated value for y.

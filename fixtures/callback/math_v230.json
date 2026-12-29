@@ -1,0 +1,168 @@
+{
+  "kind": "callback",
+  "source": "Numerics/Mathematics/Integration/AdaptiveGaussKronrod.cs (agk_method=qags/local_bisection/recursive, min_depth, max_depth); curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "cases": [
+    {
+      "name": "quadrature_agk_qags_peak",
+      "construct": {
+        "group": "math",
+        "method": "quadrature",
+        "callback": "Quad_Peak",
+        "options": {
+          "method": "gauss_kronrod",
+          "agk_method": "qags",
+          "lower": -1.0,
+          "upper": 1.0,
+          "absolute_tolerance": 1e-10,
+          "relative_tolerance": 1e-10
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "value",
+          "expected": 0.031215933202164876,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-11
+        },
+        {
+          "method": "value",
+          "expected": 483,
+          "mode": "equal",
+          "args": [
+            1
+          ]
+        },
+        {
+          "method": "value",
+          "expected": 9.136515078046514e-11,
+          "mode": "abs",
+          "args": [
+            2
+          ],
+          "tol": 1e-12
+        }
+      ]
+    },
+    {
+      "name": "quadrature_agk_qags_cosine",
+      "construct": {
+        "group": "math",
+        "method": "quadrature",
+        "callback": "Quad_Cosine",
+        "options": {
+          "method": "gauss_kronrod",
+          "agk_method": "qags",
+          "lower": 0.0,
+          "upper": 3.0
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "value",
+          "expected": 0.14112000805986724,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-12
+        },
+        {
+          "method": "value",
+          "expected": 21,
+          "mode": "equal",
+          "args": [
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "name": "quadrature_agk_local_bisection_min_depth",
+      "construct": {
+        "group": "math",
+        "method": "quadrature",
+        "callback": "Quad_Peak",
+        "options": {
+          "method": "gauss_kronrod",
+          "agk_method": "local_bisection",
+          "lower": -1.0,
+          "upper": 1.0,
+          "min_depth": 2,
+          "max_depth": 50
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "value",
+          "expected": 0.031215933202164866,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-11
+        },
+        {
+          "method": "value",
+          "expected": 483,
+          "mode": "equal",
+          "args": [
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "name": "quadrature_agk_recursive_alias",
+      "construct": {
+        "group": "math",
+        "method": "quadrature",
+        "callback": "Quad_Cosine",
+        "options": {
+          "method": "gauss_kronrod",
+          "agk_method": "recursive",
+          "lower": 0.0,
+          "upper": 3.0,
+          "min_depth": 1
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "value",
+          "expected": 0.14112000805986724,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-12
+        },
+        {
+          "method": "value",
+          "expected": 63,
+          "mode": "equal",
+          "args": [
+            1
+          ]
+        }
+      ]
+    }
+  ]
+}

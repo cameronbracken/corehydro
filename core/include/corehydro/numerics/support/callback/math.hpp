@@ -17,7 +17,8 @@
 //   gradient:   {"point": [1.0, 1.0]}
 //   hessian:    {"point": [1.0, 2.0]}
 //   quadrature: {"lower": 0.0, "upper": 3.0, "absolute_tolerance": 1e-8,
-//                "relative_tolerance": 1e-8, "max_function_evaluations": 10000000}
+//                "relative_tolerance": 1e-8, "max_function_evaluations": 10000000,
+//                "agk_method": "local_bisection|qags", "min_depth": 0, "max_depth": 100}
 //   quadrature_2d: {"min_x": 0.0, "max_x": 1.0, "min_y": 0.0, "max_y": 1.0,
 //                   "method": "adaptive_gauss_kronrod", "absolute_tolerance": 1e-8,
 //                   "relative_tolerance": 1e-8, "min_depth": 0, "max_depth": 100,
@@ -196,14 +197,15 @@
 
 #include "corehydro/numerics/math/differentiation/numerical_derivative.hpp"
 #include "corehydro/numerics/math/integration/adaptive_gauss_kronrod.hpp"
+#include "corehydro/numerics/math/integration/adaptive_gauss_kronrod_2d.hpp"
 #include "corehydro/numerics/math/integration/adaptive_gauss_lobatto.hpp"
 #include "corehydro/numerics/math/integration/adaptive_simpsons_rule.hpp"
 #include "corehydro/numerics/math/integration/adaptive_simpsons_rule_2d.hpp"
-#include "corehydro/numerics/math/integration/adaptive_gauss_kronrod_2d.hpp"
 #include "corehydro/numerics/math/integration/integration.hpp"
 #include "corehydro/numerics/math/integration/miser.hpp"
 #include "corehydro/numerics/math/integration/monte_carlo_integration.hpp"
 #include "corehydro/numerics/math/integration/simpsons_rule.hpp"
+#include "corehydro/numerics/math/integration/support/adaptive_gauss_kronrod_method.hpp"
 #include "corehydro/numerics/math/integration/trapezoidal_rule.hpp"
 #include "corehydro/numerics/math/integration/vegas.hpp"
 #include "corehydro/numerics/math/linalg/matrix.hpp"
@@ -464,12 +466,25 @@ inline CallbackResult run_math(const std::string& method, const JsonValue& o,
             double lower = require_double(o, "lower", "math/quadrature");
             double upper = require_double(o, "upper", "math/quadrature");
             integration::AdaptiveGaussKronrod agk(fx, lower, upper);
+            if (o.contains("agk_method") && !o.at("agk_method").is_null()) {
+                const std::string& am = o.at("agk_method").as_string();
+                if (am == "local_bisection" || am == "recursive")
+                    agk.set_method(integration::AdaptiveGaussKronrodMethod::LocalBisection);
+                else if (am == "qags")
+                    agk.set_method(integration::AdaptiveGaussKronrodMethod::Qags);
+                else
+                    throw std::invalid_argument(
+                        "math/quadrature (gauss_kronrod): unknown 'agk_method' '" + am +
+                        "'; expected 'local_bisection' or 'qags'");
+            }
             if (o.contains("absolute_tolerance"))
                 agk.absolute_tolerance = o.at("absolute_tolerance").as_double();
             if (o.contains("relative_tolerance"))
                 agk.relative_tolerance = o.at("relative_tolerance").as_double();
             if (o.contains("max_function_evaluations"))
                 agk.max_function_evaluations = o.at("max_function_evaluations").as_int();
+            if (o.contains("min_depth")) agk.min_depth = o.at("min_depth").as_int();
+            if (o.contains("max_depth")) agk.max_depth = o.at("max_depth").as_int();
             try {
                 agk.integrate();
             } catch (...) {
@@ -718,7 +733,7 @@ inline CallbackResult run_math(const std::string& method, const JsonValue& o,
         integration::IntegrationStatus status = integration::IntegrationStatus::None;
         try {
             if (qmethod == "monte_carlo") {
-                integration::MonteCarloIntegration mc(fx, dimensions, min_v, max_v);
+                integration::MonteCarloIntegration mc(fx, dimensions, min_v, max_v, sobol_path);
                 if (o.contains("seed"))
                     mc.random = bfsampling::MersenneTwister(
                         static_cast<std::uint32_t>(o.at("seed").as_int()));

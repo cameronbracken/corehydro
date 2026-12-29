@@ -1,24 +1,84 @@
 // corehydro ADDITION -- toolbox group header, no upstream C# counterpart.
 //
 // Holds the `statistics` group's dispatch arm: the running/summary accumulator (with its
-// "resume from a prior state" path), product moments, L-moments, ranks, percentiles, and running
-// covariance, plus flatten_matrix, the one helper it needs to pack matrix blocks into a flat
-// ToolboxResult. Includes toolbox/common.hpp, which defines the shared ToolboxResult/data_at/
-// scalar helpers used here.
+// "resume from a prior state" path), product moments, L-moments (4-moment default or arbitrary
+// `nmom`), ranks, median, percentiles (Type 7 and unweighted/weighted plotting-position),
+// weighted plotting positions, Wilson score interval, Kish effective sample size, column-wise
+// finite matrix statistics (means, variances, standard deviations, percentiles, L-moments),
+// global sensitivity indices, and running covariance. Includes toolbox/common.hpp, which
+// defines the shared ToolboxResult/data_at/scalar helpers used here.
 #pragma once
 
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-#include "corehydro/numerics/data/running_covariance_matrix.hpp"
 #include "corehydro/numerics/data/global_sensitivity.hpp"
+#include "corehydro/numerics/data/plotting_positions.hpp"
+#include "corehydro/numerics/data/running_covariance_matrix.hpp"
 #include "corehydro/numerics/data/running_statistics.hpp"
 #include "corehydro/numerics/data/statistics.hpp"
 #include "corehydro/numerics/math/linalg/matrix.hpp"
 #include "corehydro/numerics/support/toolbox/common.hpp"
 
 namespace corehydro::numerics::support::detail {
+
+// Accepts both snake_case ("kaplan_meier") and C# PascalCase ("KaplanMeier").
+inline numerics::data::plotting_positions::PlottingPositionType parse_plotting_position_token(
+    const std::string& s) {
+    using PP = numerics::data::plotting_positions::PlottingPositionType;
+    std::string k;
+    for (char c : s) {
+        if (c != '_' && c != '-')
+            k.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));
+    }
+    if (k == "weibull") return PP::Weibull;
+    if (k == "median") return PP::Median;
+    if (k == "blom") return PP::Blom;
+    if (k == "cunnane") return PP::Cunnane;
+    if (k == "gringorten") return PP::Gringorten;
+    if (k == "hazen") return PP::Hazen;
+    if (k == "kaplanmeier") return PP::KaplanMeier;
+    throw std::runtime_error("unknown plotting position '" + s +
+                             "'; expected weibull, median, blom, cunnane, gringorten, hazen, "
+                             "or kaplan_meier");
+}
+
+inline bool sorted_option(const JsonValue& options) {
+    if (options.contains("sorted") && !options.at("sorted").is_null())
+        return options.at("sorted").as_bool();
+    return options.value_or("data_is_sorted", false);
+}
+
+inline ToolboxResult pack_column_vector_result(const std::vector<double>& stats,
+                                               const std::vector<int>& excluded,
+                                               bool include_excluded) {
+    ToolboxResult r;
+    if (!include_excluded) {
+        r.values = stats;
+        return r;
+    }
+    r.dims = {2, static_cast<int>(stats.size())};
+    r.values.reserve(stats.size() * 2);
+    r.values.insert(r.values.end(), stats.begin(), stats.end());
+    for (int e : excluded) r.values.push_back(static_cast<double>(e));
+    return r;
+}
+
+inline ToolboxResult pack_column_matrix_result(const std::vector<std::vector<double>>& mat,
+                                               const std::vector<int>& excluded, int cols,
+                                               bool include_excluded) {
+    ToolboxResult r;
+    int rows_out = static_cast<int>(mat.size()) + (include_excluded ? 1 : 0);
+    r.dims = {rows_out, cols};
+    r.values.reserve(static_cast<std::size_t>(rows_out) * static_cast<std::size_t>(cols));
+    for (const auto& row : mat) r.values.insert(r.values.end(), row.begin(), row.end());
+    if (include_excluded) {
+        for (int e : excluded) r.values.push_back(static_cast<double>(e));
+    }
+    return r;
+}
 
 // Flattens a Matrix row-major into a plain vector<double> -- the shape run_running_covariance
 // below needs to pack a mean vector and several size x size matrices into one ToolboxResult, and
@@ -35,6 +95,19 @@ inline ToolboxResult run_statistics(const std::string& method,
                                     const std::vector<std::vector<double>>& data,
                                     const JsonValue& options) {
     namespace nd = numerics::data;
+
+    // Scalar-only method taking no data vectors.
+    if (method == "wilson_score_interval") {
+        double successes = options.at("successes").as_double();
+        double trials = options.at("trials").as_double();
+        double confidence_level = options.value_or("confidence_level", 0.95);
+        auto [lo, hi] = nd::wilson_score_interval(successes, trials, confidence_level);
+        ToolboxResult r;
+        r.values = {lo, hi};
+        r.names = {"lower", "upper"};
+        return r;
+    }
+
     const std::vector<double>& x = data_at(data, 0, "statistics", method);
 
     if (method == "summary" || method == "running") {
@@ -67,9 +140,29 @@ inline ToolboxResult run_statistics(const std::string& method,
     }
     if (method == "l_moments") {
         ToolboxResult r;
+        if (options.contains("nmom") && !options.at("nmom").is_null()) {
+            int nmom = options.at("nmom").as_int();
+            r.values = nd::linear_moments(x, nmom);
+            r.names.reserve(static_cast<std::size_t>(nmom));
+            for (int k = 0; k < nmom; ++k) {
+                if (k == 0)
+                    r.names.push_back("l1");
+                else if (k == 1)
+                    r.names.push_back("l2");
+                else
+                    r.names.push_back("t" + std::to_string(k + 1));
+            }
+            return r;
+        }
         r.values = nd::linear_moments(x);
         r.names = {"l1", "l2", "t3", "t4"};
         return r;
+    }
+    if (method == "median") {
+        return scalar(nd::median(x, sorted_option(options)));
+    }
+    if (method == "effective_sample_size") {
+        return scalar(nd::effective_sample_size(x));
     }
     if (method == "ranks") {
         ToolboxResult r;
@@ -78,10 +171,116 @@ inline ToolboxResult run_statistics(const std::string& method,
     }
     if (method == "percentile") {
         ToolboxResult r;
-        bool sorted = options.value_or("sorted", false);
+        bool sorted = sorted_option(options);
         for (double p : data_at(data, 1, "statistics", method))
             r.values.push_back(nd::percentile(x, p, sorted));
         return r;
+    }
+    if (method == "plotting_position_percentile") {
+        if (!options.contains("plotting_position") || options.at("plotting_position").is_null())
+            throw std::runtime_error(
+                "toolbox method 'statistics.plotting_position_percentile' needs a "
+                "'plotting_position' option");
+        auto pp_type = parse_plotting_position_token(options.at("plotting_position").as_string());
+        const std::vector<double>& probs = data_at(data, 1, "statistics", method);
+        bool sorted = sorted_option(options);
+        ToolboxResult r;
+        if (data.size() > 2)
+            r.values = nd::percentile(x, probs, data[2], pp_type, sorted);
+        else
+            r.values = nd::percentile(x, probs, pp_type, sorted);
+        return r;
+    }
+    if (method == "weighted_plotting_positions") {
+        const bool has_pp =
+            options.contains("plotting_position") && !options.at("plotting_position").is_null();
+        const bool has_alpha = options.contains("alpha") && !options.at("alpha").is_null();
+        if (has_pp && has_alpha)
+            throw std::invalid_argument(
+                "toolbox method 'statistics.weighted_plotting_positions' accepts either "
+                "'plotting_position' or 'alpha', not both");
+        ToolboxResult r;
+        if (has_alpha) {
+            r.values = nd::plotting_positions::function(x, options.at("alpha").as_double());
+        } else {
+            auto pp_type =
+                has_pp ? parse_plotting_position_token(options.at("plotting_position").as_string())
+                       : nd::plotting_positions::PlottingPositionType::Weibull;
+            r.values = nd::plotting_positions::function(x, pp_type);
+        }
+        return r;
+    }
+    if (method == "column_means" || method == "column_variances" ||
+        method == "column_standard_deviations" || method == "column_percentiles" ||
+        method == "column_linear_moments") {
+        if (!options.contains("rows") || !options.contains("cols"))
+            throw std::runtime_error("toolbox method 'statistics." + method +
+                                     "' needs 'rows' and 'cols' options");
+        int rows = options.at("rows").as_int();
+        int cols = options.at("cols").as_int();
+        if (rows < 0 || cols < 0)
+            throw std::invalid_argument("toolbox method 'statistics." + method +
+                                        "' matrix dimensions must be non-negative");
+        const std::size_t ur = static_cast<std::size_t>(rows);
+        const std::size_t uc = static_cast<std::size_t>(cols);
+        bool include_excluded = options.value_or("include_excluded", false);
+        std::vector<int> excluded;
+
+        if (method == "column_means")
+            return pack_column_vector_result(nd::column_means(x, ur, uc, excluded), excluded,
+                                             include_excluded);
+        if (method == "column_variances")
+            return pack_column_vector_result(nd::column_variances(x, ur, uc, excluded), excluded,
+                                             include_excluded);
+        if (method == "column_standard_deviations")
+            return pack_column_vector_result(nd::column_standard_deviations(x, ur, uc, excluded),
+                                             excluded, include_excluded);
+        if (method == "column_percentiles") {
+            std::vector<double> probs;
+            if (data.size() > 1) {
+                probs = data[1];
+            } else if (options.contains("p") && !options.at("p").is_null()) {
+                const JsonValue& pv = options.at("p");
+                if (pv.type() == JsonValue::Type::Array)
+                    probs = pv.as_double_vector();
+                else
+                    probs = {pv.as_double()};
+            } else {
+                throw std::runtime_error(
+                    "toolbox method 'statistics.column_percentiles' needs probabilities in "
+                    "data[1] or options.p");
+            }
+            std::vector<std::vector<double>> mat;
+            if (options.contains("plotting_position") &&
+                !options.at("plotting_position").is_null()) {
+                auto pp_type =
+                    parse_plotting_position_token(options.at("plotting_position").as_string());
+                mat = nd::column_percentiles(x, ur, uc, probs, pp_type, excluded);
+            } else {
+                mat = nd::column_percentiles(x, ur, uc, probs, excluded);
+            }
+            return pack_column_matrix_result(mat, excluded, cols, include_excluded);
+        }
+
+        // column_linear_moments
+        std::vector<std::vector<double>> mat;
+        if (options.contains("nmom") && !options.at("nmom").is_null()) {
+            int nmom = options.at("nmom").as_int();
+            if (nmom < 1) throw std::out_of_range("The number of L-moments must be at least 1.");
+            if (nmom == 4) {
+                mat = nd::column_linear_moments(x, ur, uc, excluded);
+            } else {
+                mat = nd::detail::finite_column_statistics(
+                    x, ur, uc, static_cast<std::size_t>(nmom),
+                    [nmom](const std::vector<double>& col) {
+                        return nd::linear_moments(col, nmom);
+                    },
+                    excluded);
+            }
+        } else {
+            mat = nd::column_linear_moments(x, ur, uc, excluded);
+        }
+        return pack_column_matrix_result(mat, excluded, cols, include_excluded);
     }
     if (method == "first_order_sobol" || method == "pawn" || method == "pawn_median" ||
         method == "borgonovo_delta") {

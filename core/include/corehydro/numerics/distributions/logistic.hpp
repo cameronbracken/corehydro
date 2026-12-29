@@ -1,14 +1,10 @@
-// ported from: Numerics/Distributions/Univariate/Logistic.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Logistic.cs @ f97fb00
 //
-// The Logistic distribution with location ξ and scale α. Logic mirrors the C# source
+// The Logistic distribution with location xi and scale alpha. Logic mirrors the C# source
 // method-for-method. IStandardError, IBootstrappable, and the WPF helpers are not ported
-// (desktop / uncertainty-analysis concerns). ILinearMomentEstimation is not implemented
-// in the C# source and is therefore absent here.
-// Re-audited against v2.1.4's "Harden distribution parameter validation" wave: C#'s
-// SetParameters now assigns Xi/Alpha directly before computing _parametersValid once from
-// the final (location, scale) pair (the old code let the Xi/Alpha property setters
-// revalidate against a stale sibling field). This port already assigned xi_/alpha_
-// directly and validated once at the end -- pre-aligned, no code change.
+// (desktop / uncertainty-analysis concerns).
+// v2.3.0 sync (@ f97fb00): implements ILinearMomentEstimation (L1 = xi, L2 = alpha,
+// T3 = 0, T4 = 1/6) and wires MethodOfLinearMoments into estimate().
 #pragma once
 #include <string>
 #include <cmath>
@@ -17,6 +13,7 @@
 
 #include "corehydro/numerics/data/statistics.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_linear_moment_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
@@ -27,8 +24,18 @@ namespace corehydro::numerics::distributions {
 
 class Logistic : public UnivariateDistributionBase,
                  public IEstimation,
+                 public ILinearMomentEstimation,
                  public IMaximumLikelihoodEstimation {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     Logistic() { set_parameters(0.0, 0.1); }
     Logistic(double location, double scale) { set_parameters(location, scale); }
 
@@ -118,6 +125,8 @@ class Logistic : public UnivariateDistributionBase,
         distribution_numerics::validate_sample(sample, 4);
         if (method == ParameterEstimationMethod::MethodOfMoments) {
             set_parameters(parameters_from_moments(data::product_moments(sample)));
+        } else if (method == ParameterEstimationMethod::MethodOfLinearMoments) {
+            set_parameters(parameters_from_linear_moments(data::linear_moments(sample)));
         } else if (method == ParameterEstimationMethod::MaximumLikelihood) {
             set_parameters(mle(sample));
         } else {
@@ -129,6 +138,21 @@ class Logistic : public UnivariateDistributionBase,
         double xi = moments[0];
         double alpha = moments[1] * std::sqrt(3.0) / kPi;
         return {xi, alpha};
+    }
+
+    // Logistic L-moments: L1 = xi, L2 = alpha (Hosking and Wallis, 1997).
+    std::vector<double> parameters_from_linear_moments(
+        const std::vector<double>& moments) const override {
+        return {moments[0], moments[1]};
+    }
+
+    // Returns {L1, L2, T3, T4} = {xi, alpha, 0, 1/6} (Hosking and Wallis, 1997).
+    std::vector<double> linear_moments_from_parameters(
+        const std::vector<double>& parameters) const override {
+        require_parameter_count(parameters);
+        if (!validate(parameters[0], parameters[1]))
+            throw std::out_of_range("Logistic: invalid parameters");
+        return {parameters[0], parameters[1], 0.0, 1.0 / 6.0};
     }
 
     void get_parameter_constraints(const std::vector<double>& sample, std::vector<double>& initials,

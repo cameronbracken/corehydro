@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Bivariate Copulas/StudentTCopula.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Bivariate Copulas/StudentTCopula.cs @ f97fb00
 //
 // The bivariate Student's t elliptical copula. Extends BivariateCopula DIRECTLY (not
 // ArchimedeanCopula -- the t-copula has no Archimedean generator, same as NormalCopula).
@@ -168,6 +168,11 @@ class StudentTCopula : public BivariateCopula {
                 {2.0 + 1e-10, 30.0}};
     }
 
+    using BivariateCopula::pdf;
+    using BivariateCopula::cdf;
+    using BivariateCopula::conditional_cdf;
+    using BivariateCopula::inverse_conditional_cdf;
+
     // The t-copula density, computed in log-space for numerical stability:
     //   log c = LogGamma((nu+2)/2) + LogGamma(nu/2) - 2*LogGamma((nu+1)/2)
     //         - 0.5*log(1-rho^2)
@@ -235,6 +240,13 @@ class StudentTCopula : public BivariateCopula {
 
         double r = theta();
         double nu = nu_;
+
+        if (u == 0.0 || u == 1.0) {
+            if (!(t > 0.0 && t < 1.0)) return t;
+            double limit = r * std::sqrt((nu + 1.0) / (1.0 - r * r));
+            double c = StudentT(0.0, 1.0, nu + 1.0).cdf(u == 0.0 ? limit : -limit);
+            return t <= c ? 0.0 : 1.0;
+        }
 
         StudentT t_nu(0.0, 1.0, nu_);
         double x1 = t_nu.inverse_cdf(u);

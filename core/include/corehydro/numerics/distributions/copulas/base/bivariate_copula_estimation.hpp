@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Bivariate Copulas/Base/BivariateCopulaEstimation.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Bivariate Copulas/Base/BivariateCopulaEstimation.cs @ f97fb00
 //
 // Free-function port of the C# `static class BivariateCopulaEstimation`: a single public
 // `estimate(copula, x, y, method)` (mirrors `Estimate(ref BivariateCopula, ...)`) dispatches
@@ -13,6 +13,8 @@
 // Phase 2 caller needs it and MCMC is out of scope for this phase.
 #pragma once
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -200,9 +202,45 @@ inline void mle(BivariateCopula& copula, const std::vector<double>& sample_data_
         return c->log_likelihood(sample_data_x, sample_data_y);
     };
 
-    math::optimization::NelderMead solver(log_lh, total_params, initials, lowers, uppers);
+    // Track negated fitness matching NelderMead::evaluate() so we can compare the first run
+    // against the fresh-simplex restart without altering nelder_mead.hpp.
+    double solver_best_fitness = 0.0;
+    bool solver_has_best = false;
+    math::optimization::NelderMead::Objective tracked_solver = [&](std::vector<double>& x) {
+        double val = log_lh(x);
+        double fit = -val;
+        if (std::isnan(fit)) fit = std::numeric_limits<double>::infinity();
+        if (!solver_has_best || fit <= solver_best_fitness) {
+            solver_best_fitness = fit;
+            solver_has_best = true;
+        }
+        return val;
+    };
+
+    math::optimization::NelderMead solver(tracked_solver, total_params, initials, lowers, uppers);
     solver.maximize();
-    const auto& best = solver.best_parameters();
+
+    // Restart once from the converged point with a fresh simplex; Nelder-Mead can stop short
+    // of the optimum when its simplex collapses along a ridge of the joint likelihood.
+    double restart_best_fitness = 0.0;
+    bool restart_has_best = false;
+    math::optimization::NelderMead::Objective tracked_restart = [&](std::vector<double>& x) {
+        double val = log_lh(x);
+        double fit = -val;
+        if (std::isnan(fit)) fit = std::numeric_limits<double>::infinity();
+        if (!restart_has_best || fit <= restart_best_fitness) {
+            restart_best_fitness = fit;
+            restart_has_best = true;
+        }
+        return val;
+    };
+
+    math::optimization::NelderMead restart(tracked_restart, total_params, solver.best_parameters(),
+                                           lowers, uppers);
+    restart.maximize();
+    // Maximization reports negated fitness, so the smaller fitness is the larger likelihood.
+    const auto& best = (restart_best_fitness <= solver_best_fitness) ? restart.best_parameters()
+                                                                     : solver.best_parameters();
 
     // Set copula parameters.
     std::vector<double> best_copula(best.begin(), best.begin() + n_copula);

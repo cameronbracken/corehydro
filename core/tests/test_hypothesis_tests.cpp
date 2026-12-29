@@ -124,12 +124,14 @@ void test_jarque_bera_test() {
         4.65921504, 23.73597901, 44.15782916, 2.64243694, -24.27815428, 40.02096079, 6.5730404,
         25.71086816, 28.14206721, 55.47192889, -14.9762203, -10.03718017, 38.03084527, 7.20256442};
 
+    // v2.3.0 JarqueBeraTest uses raw central moments (Test_HypothesisTests.cs @ f97fb00).
     double p = ht::jarque_bera_test(data);
-    CHECK_NEAR(p, 3.444e-05 / 2.0, 1e-5);
+    constexpr double true_p = 3.443778022828376e-05;
+    CHECK_NEAR(p, true_p, true_p * 1e-8);
 
     double jb = ht::jarque_bera_test(
         std::vector<double>{4, 5, 5, 6, 9, 12, 13, 14, 14, 19, 22, 24, 25});
-    CHECK_NEAR(jb, 0.592128, 1e-6);
+    CHECK_NEAR(jb, 0.605310412198013, 1e-12);
 }
 
 // Table 1.2 Maximum annual peak discharge values in cms, observed at the Harricana River at

@@ -50,6 +50,7 @@
 
 using corehydro::numerics::math::optimization::DifferentialEvolution;
 using corehydro::numerics::math::optimization::MultiStart;
+using corehydro::numerics::math::optimization::OptimizationStatus;
 using corehydro::numerics::math::optimization::ParticleSwarm;
 using corehydro::numerics::math::optimization::ShuffledComplexEvolution;
 using corehydro::numerics::math::optimization::SimulatedAnnealing;
@@ -1073,13 +1074,11 @@ void ms_test_tp2() {
 // transcriptions guard the answer but not the quirk, and a future reader who "cleans up" the flag
 // would get a green suite and a different algorithm.
 //
-// WHAT IT ASSERTS. The iteration and function-evaluation counts of two seeded SCE runs, taken from
-// the REAL Numerics library at 2a0357a (driven by a scratch dotnet console app -- the same oracle
-// class tools/verify_oracles.py uses, not an invented value):
-//     5-D over [-5.12, 5.12]: Iterations 57, FunctionEvaluations 9483
-//     2-D over [-10, 10]:     Iterations 52, FunctionEvaluations 5003
-// Removing the aliasing moves the 5-D run to 8744 evaluations and the 2-D run off its count too,
-// which is what makes these two integers a real guard.
+// WHAT IT ASSERTS (v2.3.0 @ f97fb00). Upstream fixed the pre-v2.3.0 scratch-array aliasing bug
+// and the sub-complex distinct-parent / unconditional-replacement bugs per Duan et al. (1994).
+// These iteration and function-evaluation counts come from the REAL Numerics v2.3.0 library:
+//     5-D over [-5.12, 5.12]: Iterations 57, FunctionEvaluations 8803
+//     2-D over [-10, 10]:     Iterations 46, FunctionEvaluations 3673
 //
 // WHY THESE COUNTS ARE PORTABLE. The objective below is written as explicit multiply-and-add with
 // no std::pow and no transcendental, and everything else on the path (MersenneTwister,
@@ -1094,61 +1093,30 @@ double sphere(const std::vector<double>& x) {
     return sum;
 }
 
-void sce_aliasing_reproduces_csharp_evaluation_counts() {
+void sce_v230_reproduces_csharp_evaluation_counts() {
     {
         std::vector<double> lower = {-5.12, -5.12, -5.12, -5.12, -5.12};
         std::vector<double> upper = {5.12, 5.12, 5.12, 5.12, 5.12};
         auto solver = ShuffledComplexEvolution(sphere, 5, lower, upper);
         solver.minimize();
         CHECK_EQ(solver.iterations(), 57);
-        CHECK_EQ(solver.function_evaluations(), 9483);
+        CHECK_EQ(solver.function_evaluations(), 8803);
     }
     {
         std::vector<double> lower = {-10.0, -10.0};
         std::vector<double> upper = {10.0, 10.0};
         auto solver = ShuffledComplexEvolution(sphere, 2, lower, upper);
         solver.minimize();
-        CHECK_EQ(solver.iterations(), 52);
-        CHECK_EQ(solver.function_evaluations(), 5003);
+        CHECK_EQ(solver.iterations(), 46);
+        CHECK_EQ(solver.function_evaluations(), 3673);
     }
 }
 
-// WHY THIS EXISTS (SA). Test_SimulatedAnnealing.cs asserts the ANSWER at 1E-2 (1E-1 for
-// Rosenbrock's parameters) and nothing about the search path. Measured, by mutation: deleting the
-// end-of-outer-iteration reset to the best point (simulated_annealing.hpp transcription hazard 4 --
-// the thing that makes this algorithm "adaptive" rather than a plain annealing walk) leaves all 49
-// transcribed SA checks GREEN. So the transcriptions guard the optimum but not the algorithm, and a
-// future reader who "simplified" the reset away would get a passing suite and a different method.
-//
-// WHAT IT ASSERTS. Two seeded runs' iteration count, evaluation count and final point, taken from
-// the REAL Numerics library at 2a0357a (driven by a scratch dotnet console app -- the same oracle
-// class tools/verify_oracles.py uses, not an invented value).
-//
-// WHY THESE NUMBERS ARE PORTABLE. SA's Metropolis rule calls exp(), which is NOT correctly rounded
-// and differs between libm implementations -- so pinning a path under any ordinary objective would
-// be pinning a libm. The objective below returns a CONSTANT, which removes that dependence
-// entirely: df is then exactly 0.0 on every proposal, so the rule evaluates exp(-0.0 / T), which
-// IEEE 754 requires to be exactly 1.0, and `next_double() < 1.0` is unconditionally true for a
-// half-open [0, 1) draw. Every remaining operation on the path -- the basis-vector scaling, the
-// bounds comparison, the Corana step update, the MersenneTwister itself -- is add / multiply /
-// divide / compare, exactly specified by IEEE 754 with contraction off (which this target
-// enforces). The run is therefore bit-identical on any conforming toolchain.
-//
-// A constant objective still exercises most of the mechanism: proposals are accepted, coordinates
-// walk, the acceptance rate drives the Corana step-size update, and steps that leave the box are
-// skipped without evaluation -- so the evaluation count is a direct function of the search path.
-// Measured, by mutation: replacing the out-of-bounds `continue` with a bound repair (hazard 2)
-// fails 9 checks, and perturbing the Corana shrink factor by 1 part in 10^7 (hazard 5) fails 6.
-//
-// WHAT REMAINS UNGUARDED, stated rather than papered over. Hazard 4 -- the end-of-iteration reset
-// of the current point to the best point -- is NOT covered by anything in this file, and deleting
-// it leaves all 217 checks green. That is structural, not an oversight: the reset only changes
-// anything once an UPHILL move has been accepted, and an uphill move is accepted only through the
-// probabilistic `next_double() < exp(-df / T)` branch. Any test that reaches it therefore pins a
-// libm's exp() across three CI platforms, which this repo does not do (see the -ffp-contract=off
-// note at the top of this file for the same class of reasoning). The choice here is to leave the
-// hazard documented in simulated_annealing.hpp and measured here, not to buy coverage with a
-// fragile assertion.
+// WHY THIS EXISTS (SA, v2.3.0 @ f97fb00). Pins the exact search path on a constant objective
+// (avoiding libm exp() dependence, since exp(-0.0 / T) == 1.0 by IEEE 754) against the REAL
+// Numerics v2.3.0 library. In v2.3.0 SimulatedAnnealing activates `tolerance_steps` (default 20,
+// stopping the 2-D run with Success at iteration 21) and adds `polish` (default true, running
+// Nelder-Mead on exit). Both default `polish = true` and `polish = false` are pinned below.
 double constant_objective(const std::vector<double>&) { return 0.0; }
 
 void sa_constant_objective_reproduces_csharp_path() {
@@ -1158,6 +1126,22 @@ void sa_constant_objective_reproduces_csharp_path() {
         auto solver = SimulatedAnnealing(constant_objective, 3, lower, upper);
         solver.max_iterations = 20;
         solver.minimize();
+        CHECK_TRUE(solver.status() == OptimizationStatus::MaximumIterationsReached);
+        CHECK_EQ(solver.iterations(), 20);
+        CHECK_EQ(solver.function_evaluations(), 1219);
+        auto v = solver.best_parameter_set().values;
+        CHECK_EQ(v[0], 0.59053269651033924);
+        CHECK_EQ(v[1], -0.61552737038672334);
+        CHECK_EQ(v[2], 0.42876303031772633);
+    }
+    {
+        std::vector<double> lower = {-1.0, -1.0, -1.0};
+        std::vector<double> upper = {1.0, 1.0, 1.0};
+        auto solver = SimulatedAnnealing(constant_objective, 3, lower, upper);
+        solver.max_iterations = 20;
+        solver.polish = false;
+        solver.minimize();
+        CHECK_TRUE(solver.status() == OptimizationStatus::MaximumIterationsReached);
         CHECK_EQ(solver.iterations(), 20);
         CHECK_EQ(solver.function_evaluations(), 1215);
         auto v = solver.best_parameter_set().values;
@@ -1171,11 +1155,26 @@ void sa_constant_objective_reproduces_csharp_path() {
         auto solver = SimulatedAnnealing(constant_objective, 2, lower, upper);
         solver.max_iterations = 50;
         solver.minimize();
-        CHECK_EQ(solver.iterations(), 50);
-        CHECK_EQ(solver.function_evaluations(), 2023);
+        CHECK_TRUE(solver.status() == OptimizationStatus::Success);
+        CHECK_EQ(solver.iterations(), 21);
+        CHECK_EQ(solver.function_evaluations(), 865);
         auto v = solver.best_parameter_set().values;
-        CHECK_EQ(v[0], 1.0285113821874585);
-        CHECK_EQ(v[1], 5.3721878974949178);
+        CHECK_EQ(v[0], 1.3875463632423974);
+        CHECK_EQ(v[1], 1.61863645170918);
+    }
+    {
+        std::vector<double> lower = {-10.0, -10.0};
+        std::vector<double> upper = {10.0, 10.0};
+        auto solver = SimulatedAnnealing(constant_objective, 2, lower, upper);
+        solver.max_iterations = 50;
+        solver.polish = false;
+        solver.minimize();
+        CHECK_TRUE(solver.status() == OptimizationStatus::Success);
+        CHECK_EQ(solver.iterations(), 21);
+        CHECK_EQ(solver.function_evaluations(), 862);
+        auto v = solver.best_parameter_set().values;
+        CHECK_EQ(v[0], 1.3875463632423974);
+        CHECK_EQ(v[1], 1.5415585254373143);
     }
 }
 
@@ -1284,8 +1283,8 @@ int main() {
     ms_test_three_hump_camel();
     ms_test_eggholder();
     ms_test_tp2();
-    // Supplement: the upstream aliasing quirk (transcription hazard 4)
-    sce_aliasing_reproduces_csharp_evaluation_counts();
+    // Supplements: v2.3.0 path parity against real .NET Numerics
+    sce_v230_reproduces_csharp_evaluation_counts();
     sa_constant_objective_reproduces_csharp_path();
     ms_initial_values_are_not_mutated();
     de_repairs_infeasible_trials_halfway_to_target();

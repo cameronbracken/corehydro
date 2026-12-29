@@ -95,7 +95,7 @@
       },
       "assertions": [
         { "method": "median",         "args": [], "expected": 21.274653172236025, "mode": "abs", "tol": 1e-12,  "source": "curated via oracle_emitter --dump" },
-        { "method": "mode",           "args": [], "expected": 29.99999990517664, "mode": "abs", "tol": 1e-9,  "source": "curated via oracle_emitter --dump" },
+        { "method": "mode",           "args": [], "expected": 20.027292760217549, "mode": "abs", "tol": 1e-9,  "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)" },
         { "method": "log_pdf",        "args": [20], "expected": -2.4628973326762438, "mode": "abs", "tol": 1e-10, "source": "curated via oracle_emitter --dump" },
         { "method": "log_likelihood", "args": [8, 12, 19, 21, 28, 33], "expected": -19.168253138297175, "mode": "rel", "tol": 1e-10, "source": "curated via oracle_emitter --dump" },
         { "method": "random_value",   "args": [5, 42, 0], "expected": 20.82933648395096, "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump" },

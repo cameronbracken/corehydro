@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Integration/AdaptiveGaussLobatto.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Integration/AdaptiveGaussLobatto.cs @ f97fb00
 //
 // Adaptive integration by the Gauss-Lobatto method with a Kronrod extension (Numerical Recipes
 // "adaptlob"): a 4-point Gauss-Lobatto estimate `i2` and its 7-point Kronrod extension `i1` are
@@ -32,6 +32,7 @@
 
 #include "corehydro/numerics/math/integration/support/integration_status.hpp"
 #include "corehydro/numerics/math/integration/support/integrator.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::math::integration {
 
@@ -126,6 +127,14 @@ class AdaptiveGaussLobatto : public Integrator {
     // terminate` field.
     bool terminate_ = true;
 
+    static double accept(double estimate) {
+        if (!is_finite(estimate))
+            throw std::runtime_error(
+                "The integrand produced a NaN or infinite estimate on an accepted interval, so "
+                "the integral cannot be finite.");
+        return estimate;
+    }
+
     /// Helper function for recursion.
     double adaptlob(const std::function<double(double)>& function, double a, double b, double fa,
                     double fb, double is_ref) {
@@ -154,13 +163,13 @@ class AdaptiveGaussLobatto : public Integrator {
         if (iterations_ >= max_iterations) {
             // Terminate recursion
             update_status(IntegrationStatus::MaximumIterationsReached);
-            return i1;
+            return accept(i1);
         }
         // Check function evaluations
         if (function_evaluations_ >= max_function_evaluations) {
             // Terminate recursion
             update_status(IntegrationStatus::MaximumFunctionEvaluationsReached);
-            return i1;
+            return accept(i1);
         }
         // Check tolerance
         if (std::fabs(i1 - i2) <= toler_ * is_ref || mll <= a || b <= mrr) {
@@ -170,7 +179,7 @@ class AdaptiveGaussLobatto : public Integrator {
             }
             // Terminate recursion
             update_status(IntegrationStatus::Success);
-            return i1;
+            return accept(i1);
         } else {
             // Subdivide interval. See the "SEQUENCING NOTE" header comment: each call is bound to
             // a named local, in order, before the sum -- reproducing C#'s guaranteed left-to-right

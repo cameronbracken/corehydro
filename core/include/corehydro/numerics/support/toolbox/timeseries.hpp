@@ -231,6 +231,32 @@ inline ToolboxResult run_timeseries(const std::string& method,
             parse_time_interval_token(options.value_or("time_interval", "one_day"))));
     }
 
+    if (method == "anchored_dates") {
+        double start_sec = 0.0;
+        if (!data.empty() && !data[0].empty()) {
+            if (data[0].size() != 1)
+                throw std::runtime_error(
+                    "toolbox method 'timeseries.anchored_dates' needs a single start date in "
+                    "data[0]");
+            start_sec = data[0][0];
+        } else if (options.contains("start_date") && !options.at("start_date").is_null()) {
+            start_sec = options.at("start_date").as_double();
+        } else {
+            throw std::runtime_error(
+                "toolbox method 'timeseries.anchored_dates' needs a start date in data[0] (or "
+                "options.start_date)");
+        }
+        int count = options.at("count").as_int();
+        ts_data::TimeInterval interval =
+            parse_time_interval_token(options.value_or("time_interval", "one_day"));
+        std::vector<ts_data::DateTime> dates = ts_data::TimeSeries::anchored_dates(
+            ts_data::DateTime::from_unix_seconds(start_sec), count, interval);
+        ToolboxResult r;
+        r.values.reserve(dates.size());
+        for (const auto& dt : dates) r.values.push_back(dt.to_unix_seconds());
+        return r;
+    }
+
     // --- Everything below operates on a built series. ---
     ts_data::TimeSeries ts = timeseries_build(data, options, method);
 
@@ -245,7 +271,8 @@ inline ToolboxResult run_timeseries(const std::string& method,
     if (method == "difference") {
         int lag = static_cast<int>(options.value_or("lag", 1.0));
         int differences = static_cast<int>(options.value_or("differences", 1.0));
-        return timeseries_result(ts.difference(lag, differences));
+        bool label_at_later_date = options.value_or("label_at_later_date", false);
+        return timeseries_result(ts.difference(lag, differences, label_at_later_date));
     }
     if (method == "smoothed_series") {
         ts_data::SmoothingFunctionType smoothing =
@@ -357,6 +384,14 @@ inline ToolboxResult run_timeseries(const std::string& method,
                 "the time series cannot be converted between these intervals: month, quarter, "
                 "year and irregular intervals have no fixed number of hours");
         return timeseries_result(*converted);
+    }
+    if (method == "aggregate_by_interval") {
+        ts_data::TimeInterval to =
+            parse_time_interval_token(options.value_or("to_interval", "one_day"));
+        ts_data::BlockFunctionType block_function =
+            parse_block_function_token(options.value_or("block_function", "average"));
+        int min_valid_count = static_cast<int>(options.value_or("min_valid_count", 1.0));
+        return timeseries_result(ts.aggregate_by_interval(to, block_function, min_valid_count));
     }
 
     // --- Statistics. ---

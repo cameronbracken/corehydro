@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Optimization/Global/SimulatedAnnealing.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Global/SimulatedAnnealing.cs @ f97fb00
 //
 // The adaptive simulated annealing global optimizer (Corana et al., "Minimizing Multimodal
 // Functions of Continuous Variables with 'Simulated Annealing' Algorithm", 1987). Each outer
@@ -6,48 +6,33 @@
 // single-coordinate random moves accepted by the Metropolis criterion, adapting the per-coordinate
 // step size toward a 50% acceptance rate after every temperature cycle.
 //
+// v2.3.0 sync (@ f97fb00):
+// - Implements the `tolerance_steps` (default 20) convergence check: stops with
+//   `OptimizationStatus::Success` when best fitness has converged (via `check_convergence`) over
+//   the last `tolerance_steps` successive temperature reductions.
+// - Adds `polish` (default `true`!) and `polish_method` (default `LocalMethod::NelderMead`),
+//   refining the best point on both convergence and `max_iterations` exits.
+// - Builds coordinate proposals in place (`xp[m] = x[m] + (m == k ? 1.0 : 0.0) * v[k] * step`)
+//   matching C#'s allocation-free inner loop.
+//
 // Transcription hazards:
 //
-// 1. THIS ALGORITHM NEVER CONVERGES EARLY. There is no CheckConvergence call anywhere in
-//    Optimize(); the only exit is the terminal UpdateStatus(MaximumIterationsReached), reached
-//    after MaxIterations outer iterations. `ToleranceSteps` ("the number of successive temperature
-//    reductions to test for termination") is declared, documented, and VALIDATED -- and then never
-//    read by the algorithm. Both facts are upstream as written; neither is "fixed" here. A
-//    consequence worth knowing: a run always reports MaximumIterationsReached, so it always burns
-//    its full iteration budget, and with report_failure = true the terminal update_status() throws
-//    the MaxIterations ArgumentException that minimize()/maximize() then swallow (see
-//    optimizer.hpp's file header for that whole path).
-//
-// 2. The out-of-bounds `continue` skips the proposal WITHOUT evaluating it -- so a rejected-by-
+// 1. The out-of-bounds `continue` skips the proposal WITHOUT evaluating it -- so a rejected-by-
 //    bounds move costs no function evaluation and, critically, consumes no further PRNG draw for
 //    that coordinate. Moving the bounds check after the evaluation, or repairing the parameter
 //    instead of skipping it, would change both the evaluation count and the random stream.
 //
-// 3. The Metropolis test short-circuits: `df < 0 || prng.NextDouble() < Math.Exp(-df / T)`. An
+// 2. The Metropolis test short-circuits: `df < 0 || prng.NextDouble() < Math.Exp(-df / T)`. An
 //    improving move therefore does NOT consume a uniform draw. C++'s `||` short-circuits
 //    identically, so the expression is transcribed verbatim rather than split into statements.
 //
-// 4. At the end of every outer iteration the current point is RESET to the best point found so
-//    far (`x = new Vector(BestParameterSet.Values); fx = BestParameterSet.Fitness;`), which is what
-//    makes this "adaptive" rather than a plain annealing walk. The reset happens after the
-//    iteration counter increments, so it also applies on the final iteration. NO TEST GUARDS THIS
-//    LINE -- deleting it leaves the whole test_global_optimizers suite green, because the reset
-//    only changes anything once an uphill move has been accepted, and that requires the
-//    probabilistic exp() branch, which no deterministic assertion can pin across platforms. See
-//    the SA block in that file's SUPPLEMENT section for the measurement and the reasoning. Do not
-//    "simplify" it away.
+// 3. At the end of every outer iteration the current point is RESET to the best point found so
+//    far (`x = BestParameterSet.Values; fx = BestParameterSet.Fitness;`), which is what makes
+//    this "adaptive" rather than a plain annealing walk.
 //
-// 5. Corana step-size update. `rate = (double)acceptances[j] / UpdateCycles` deliberately divides
+// 4. Corana step-size update. `rate = (double)acceptances[j] / UpdateCycles` deliberately divides
 //    by UpdateCycles and not by UpdateCycles * D, so the "rate" can exceed 1; the acceptance
-//    counters are then zeroed (`acceptances.Fill(0)`, a Numerics array extension -> std::fill)
-//    after every temperature cycle, not after every update cycle. Both are preserved as written.
-//
-// 6. Vector clone semantics. C#'s `xp.Clone()` and `new Vector(BestParameterSet.Values)` both
-//    produce copies; the ported linalg::Vector has value semantics, so plain assignment is the
-//    exact equivalent and no clone() method is needed. `Evaluate(x.ToArray(), ...)` passes a COPY
-//    in C# too, so a mutating objective's write-back is discarded there as here -- but the base's
-//    evaluate() takes a non-const reference (see optimizer.hpp's Objective note), so the copy has
-//    to be a named local rather than a temporary.
+//    counters are then zeroed after every temperature cycle. Both are preserved as written.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -56,7 +41,9 @@
 #include <vector>
 
 #include "corehydro/numerics/math/linalg/vector.hpp"
+#include "corehydro/numerics/math/optimization/support/local_method.hpp"
 #include "corehydro/numerics/math/optimization/support/optimizer.hpp"
+#include "corehydro/numerics/math/optimization/support/optimizer_polish.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
 
 namespace corehydro::numerics::math::optimization {
@@ -94,6 +81,13 @@ class SimulatedAnnealing : public Optimizer {
     // An array of upper bounds (inclusive) of the interval containing the optimal point.
     const std::vector<double>& upper_bounds() const { return upper_bounds_; }
 
+    // Determines whether the best point is refined by a local search when the global search ends.
+    // Default = true.
+    bool polish = true;
+
+    // The local method used to polish: BFGS, NelderMead, or Powell. Default = NelderMead.
+    LocalMethod polish_method = LocalMethod::NelderMead;
+
     // The pseudo random number generator (PRNG) seed.
     int prng_seed = 12345;
 
@@ -115,7 +109,8 @@ class SimulatedAnnealing : public Optimizer {
     int temperature_cycles = 10;
 
     // The number of successive temperature reductions to test for termination. Default = 20.
-    // Validated below and then never used by the algorithm -- see transcription hazard 1.
+    // The search stops with Success when best fitness has converged over this many successive
+    // temperature reductions, and then polishes if `polish` is true.
     int tolerance_steps = 20;
 
    protected:
@@ -123,6 +118,7 @@ class SimulatedAnnealing : public Optimizer {
     const std::vector<double>& parameter_upper_bounds() const override { return upper_bounds_; }
 
     void optimize() override {
+        if (polish) validate_polish_method(polish_method);
         int i, j, k, D = number_of_parameters_;
 
         // Validate. (The initial-temperature check compares against 1 while its message says
@@ -143,8 +139,8 @@ class SimulatedAnnealing : public Optimizer {
         bool cancel = false;
         auto x = linalg::Vector(D);
         auto xp = linalg::Vector(D);
-        // C# also declares `var fitness = new List<double>();` here and never reads or writes it;
-        // a dead local with no behavior to mirror, so it is not transcribed.
+        std::vector<double> trial(static_cast<std::size_t>(D));
+        std::vector<double> fitness;
         sampling::MersenneTwister prng(static_cast<std::uint32_t>(prng_seed));
 
         // Initial evaluation
@@ -178,23 +174,21 @@ class SimulatedAnnealing : public Optimizer {
                     for (k = 0; k < D; k++) {
                         std::size_t kk = static_cast<std::size_t>(k);
 
-                        // Create basis vector
-                        auto basis = linalg::Vector(D, 0);
-                        basis[k] = 1;
+                        // Create the proposal x + e_k * v[k] * u in place, element by element.
+                        double step = prng.next_double() * 2.0 - 1.0;
+                        for (int m = 0; m < D; ++m)
+                            xp[m] = x[m] + (m == k ? 1.0 : 0.0) * v[kk] * step;
 
-                        // Create proposal vector
-                        xp = x + basis * v[kk] * (prng.next_double() * 2.0 - 1.0);
-
-                        // If XP is out of bounds, continue (see transcription hazard 2)
+                        // If XP is out of bounds, continue (see transcription hazard 1)
                         if (xp[k] < lower_bounds_[kk] || xp[k] > upper_bounds_[kk]) continue;
 
-                        // Evaluate proposal vector
-                        std::vector<double> xpa = xp.to_array();
-                        fxp = evaluate(xpa, cancel);
+                        // Evaluate proposal vector (the objective gets its own copy)
+                        for (int m = 0; m < D; ++m) trial[static_cast<std::size_t>(m)] = xp[m];
+                        fxp = evaluate(trial, cancel);
                         if (cancel) return;
                         df = fxp - fx;
 
-                        // Metropolis rule (short-circuiting -- see transcription hazard 3)
+                        // Metropolis rule (short-circuiting -- see transcription hazard 2)
                         if (df < 0 || prng.next_double() < std::exp(-df / T)) {
                             // Accept proposal
                             acceptances[kk] += 1;
@@ -221,12 +215,30 @@ class SimulatedAnnealing : public Optimizer {
 
             iterations_ += 1;
 
+            // Stop when the best value has not changed, within the tolerances, over the last
+            // tolerance_steps temperature reductions, then polish the best point.
+            fitness.push_back(best_parameter_set_.fitness);
+            if (static_cast<int>(fitness.size()) > tolerance_steps) {
+                bool stalled = true;
+                for (int u = 1; u <= tolerance_steps && stalled; ++u) {
+                    stalled = check_convergence(
+                        fitness[fitness.size() - 1 - static_cast<std::size_t>(u)],
+                        best_parameter_set_.fitness);
+                }
+                if (stalled) {
+                    if (polish && !polish_best_parameter_set(polish_method)) return;
+                    update_status(OptimizationStatus::Success);
+                    return;
+                }
+            }
+
             // Set current point to the optimum.
             x = linalg::Vector(best_parameter_set_.values);
             fx = best_parameter_set_.fitness;
         }
 
-        // If we made it to here, the maximum iterations were reached.
+        // Reaching this point means the maximum iterations were reached.
+        if (polish && !polish_best_parameter_set(polish_method)) return;
         update_status(OptimizationStatus::MaximumIterationsReached);
     }
 

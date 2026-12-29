@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/MCMC/DEMCzs.cs @ 7e8e8d1
+// ported from: Numerics/Sampling/MCMC/DEMCzs.cs @ f97fb00
 //
 // Differential Evolution Markov Chain with snooker update (DE-MCzs): DEMCz (see demcz.hpp) plus
 // a `SnookerThreshold`-probability "snooker update" move that, once the chain is past a short
@@ -178,7 +178,7 @@ class DEMCzs : public MCMCSampler {
         double log_ratio = log_lh_p - log_lh_i;
 
         // Accept the proposal with probability min(1, r); otherwise leave xi unchanged.
-        double log_u = std::log(chain_prngs_[static_cast<std::size_t>(index)].next_double());
+        double log_u = std::log(next_positive_uniform(chain_prngs_[static_cast<std::size_t>(index)]));
         if (log_u <= log_ratio) {
             // The proposal is accepted.
             accept_count_[static_cast<std::size_t>(index)] += 1;
@@ -253,7 +253,7 @@ class DEMCzs : public MCMCSampler {
         // Calculate the Metropolis ratio.
         double log_ratio = log_lh_p + log_ed_p - log_lh_i - log_ed_i;
         // Accept the proposal with probability min(1, r); otherwise leave xi unchanged.
-        double log_u = std::log(chain_prngs_[static_cast<std::size_t>(index)].next_double());
+        double log_u = std::log(next_positive_uniform(chain_prngs_[static_cast<std::size_t>(index)]));
         if (log_u <= log_ratio) {
             // The proposal is accepted.
             accept_count_[static_cast<std::size_t>(index)] += 1;

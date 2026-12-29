@@ -1,4 +1,4 @@
-// ported from: Numerics/Data/Paired Data/UncertainOrdinate.cs @ 7e8e8d1
+// ported from: Numerics/Data/Paired Data/UncertainOrdinate.cs @ f97fb00
 //
 // P4 Task 9: a single (X, Y) ordinate where X is a double and Y is a whole continuous
 // distribution (nullable), plus the monotonicity checks (OrdinateValid/OrdinateErrors) that
@@ -36,15 +36,12 @@
 // 8, 12))` the way the C# source's `new UncertainOrdinate(3, new Triangular(6, 8, 12))` reads,
 // rather than spelling out `std::make_unique<Triangular>(6, 8, 12)` at every call site.
 //
-// Transcription note 2 (C# OrdinateValid ~lines 152-183 / OrdinateErrors ~lines 192-249):
-// `OrdinateValid` probes at `min_percentile`, the MEAN (`GetOrdinate()`), and
-// `1 - min_percentile`, while `OrdinateErrors` probes at `min_percentile`, the MEDIAN
-// (`GetOrdinate(0.5d)`), and `1 - min_percentile` -- a real, upstream mismatch, not a transcription
-// slip on this port's part. For a skewed Y distribution the mean and median differ, so a pair of
-// ordinates can fail the central-tendency `OrdinateValid` probe (declaring the curve invalid) while
-// `OrdinateErrors`'s median probe passes, silently omitting the very error that made `IsValid`
-// false. Both are ported exactly as written; `min_percentile` is `0.05` when
-// `Y->type()` is `PertPercentile` or `PertPercentileZ`, else `1e-5`.
+// Transcription note 2 (C# OrdinateValid / OrdinateErrors):
+// Both `OrdinateValid` and `OrdinateErrors` probe at `min_percentile`, the MEAN (`get_ordinate()`),
+// and `1 - min_percentile` (v2.3.0 aligned `OrdinateErrors` from the median to the mean so every
+// invalid pair has a matching message); `min_percentile` is `0.05` when `Y->type()` is
+// `PertPercentile` or `PertPercentileZ`, else `1e-5`. The 8-argument overloads add an optional
+// pair of tail probes at `tail_probability` and `1 - tail_probability` (NaN for none).
 //
 // Transcription note 3 (C# operator== ~lines 249-260): `X` is compared with EXACT inequality
 // (`left.X != right.X`), unlike `Ordinate::operator==` (ordinate.hpp), which allows
@@ -179,8 +176,8 @@ struct UncertainOrdinate {
         return Ordinate(x, y->mean());
     }
 
-    // C# OrdinateValid (lines ~152-183). See transcription note 2 above for the min_percentile/
-    // mean probe set (OrdinateErrors below probes at the median instead).
+    // C# OrdinateValid (lines ~159-189). Probes at min_percentile, the MEAN (get_ordinate()),
+    // and 1 - min_percentile.
     bool ordinate_valid(const UncertainOrdinate& compare, bool strict_x, bool strict_y, SortOrder x_order,
                          SortOrder y_order, bool compare_ordinate_is_next,
                          bool allow_different_types = false) const {
@@ -209,9 +206,9 @@ struct UncertainOrdinate {
         return true;
     }
 
-    // C# OrdinateErrors(ordinateToCompare, ...) (lines ~192-249). See transcription note 2 above
-    // for the min_percentile/median probe set, and the documented gap above for the one omitted
-    // sub-branch.
+    // C# OrdinateErrors(ordinateToCompare, ...) (lines ~206-245). Probes at min_percentile, the
+    // MEAN (get_ordinate()), and 1 - min_percentile (aligned with OrdinateValid in v2.3.0). See
+    // the documented gap above for the one omitted sub-branch.
     std::vector<std::string> ordinate_errors(const UncertainOrdinate& compare, bool strict_x,
                                               bool strict_y, SortOrder x_order, SortOrder y_order,
                                               bool compare_ordinate_is_next,
@@ -243,8 +240,8 @@ struct UncertainOrdinate {
                                            x_order, y_order, compare_ordinate_is_next);
             result.insert(result.end(), lo.begin(), lo.end());
 
-            auto mid = get_ordinate(0.5).ordinate_errors(compare.get_ordinate(0.5), strict_x, strict_y,
-                                                          x_order, y_order, compare_ordinate_is_next);
+            auto mid = get_ordinate().ordinate_errors(compare.get_ordinate(), strict_x, strict_y,
+                                                      x_order, y_order, compare_ordinate_is_next);
             result.insert(result.end(), mid.begin(), mid.end());
 
             auto hi = get_ordinate(1 - min_percentile)
@@ -253,6 +250,57 @@ struct UncertainOrdinate {
             result.insert(result.end(), hi.begin(), hi.end());
         }
         return result;
+    }
+
+    // C# OrdinateValid(..., double tailProbability) (lines ~265-277).
+    bool ordinate_valid(const UncertainOrdinate& compare, bool strict_x, bool strict_y,
+                        SortOrder x_order, SortOrder y_order, bool compare_ordinate_is_next,
+                        bool allow_different_types, double tail_probability) const {
+        validate_tail_probability(tail_probability);
+        if (!ordinate_valid(compare, strict_x, strict_y, x_order, y_order,
+                            compare_ordinate_is_next, allow_different_types))
+            return false;
+        if (std::isnan(tail_probability)) return true;
+        if (!get_ordinate(tail_probability)
+                 .ordinate_valid(compare.get_ordinate(tail_probability), strict_x, strict_y,
+                                 x_order, y_order, compare_ordinate_is_next))
+            return false;
+        if (!get_ordinate(1.0 - tail_probability)
+                 .ordinate_valid(compare.get_ordinate(1.0 - tail_probability), strict_x, strict_y,
+                                 x_order, y_order, compare_ordinate_is_next))
+            return false;
+        return true;
+    }
+
+    // C# OrdinateErrors(..., double tailProbability) (lines ~293-302).
+    std::vector<std::string> ordinate_errors(const UncertainOrdinate& compare, bool strict_x,
+                                             bool strict_y, SortOrder x_order, SortOrder y_order,
+                                             bool compare_ordinate_is_next,
+                                             bool allow_different_types,
+                                             double tail_probability) const {
+        validate_tail_probability(tail_probability);
+        auto result = ordinate_errors(compare, strict_x, strict_y, x_order, y_order,
+                                      compare_ordinate_is_next, allow_different_types);
+        if (std::isnan(tail_probability) || !is_valid || !compare.is_valid || !y || !compare.y)
+            return result;
+        auto lo = get_ordinate(tail_probability)
+                      .ordinate_errors(compare.get_ordinate(tail_probability), strict_x, strict_y,
+                                       x_order, y_order, compare_ordinate_is_next);
+        result.insert(result.end(), lo.begin(), lo.end());
+        auto hi = get_ordinate(1.0 - tail_probability)
+                      .ordinate_errors(compare.get_ordinate(1.0 - tail_probability), strict_x,
+                                       strict_y, x_order, y_order, compare_ordinate_is_next);
+        result.insert(result.end(), hi.begin(), hi.end());
+        return result;
+    }
+
+    // C# ValidateTailProbability(double) (lines ~309-314).
+    static void validate_tail_probability(double tail_probability) {
+        if (std::isnan(tail_probability)) return;
+        if (!(tail_probability > 0.0 && tail_probability < 0.5)) {
+            throw std::out_of_range(
+                "The tail probability must be NaN or between 0 and 0.5.");
+        }
     }
 
     // C# OrdinateErrors() (lines ~255-268). See documented gap above for the one omitted

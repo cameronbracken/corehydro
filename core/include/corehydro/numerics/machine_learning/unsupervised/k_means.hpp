@@ -1,4 +1,4 @@
-// ported from: Numerics/Machine Learning/Unsupervised/KMeans.cs @ 7e8e8d1
+// ported from: Numerics/Machine Learning/Unsupervised/KMeans.cs @ f97fb00
 //
 // k-Means clustering: partition n observations into k clusters, each observation belonging to the
 // cluster with the nearest centroid.

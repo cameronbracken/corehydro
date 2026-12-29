@@ -1,0 +1,277 @@
+{
+  "kind": "toolbox",
+  "group": "hypothesis",
+  "source": "Numerics/Data/Statistics/HypothesisTests.cs (TwoSampleKolmogorovSmirnov, HartiganDip, HartiganDipTest, UnimodalityTest bootstrap, plus zero-census-failure risk coverage for FtestModels and odd*odd MannWhitneyTest); curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "datasets": {
+    "unimodal_20": [
+      -1.4,
+      -1.1,
+      -0.8,
+      -0.6,
+      -0.4,
+      -0.3,
+      -0.15,
+      -0.05,
+      0.02,
+      0.1,
+      0.18,
+      0.25,
+      0.35,
+      0.48,
+      0.62,
+      0.81,
+      1.05,
+      1.28,
+      1.52,
+      1.85
+    ],
+    "bimodal_20": [
+      -5.4,
+      -5.2,
+      -5.1,
+      -5.0,
+      -4.9,
+      -4.85,
+      -4.75,
+      -4.6,
+      -4.5,
+      -4.3,
+      4.3,
+      4.5,
+      4.65,
+      4.8,
+      4.9,
+      5.0,
+      5.1,
+      5.2,
+      5.35,
+      5.5
+    ],
+    "mildly_bimodal_20": [
+      -2.1,
+      -1.9,
+      -1.75,
+      -1.65,
+      -1.55,
+      -1.45,
+      -1.35,
+      -1.2,
+      -1.0,
+      -0.5,
+      0.55,
+      0.95,
+      1.15,
+      1.25,
+      1.35,
+      1.45,
+      1.55,
+      1.7,
+      1.85,
+      2.1
+    ]
+  },
+  "cases": [
+    {
+      "name": "two_sample_ks_sorted",
+      "data": [
+        [
+          0.1,
+          0.4,
+          0.8,
+          1.2,
+          1.5,
+          2.0,
+          2.4,
+          3.1
+        ],
+        [
+          0.5,
+          1.1,
+          1.4,
+          1.9,
+          2.2,
+          2.8,
+          3.5,
+          4.0,
+          4.4
+        ]
+      ],
+      "options": {},
+      "assertions": [
+        {
+          "method": "two_sample_ks",
+          "expected": 0.3333333333333333,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "hartigan_dip_and_test_unimodal",
+      "data": [
+        "unimodal_20"
+      ],
+      "options": {
+        "realizations": 200,
+        "seed": 12345
+      },
+      "assertions": [
+        {
+          "method": "hartigan_dip",
+          "expected": 0.029999999999999992,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "hartigan_dip_test",
+          "expected": 1,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "hartigan_dip_and_test_bimodal",
+      "data": [
+        "bimodal_20"
+      ],
+      "options": {
+        "realizations": 200,
+        "seed": 12345
+      },
+      "assertions": [
+        {
+          "method": "hartigan_dip",
+          "expected": 0.2193877551020408,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "hartigan_dip_test",
+          "expected": 0,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "hartigan_dip_and_test_interior_pvalue",
+      "data": [
+        "mildly_bimodal_20"
+      ],
+      "options": {
+        "realizations": 200,
+        "seed": 12345
+      },
+      "assertions": [
+        {
+          "method": "hartigan_dip",
+          "expected": 0.12298387096774192,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "hartigan_dip_test",
+          "expected": 0.005,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "unimodality_parametric_bootstrap_seeded",
+      "data": [
+        "bimodal_20"
+      ],
+      "options": {
+        "realizations": 40,
+        "seed": 12345
+      },
+      "assertions": [
+        {
+          "method": "unimodality",
+          "expected": 0.024390243902439025,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "f_models_nested_exact",
+      "data": [],
+      "options": {
+        "sse_restricted": 145.6,
+        "sse_full": 92.4,
+        "df_restricted": 28,
+        "df_full": 24
+      },
+      "assertions": [
+        {
+          "method": "f_models",
+          "expected": 3.4545454545454537,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "f_statistic"
+        },
+        {
+          "method": "f_models",
+          "expected": 0.022976392555775643,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "p_value"
+        }
+      ]
+    },
+    {
+      "name": "mann_whitney_odd_by_odd",
+      "data": [
+        [
+          10.2,
+          11.5,
+          12.1,
+          13.4,
+          14.0,
+          14.8,
+          15.2,
+          16.1,
+          16.9,
+          17.5,
+          18.3
+        ],
+        [
+          13.0,
+          14.5,
+          15.8,
+          16.4,
+          17.2,
+          18.0,
+          18.9,
+          19.6,
+          20.4,
+          21.1,
+          22.0,
+          23.2,
+          24.5
+        ]
+      ],
+      "options": {},
+      "assertions": [
+        {
+          "method": "mann_whitney",
+          "expected": 0.005923506536343881,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    }
+  ]
+}

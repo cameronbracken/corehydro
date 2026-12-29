@@ -358,6 +358,7 @@ def quadrature(
     steps: int | None = None,
     min_depth: int | None = None,
     max_depth: int | None = None,
+    agk_method: str | None = None,
 ) -> QuadratureResult:
     """Integrate a user-written function over a finite interval.
 
@@ -398,8 +399,13 @@ def quadrature(
         ``"trapezoidal_fixed"``, or ``"midpoint"`` alone. Left unset, the ported static's own
         default (2) applies.
     min_depth, max_depth : int, optional
-        The recursion-depth bounds, for ``method="adaptive_simpsons"`` alone. Left unset, the
-        ported class's own defaults (0 and 100) apply.
+        The recursion-depth bounds, for ``method="gauss_kronrod"`` and
+        ``method="adaptive_simpsons"``. Left unset, the ported class's own defaults (0 and 100)
+        apply.
+    agk_method : {"local_bisection", "qags"}, optional
+        Subdivision strategy for ``method="gauss_kronrod"`` alone (``"recursive"`` is also
+        accepted as an alias for ``"local_bisection"``). Left unset, the ported class's own
+        default applies.
 
     Returns
     -------
@@ -470,9 +476,20 @@ def quadrature(
         if int(steps) < 1:
             raise ValueError("`steps` must be a single positive integer")
         options["steps"] = int(steps)
+    if agk_method is not None:
+        if method != "gauss_kronrod":
+            raise ValueError('`agk_method` only applies to method="gauss_kronrod"')
+        if agk_method not in ("local_bisection", "recursive", "qags"):
+            raise ValueError(
+                f"`agk_method` must be 'local_bisection' or 'qags'; got {agk_method!r}"
+            )
+        options["agk_method"] = agk_method
     if min_depth is not None or max_depth is not None:
-        if method != "adaptive_simpsons":
-            raise ValueError('`min_depth`/`max_depth` only apply to method="adaptive_simpsons"')
+        if method not in ("gauss_kronrod", "adaptive_simpsons"):
+            raise ValueError(
+                '`min_depth`/`max_depth` only apply to method="gauss_kronrod" or '
+                '"adaptive_simpsons"'
+            )
         if min_depth is not None:
             if int(min_depth) < 0:
                 raise ValueError("`min_depth` must be a single non-negative integer")
@@ -884,10 +901,9 @@ def quadrature_nd(
         options["seed"] = int(seed)
     options["use_sobol"] = bool(use_sobol)
     # Miser and Vegas unconditionally construct a SobolSequence over `dimension`, regardless of
-    # `use_sobol` (see numerics/support/callback/math.hpp's SOBOL PATH note), so the path is
-    # resolved and supplied whenever `dimension > 1` and `method` is one of the two, exactly as
-    # sobol_sequence() above resolves its own.
-    if method in ("miser", "vegas") and dimension > 1:
+    # `use_sobol`, and MonteCarloIntegration constructs one when `use_sobol` is True (Numerics
+    # v2.3.0), so resolve the direction-numbers path whenever `dimension > 1` and either holds.
+    if (method in ("miser", "vegas") or use_sobol) and dimension > 1:
         options["sobol_path"] = str(files("corehydropy") / "data" / "new-joe-kuo-6.21201")
 
     def _scope(supplied: dict[str, object], allowed_method: str, label: str) -> None:
@@ -1917,6 +1933,7 @@ def _bootstrap_unflatten(res: dict, ci_method: str, run_type: str = "regular") -
         "parameter_upper": block("parameter_upper", n_parameters),
         "replicates": int(values[index["replicates"]]),
         "failed_replicates": int(values[index["failed_replicates"]]),
+        "failed_attempts": int(values[index["failed_attempts"]]),
         "alpha": float(values[index["alpha"]]),
         "ci_method": ci_method,
         "run_type": run_type,

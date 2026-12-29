@@ -1,0 +1,250 @@
+{
+  "target": "NoncentralT",
+  "kind": "univariate_distribution",
+  "source": "Numerics/Distributions/Univariate/NoncentralT.cs (zero-census-failure risk coverage: closed-form skewness/kurtosis, Benton-Krishnamoorthy CDF, log-concave PDF, InverseCCDF); curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "cases": [
+    {
+      "name": "nct_nu8_lambda2p5_closed_form_moments_and_tails",
+      "construct": {
+        "params": [
+          8.0,
+          2.5
+        ]
+      },
+      "assertions": [
+        {
+          "method": "mean",
+          "args": [],
+          "expected": 2.769459142039868,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "sd",
+          "args": [],
+          "expected": 1.413068550084695,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "skewness",
+          "args": [],
+          "expected": 1.1187599867603752,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "kurtosis",
+          "args": [],
+          "expected": 6.641608953647003,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "pdf",
+          "args": [
+            2.5
+          ],
+          "expected": 0.32887426036735073,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "pdf",
+          "args": [
+            6.0
+          ],
+          "expected": 0.023669190731569513,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "cdf",
+          "args": [
+            2.5
+          ],
+          "expected": 0.47137253396267875,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "cdf",
+          "args": [
+            6.0
+          ],
+          "expected": 0.9734706883197755,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "quantile",
+          "args": [
+            0.95
+          ],
+          "expected": 5.299120607552553,
+          "mode": "abs",
+          "tol": 1e-10
+        },
+        {
+          "method": "inverse_ccdf",
+          "args": [
+            0.05
+          ],
+          "expected": 5.299120607552553,
+          "mode": "abs",
+          "tol": 1e-10
+        },
+        {
+          "method": "inverse_ccdf",
+          "args": [
+            1e-05
+          ],
+          "expected": 19.044406885388845,
+          "mode": "abs",
+          "tol": 1e-09
+        }
+      ]
+    },
+    {
+      "name": "nct_nu12_lambda_neg3_skew_kurt_cdf",
+      "construct": {
+        "params": [
+          12.0,
+          -3.0
+        ]
+      },
+      "assertions": [
+        {
+          "method": "mean",
+          "args": [],
+          "expected": -3.205327432301076,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "sd",
+          "args": [],
+          "expected": 1.3137260185206763,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "skewness",
+          "args": [],
+          "expected": -0.7750593695009456,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "kurtosis",
+          "args": [],
+          "expected": 4.6733021797886,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "pdf",
+          "args": [
+            -3.0
+          ],
+          "expected": 0.33385279802511375,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "cdf",
+          "args": [
+            -3.0
+          ],
+          "expected": 0.5230562085277519,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "quantile",
+          "args": [
+            0.1
+          ],
+          "expected": -4.890693714262452,
+          "mode": "abs",
+          "tol": 1e-10
+        },
+        {
+          "method": "inverse_ccdf",
+          "args": [
+            0.9
+          ],
+          "expected": -4.890693714262452,
+          "mode": "abs",
+          "tol": 1e-10
+        }
+      ]
+    },
+    {
+      "name": "nct_nu10_lambda15_large_noncentrality",
+      "construct": {
+        "params": [
+          10.0,
+          15.0
+        ]
+      },
+      "assertions": [
+        {
+          "method": "mean",
+          "args": [],
+          "expected": 16.255834619087157,
+          "mode": "abs",
+          "tol": 1e-11
+        },
+        {
+          "method": "sd",
+          "args": [],
+          "expected": 4.271749154256078,
+          "mode": "abs",
+          "tol": 1e-11
+        },
+        {
+          "method": "skewness",
+          "args": [],
+          "expected": 1.401106322092686,
+          "mode": "abs",
+          "tol": 1e-11
+        },
+        {
+          "method": "kurtosis",
+          "args": [],
+          "expected": 7.281094744816108,
+          "mode": "abs",
+          "tol": 1e-11
+        },
+        {
+          "method": "pdf",
+          "args": [
+            16.0
+          ],
+          "expected": 0.10154703054705874,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "cdf",
+          "args": [
+            16.0
+          ],
+          "expected": 0.5514198615681749,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "inverse_ccdf",
+          "args": [
+            0.0001
+          ],
+          "expected": 51.1946136453789,
+          "mode": "abs",
+          "tol": 1e-08
+        }
+      ]
+    }
+  ]
+}

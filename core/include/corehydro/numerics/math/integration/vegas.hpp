@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Integration/Vegas.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Integration/Vegas.cs @ f97fb00
 //
 // Vegas: adaptive importance-sampling Monte Carlo integration (Lepage's algorithm, "Numerical
 // Recipes" Sec. 7.8), with the upstream Power Transform enhancement for rare-tail-event sampling
@@ -173,6 +173,12 @@ class Vegas : public Integrator {
     /// Evaluates the integral.
     void integrate() override {
         validate();
+
+        // Per-call counters start from zero; the adapted grid and accumulated results are governed
+        // by initialize, not by these counters.
+        function_evaluations_ = 0;
+        iterations_ = 0;
+        status_ = IntegrationStatus::None;
 
         try {
             vegas_algorithm();

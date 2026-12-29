@@ -10,9 +10,9 @@ optim_minimize(
   lower = NULL,
   upper = NULL,
   initial = NULL,
-  method = c("de", "particle_swarm", "sce", "simulated_annealing", "multi_start", "mlsl",
-    "bfgs", "powell", "adam", "gradient_descent", "nelder_mead", "brent",
-    "golden_section", "augmented_lagrange"),
+  method = c("de", "particle_swarm", "sce", "simulated_annealing", "cmaes", "dds",
+    "multi_start", "mlsl", "bfgs", "lbfgsb", "powell", "adam", "gradient_descent",
+    "nelder_mead", "brent", "golden_section", "augmented_lagrange"),
   seed = NULL,
   control = list(),
   gradient = NULL,
@@ -25,9 +25,9 @@ optim_maximize(
   lower = NULL,
   upper = NULL,
   initial = NULL,
-  method = c("de", "particle_swarm", "sce", "simulated_annealing", "multi_start", "mlsl",
-    "bfgs", "powell", "adam", "gradient_descent", "nelder_mead", "brent",
-    "golden_section", "augmented_lagrange"),
+  method = c("de", "particle_swarm", "sce", "simulated_annealing", "cmaes", "dds",
+    "multi_start", "mlsl", "bfgs", "lbfgsb", "powell", "adam", "gradient_descent",
+    "nelder_mead", "brent", "golden_section", "augmented_lagrange"),
   seed = NULL,
   control = list(),
   gradient = NULL,
@@ -41,42 +41,51 @@ optim_maximize(
 \item{lower, upper}{numeric vectors of parameter bounds, the same length as the parameter
 vector. Required for every method, including \code{"de"}, \code{"brent"} and \code{"golden_section"}, which
 take no \code{initial}. \code{"brent"} and \code{"golden_section"} are one-dimensional: pass a single bound
-each.}
+each. \code{"lbfgsb"} permits \code{-Inf} in \code{lower} and \code{Inf} in \code{upper} for unbounded coordinates;
+every other method requires finite bounds.}
 
 \item{initial}{optional numeric vector of starting values, the same length as \code{lower}/\code{upper}.
-Required for \code{"bfgs"}, \code{"powell"}, \code{"mlsl"}, \code{"multi_start"}, \code{"adam"}, \code{"gradient_descent"}
-and \code{"nelder_mead"}.}
+Required for \code{"bfgs"}, \code{"lbfgsb"}, \code{"powell"}, \code{"mlsl"}, \code{"multi_start"}, \code{"adam"},
+\code{"gradient_descent"}, \code{"nelder_mead"}, and \code{"augmented_lagrange"}. Optional for \code{"cmaes"}
+and \code{"dds"}.}
 
 \item{method}{one of \code{"de"} (differential evolution, the default), \code{"particle_swarm"}, \code{"sce"}
-(shuffled complex evolution), \code{"simulated_annealing"}, \code{"multi_start"}, \code{"mlsl"}, \code{"bfgs"},
-\code{"powell"}, \code{"adam"}, \code{"gradient_descent"}, \code{"nelder_mead"}, \code{"brent"}, \code{"golden_section"},
-or \code{"augmented_lagrange"} (the constrained method).}
+(shuffled complex evolution), \code{"simulated_annealing"}, \code{"cmaes"} (covariance matrix
+adaptation evolution strategy), \code{"dds"} (dynamically dimensioned search), \code{"multi_start"},
+\code{"mlsl"}, \code{"bfgs"}, \code{"lbfgsb"}, \code{"powell"}, \code{"adam"}, \code{"gradient_descent"}, \code{"nelder_mead"},
+\code{"brent"}, \code{"golden_section"}, or \code{"augmented_lagrange"} (the constrained method).}
 
 \item{seed}{optional integer seed for the stochastic methods (\code{"de"}, \code{"particle_swarm"},
-\code{"sce"}, \code{"simulated_annealing"}, \code{"multi_start"}, \code{"mlsl"}); an error for any other method.}
+\code{"sce"}, \code{"simulated_annealing"}, \code{"cmaes"}, \code{"dds"}, \code{"multi_start"}, \code{"mlsl"}); an error
+for any other method.}
 
 \item{control}{a named list of optimizer settings. Every method accepts \code{max_iterations},
-\code{absolute_tolerance} and \code{relative_tolerance}. Every method except \code{"nelder_mead"} and
-\code{"brent"} (the two classes that do not derive from the ported \code{Optimizer} base) additionally
-accepts \code{max_function_evaluations}, \code{report_failure} (default \code{TRUE}, which surfaces a
+\code{absolute_tolerance} and \code{relative_tolerance}. Every method except \code{"nelder_mead"} (the one
+class that does not derive from the ported \code{Optimizer} base) additionally accepts
+\code{max_function_evaluations}, \code{report_failure} (default \code{TRUE}, which surfaces a
 configuration failure as an R error rather than returning a failed status quietly) and
 \code{compute_hessian}. The method-specific settings are \code{population_size} (\code{"de"},
-\code{"particle_swarm"}); \code{complexes}, \code{cce_iterations} and \code{tolerance_steps} (\code{"sce"});
+\code{"particle_swarm"}, \code{"cmaes"}); \code{integer_parameters} and \code{initial_population} (\code{"de"});
+\code{complexes}, \code{cce_iterations} and \code{tolerance_steps} (\code{"sce"});
 \code{initial_temperature}, \code{min_temperature}, \code{cooling_rate}, \code{update_cycles},
-\code{temperature_cycles} and \code{tolerance_steps} (\code{"simulated_annealing"}); \code{local_method}
-(\code{"multi_start"}, \code{"mlsl"}, one of \code{"bfgs"}, \code{"nelder_mead"}, \code{"powell"});
-\code{local_absolute_tolerance}, \code{local_relative_tolerance}, \code{polish} (\code{"multi_start"}); \code{alpha},
-the step size or learning rate (\code{"adam"}, \code{"gradient_descent"}); and \code{beta1}, \code{beta2}, the
-two decay factors (\code{"adam"}). Passing a
+\code{temperature_cycles} and \code{tolerance_steps} (\code{"simulated_annealing"});
+\code{initial_step_size} and \code{restarts} (\code{"cmaes"}); \code{evaluation_budget} and \code{perturbation_size}
+(\code{"dds"}); \code{polish} and \code{polish_method} (one of \code{"bfgs"}, \code{"nelder_mead"}, \code{"powell"};
+accepted by \code{"de"}, \code{"particle_swarm"}, \code{"sce"}, \code{"simulated_annealing"}, \code{"cmaes"},
+\code{"dds"}); \code{local_method} (\code{"multi_start"}, \code{"mlsl"}, one of \code{"bfgs"}, \code{"nelder_mead"},
+\code{"powell"}, \code{"lbfgsb"}); \code{local_absolute_tolerance}, \code{local_relative_tolerance}, \code{polish}
+(\code{"multi_start"}); \code{scale_initial_inverse_hessian} (\code{"bfgs"}); \code{memory_size} and
+\code{max_line_search_steps} (\code{"lbfgsb"}); \code{alpha}, the step size or learning rate (\code{"adam"},
+\code{"gradient_descent"}); and \code{beta1}, \code{beta2}, the two decay factors (\code{"adam"}). Passing a
 setting a method does not read is an error rather than a silent no-op. \code{compute_hessian}
-DEFAULTS TO \code{TRUE} for the \code{Optimizer}-base methods (matching the ported C# \code{Optimizer} base),
-so a successful run returns a Hessian, computed by extra objective evaluations, unless the
-caller passes \code{control = list(compute_hessian = FALSE)} to skip it.}
+DEFAULTS TO \code{TRUE} for the multi-dimensional \code{Optimizer}-base methods (and \code{FALSE} for
+\code{"brent"} when omitted), so pass \code{control = list(compute_hessian = FALSE)} to skip it or
+\code{control = list(compute_hessian = TRUE)} to request it on \code{"brent"}.}
 
 \item{gradient}{optional function taking the parameter vector and returning one partial
-derivative per parameter. Accepted by \code{"bfgs"}, \code{"adam"}, and \code{"gradient_descent"}, an error for
-every other method. Omitted, these methods differentiate the objective numerically, exactly as
-the upstream C# classes do with a null gradient.}
+derivative per parameter. Accepted by \code{"bfgs"}, \code{"lbfgsb"}, \code{"adam"}, and
+\code{"gradient_descent"}, an error for every other method. Omitted, these methods differentiate
+the objective numerically, exactly as the upstream C# classes do with a null gradient.}
 
 \item{constraints}{a list of \code{\link[=optim_constraint]{optim_constraint()}} objects. Required by, and accepted only by,
 \code{method = "augmented_lagrange"}.}
@@ -86,22 +95,22 @@ method drives, with names \code{method}, \code{initial}, \code{lower}, \code{upp
 vector left out falls back to the top-level one, so \code{list(method = "powell")} is enough.
 Accepted only by \code{method = "augmented_lagrange"}; omitted, the inner optimizer is \code{"bfgs"}
 over the top-level \code{initial}/\code{lower}/\code{upper}. The inner method may be any method except
-\code{"augmented_lagrange"} itself and the two standalone classes \code{"nelder_mead"}/\code{"brent"}.}
+\code{"augmented_lagrange"} itself, \code{"nelder_mead"}, and \code{"brent"}.}
 }
 \value{
 a \code{corehydro_optim} list with \code{parameters}, \code{value} (the objective's own value at the
 optimum, in its own sign convention -- not negated for \code{optim_maximize()}), \code{iterations},
-\code{function_evaluations}, \code{status}, and \code{hessian} (populated by default for every
-\code{Optimizer}-base method; always \code{NULL} for \code{"nelder_mead"}/\code{"brent"}, or when
-\code{compute_hessian} was turned off). For \code{"augmented_lagrange"} it additionally carries
-\code{multipliers}, a list of the three Lagrange multiplier vectors -- \code{equality}, \code{less_than} and
-\code{greater_than} -- each holding one entry per constraint of that type, in the order the
-constraints were given.
+\code{function_evaluations}, \code{status}, and \code{hessian} (populated by default for multi-dimensional
+\code{Optimizer}-base methods; \code{NULL} for \code{"nelder_mead"}, for \code{"brent"} unless
+\code{compute_hessian = TRUE}, or when \code{compute_hessian = FALSE}). For \code{"augmented_lagrange"} it
+additionally carries \code{multipliers}, a list of the three Lagrange multiplier vectors --
+\code{equality}, \code{less_than} and \code{greater_than} -- each holding one entry per constraint of that
+type, in the order the constraints were given.
 }
 \description{
-Runs one of the fourteen ported Numerics optimizers over an R function. The optimizer's random
-number generator lives in C++, so a seeded run reproduces exactly, and reproduces identically
-in corehydropy.
+Runs one of the seventeen ported Numerics optimizers over an R function. The optimizer's
+random number generator lives in C++, so a seeded run reproduces exactly, and reproduces
+identically in corehydropy.
 }
 \details{
 \code{optim_maximize()} accepts every method, including \code{"augmented_lagrange"}. Numerics v2.2.0

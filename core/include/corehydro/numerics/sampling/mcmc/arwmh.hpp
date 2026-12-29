@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/MCMC/ARWMH.cs @ 7e8e8d1
+// ported from: Numerics/Sampling/MCMC/ARWMH.cs @ f97fb00
 //
 // Adaptive Random Walk Metropolis-Hastings (ARWMH): like RWMH, but the proposal covariance
 // adapts online from the chain's own history via a per-chain RunningCovarianceMatrix (P3.2),
@@ -90,12 +90,21 @@ class ARWMH : public MCMCSampler {
         // Set up multivariate Normal distributions and the adaptive covariance matrix for
         // each chain.
         mvn_per_chain_.clear();
+        mvn_identity_per_chain_.clear();
         sigma_.clear();
         mvn_per_chain_.reserve(static_cast<std::size_t>(number_of_chains()));
+        mvn_identity_per_chain_.reserve(static_cast<std::size_t>(number_of_chains()));
         sigma_.reserve(static_cast<std::size_t>(number_of_chains()));
         for (int i = 0; i < number_of_chains(); ++i) {
             mvn_per_chain_.emplace_back(number_of_parameters());
             sigma_.emplace_back(number_of_parameters());
+
+            // The scaled identity proposal never changes, so it is factorized once here and
+            // chain_iteration() only translates its mean.
+            mvn_identity_per_chain_.emplace_back(number_of_parameters());
+            mvn_identity_per_chain_.back().set_parameters(
+                std::vector<double>(static_cast<std::size_t>(number_of_parameters()), 0.0),
+                sigma_identity_.to_array());
 
             if (initialize == InitializationType::MAP && map_successful_ && mvn_.has_value()) {
                 // Hot start the covariance matrix.
@@ -109,25 +118,27 @@ class ARWMH : public MCMCSampler {
     }
 
     ParameterSet chain_iteration(int index, ParameterSet state) override {
-        auto& mvn_i = mvn_per_chain_[static_cast<std::size_t>(index)];
         auto& sigma_i = sigma_[static_cast<std::size_t>(index)];
 
         // Update the sample count.
         sample_count_[static_cast<std::size_t>(index)] += 1;
 
         // The Beta-test uniform is drawn FIRST, unconditionally -- see file header.
+        distributions::MultivariateNormal* proposal = nullptr;
         if (chain_prngs_[static_cast<std::size_t>(index)].next_double() <= beta ||
             sample_count_[static_cast<std::size_t>(index)] <= 100 * number_of_parameters()) {
             // Use the identity matrix the first 100*D samples.
-            mvn_i.set_parameters(state.values, sigma_identity_.to_array());
+            proposal = &mvn_identity_per_chain_[static_cast<std::size_t>(index)];
+            proposal->set_mean(state.values);
         } else {
             // Use the adaptive covariance matrix.
             auto proposal_cov = sigma_i.covariance() * (scale / static_cast<double>(sigma_i.n() - 1));
-            mvn_i.set_parameters(state.values, proposal_cov.to_array());
+            proposal = &mvn_per_chain_[static_cast<std::size_t>(index)];
+            proposal->set_parameters(state.values, proposal_cov.to_array());
         }
 
         // Get proposal vector.
-        auto xp = mvn_i.inverse_cdf(
+        auto xp = proposal->inverse_cdf(
             ext::next_doubles(chain_prngs_[static_cast<std::size_t>(index)], number_of_parameters()));
 
         bool feasible = true;
@@ -144,7 +155,7 @@ class ARWMH : public MCMCSampler {
             const double proposed_log_likelihood = log_likelihood_function_(xp);
             const double log_ratio = proposed_log_likelihood - state.fitness;
             const double log_uniform =
-                std::log(chain_prngs_[static_cast<std::size_t>(index)].next_double());
+                std::log(next_positive_uniform(chain_prngs_[static_cast<std::size_t>(index)]));
             if (log_uniform <= log_ratio) {
                 accept_count_[static_cast<std::size_t>(index)] += 1;
                 retained = ParameterSet(xp, proposed_log_likelihood);
@@ -158,6 +169,7 @@ class ARWMH : public MCMCSampler {
     linalg::Matrix sigma_identity_;
     std::vector<data::RunningCovarianceMatrix> sigma_;
     std::vector<distributions::MultivariateNormal> mvn_per_chain_;
+    std::vector<distributions::MultivariateNormal> mvn_identity_per_chain_;
 };
 
 }  // namespace corehydro::numerics::sampling::mcmc

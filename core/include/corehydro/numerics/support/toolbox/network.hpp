@@ -25,21 +25,24 @@
 //                         result is cheaper, and one partial result is cheaper than infinity
 //                         exactly where it is finite), so this is a fidelity choice, not a
 //                         behavioral one.
-//   dijkstra_nearest      the v2.2.0 single-pass multi-source solve.
-//   dijkstra_path         reconstructs edge indices from a merged result table.
-//   network_solve         the compiled Network solve.
-//   network_solve_weights the compiled solve with a positional weight overlay.
-//   network_nearest       the compiled single-pass nearest-destination solve.
-//   network_path          a forward detour solve excluding edge indices.
+//   dijkstra_nearest            the v2.2.0 single-pass multi-source solve.
+//   dijkstra_path               reconstructs edge indices from a merged result table.
+//   dijkstra_shortest_distances the v2.3.0 CSR double-precision multi-source shortest distances.
+//   network_solve               the compiled Network solve.
+//   network_solve_weights       the compiled solve with a positional weight overlay.
+//   network_nearest             the compiled single-pass nearest-destination solve.
+//   network_path                a forward detour solve excluding edge indices.
 //
-// `node_count` is an option only on `dijkstra` (C#'s own optional `nNodes` parameter, default
-// -1 meaning "derive it from the edge list"). `Network` derives its own node count in its
-// constructor and its `Solve` overloads have no such parameter, so supplying `node_count` to
-// either network_* method is an error rather than a silently ignored key.
+// `node_count` is an option on `dijkstra*` (C#'s own optional `nNodes` parameter, default
+// -1 meaning "derive it from the edge list"; required for `dijkstra_shortest_distances`).
+// `Network` derives its own node count in its constructor and its `Solve` overloads have no
+// such parameter, so supplying `node_count` to any network_* method is an error rather than
+// a silently ignored key.
 #pragma once
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -150,9 +153,80 @@ inline void check_destinations(const std::string& method, const std::vector<int>
                                      std::to_string(n_nodes) + " nodes");
 }
 
+// Exact 32-bit integer check for CSR shortest_distances arguments; negative values are
+// passed through so dijkstra::shortest_distances raises its own canonical validation errors.
+inline int csr_int(const std::string& method, const char* what, double v) {
+    if (!std::isfinite(v) || std::floor(v) != v ||
+        v < static_cast<double>(std::numeric_limits<int>::min()) ||
+        v > static_cast<double>(std::numeric_limits<int>::max())) {
+        throw std::runtime_error("toolbox method 'network." + method + "' needs an integer for " +
+                                 what + "; got " + std::to_string(v));
+    }
+    return static_cast<int>(v);
+}
+
+inline std::vector<int> csr_int_vector(const std::string& method, const char* what,
+                                       const std::vector<double>& values) {
+    std::vector<int> out;
+    out.reserve(values.size());
+    for (double v : values) out.push_back(csr_int(method, what, v));
+    return out;
+}
+
+inline std::vector<int> to_sources(const std::string& method, const JsonValue& options) {
+    if (!options.contains("sources"))
+        throw std::runtime_error("toolbox method 'network." + method +
+                                 "' needs a 'sources' option");
+    const JsonValue& s = options.at("sources");
+    std::vector<int> out;
+    if (s.type() == JsonValue::Type::Array) {
+        for (const JsonValue& v : s.items()) out.push_back(csr_int(method, "source", v.as_double()));
+    } else {
+        out.push_back(csr_int(method, "source", s.as_double()));
+    }
+    return out;
+}
+
 inline ToolboxResult run_network(const std::string& method,
                                  const std::vector<std::vector<double>>& data,
                                  const JsonValue& options) {
+    if (method == "dijkstra_shortest_distances") {
+        if (!options.contains("node_count"))
+            throw std::runtime_error(
+                "toolbox method 'network.dijkstra_shortest_distances' needs a 'node_count' option");
+        int node_count = csr_int(method, "node_count", options.at("node_count").as_double());
+        std::vector<int> row_start =
+            csr_int_vector(method, "row_start", data_at(data, 0, "network", method));
+        std::vector<int> to_node =
+            csr_int_vector(method, "to_node", data_at(data, 1, "network", method));
+        const std::vector<double>& weight = data_at(data, 2, "network", method);
+        std::vector<int> sources = to_sources(method, options);
+        double limit = options.value_or("limit", std::numeric_limits<double>::infinity());
+        bool include_details = options.value_or("include_details", false);
+
+        if (!include_details) {
+            ToolboxResult r;
+            r.values = nwopt::dijkstra::shortest_distances(node_count, row_start, to_node, weight,
+                                                           sources, limit);
+            return r;
+        }
+        std::vector<int> predecessors(node_count > 0 ? static_cast<std::size_t>(node_count) : 0);
+        std::vector<int> nearest_source(node_count > 0 ? static_cast<std::size_t>(node_count) : 0);
+        std::vector<double> dist = nwopt::dijkstra::shortest_distances(
+            node_count, row_start, to_node, weight, sources, limit, &predecessors, &nearest_source);
+        ToolboxResult r;
+        r.dims = {node_count, 3};
+        r.names = {"distance", "predecessor", "nearest_source"};
+        r.values.reserve(static_cast<std::size_t>(node_count) * 3);
+        for (int i = 0; i < node_count; ++i) {
+            std::size_t ui = static_cast<std::size_t>(i);
+            r.values.push_back(dist[ui]);
+            r.values.push_back(static_cast<double>(predecessors[ui]));
+            r.values.push_back(static_cast<double>(nearest_source[ui]));
+        }
+        return r;
+    }
+
     std::vector<nwopt::Edge> edges = to_edges(method, data);
     std::vector<int> destinations = to_destinations(method, options);
 

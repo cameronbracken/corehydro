@@ -1,13 +1,13 @@
-// ported from: Numerics/Distributions/Univariate/ChiSquared.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/ChiSquared.cs @ f97fb00
 //
-// Chi-Squared (χ²) distribution with degrees of freedom ν. Logic mirrors the C# source
+// Chi-Squared distribution with degrees of freedom nu. Logic mirrors the C# source
 // method-for-method. The WPF helpers are not ported (desktop concerns).
 // Re-audited against v2.1.4's "Harden distribution parameter validation" wave: C#'s
 // SetParameters now assigns `_degreesOfFreedom` directly (bypassing the DegreesOfFreedom
 // property setter) and gained an explicit `!IsNaN(v) && !IsInfinity(v)` short-circuit --
 // previously ValidateParameters(int, bool) only checked `dof < 1.0d` on the ALREADY
 // TRUNCATED value, which is false for both NaN and +Infinity (`(int)NaN`/`(int)Infinity`
-// truncate to some finite int that may itself be `>= 1`), so a non-finite ν could silently
+// truncate to some finite int that may itself be `>= 1`), so a non-finite nu could silently
 // read as valid. set_parameters below mirrors the fix: dof_ is assigned via a UB-safe
 // guarded truncation (`static_cast<int>` of a non-finite double is undefined behavior in
 // C++), and parameters_valid_ short-circuits on the RAW `v` being NaN/Infinity before
@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "corehydro/numerics/distributions/base/gamma_distribution_numerics.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/math/special/gamma.hpp"
@@ -29,6 +30,15 @@ namespace sf_chi2 = corehydro::numerics::math::special;
 
 class ChiSquared : public UnivariateDistributionBase {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     // Constructs a Chi-Squared distribution with 10 degrees of freedom.
     ChiSquared() { set_parameters(10.0); }
 
@@ -89,7 +99,7 @@ class ChiSquared : public UnivariateDistributionBase {
     // --- Distribution functions ---
     double pdf(double x) const override {
         if (!parameters_valid_) throw std::invalid_argument("ChiSquared: invalid parameters");
-        if (x < minimum()) return 0.0;
+        if (x < minimum() || x == kInf) return 0.0;
         double v = static_cast<double>(dof_);
         // Edge case x == 0: PDF(0) = 0 for v>2, 0.5 for v==2, +Inf for v<2
         if (x == 0.0) {
@@ -110,8 +120,22 @@ class ChiSquared : public UnivariateDistributionBase {
         return sf_chi2::lower_incomplete(v / 2.0, x / 2.0);
     }
 
+    double log_cdf(double x) const override {
+        if (!parameters_valid_) throw std::invalid_argument("ChiSquared: invalid parameters");
+        if (x <= minimum()) return -kInf;
+        return distribution_numerics::gamma_log_cdf(static_cast<double>(dof_) / 2.0, x / 2.0);
+    }
+
+    double ccdf(double x) const override { return std::exp(log_ccdf(x)); }
+
+    double log_ccdf(double x) const override {
+        if (!parameters_valid_) throw std::invalid_argument("ChiSquared: invalid parameters");
+        if (x <= minimum()) return 0.0;
+        return distribution_numerics::gamma_log_survival(static_cast<double>(dof_) / 2.0, x / 2.0);
+    }
+
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();

@@ -1,7 +1,8 @@
-# The general-purpose optimizer surface over the fourteen ported Numerics optimizers (DE, particle
-# swarm, shuffled complex evolution, simulated annealing, multi-start, MLSL, BFGS, Powell, ADAM,
-# gradient descent, Nelder-Mead, Brent, golden section, augmented Lagrange). Unlike every other
-# verb in toolbox.R/gof.R
+# The general-purpose optimizer surface over the seventeen ported Numerics optimizers (DE,
+# particle swarm, shuffled complex evolution, simulated annealing, CMA-ES, dynamically
+# dimensioned search, multi-start, MLSL, BFGS, L-BFGS-B, Powell, ADAM, gradient descent,
+# Nelder-Mead, Brent, golden section, augmented Lagrange). Unlike every other verb in
+# toolbox.R/gof.R
 # (which pass serializable data through the shared run_toolbox dispatcher), an optimizer takes a
 # live R function, so this goes through its own runner (core/include/corehydro/numerics/support/
 # optimizer_runner.hpp) and its own glue (ch_optim_run_ / ch_optim_run_grad_ /
@@ -10,9 +11,9 @@
 
 #' Minimize or maximize a user-written objective
 #'
-#' Runs one of the fourteen ported Numerics optimizers over an R function. The optimizer's random
-#' number generator lives in C++, so a seeded run reproduces exactly, and reproduces identically
-#' in corehydropy.
+#' Runs one of the seventeen ported Numerics optimizers over an R function. The optimizer's
+#' random number generator lives in C++, so a seeded run reproduces exactly, and reproduces
+#' identically in corehydropy.
 #'
 #' `optim_maximize()` accepts every method, including `"augmented_lagrange"`. Numerics v2.2.0
 #' scales the primary objective inside the augmented Lagrangian while leaving constraint penalties
@@ -22,37 +23,46 @@
 #' @param lower,upper numeric vectors of parameter bounds, the same length as the parameter
 #'   vector. Required for every method, including `"de"`, `"brent"` and `"golden_section"`, which
 #'   take no `initial`. `"brent"` and `"golden_section"` are one-dimensional: pass a single bound
-#'   each.
+#'   each. `"lbfgsb"` permits `-Inf` in `lower` and `Inf` in `upper` for unbounded coordinates;
+#'   every other method requires finite bounds.
 #' @param initial optional numeric vector of starting values, the same length as `lower`/`upper`.
-#'   Required for `"bfgs"`, `"powell"`, `"mlsl"`, `"multi_start"`, `"adam"`, `"gradient_descent"`
-#'   and `"nelder_mead"`.
+#'   Required for `"bfgs"`, `"lbfgsb"`, `"powell"`, `"mlsl"`, `"multi_start"`, `"adam"`,
+#'   `"gradient_descent"`, `"nelder_mead"`, and `"augmented_lagrange"`. Optional for `"cmaes"`
+#'   and `"dds"`.
 #' @param method one of `"de"` (differential evolution, the default), `"particle_swarm"`, `"sce"`
-#'   (shuffled complex evolution), `"simulated_annealing"`, `"multi_start"`, `"mlsl"`, `"bfgs"`,
-#'   `"powell"`, `"adam"`, `"gradient_descent"`, `"nelder_mead"`, `"brent"`, `"golden_section"`,
-#'   or `"augmented_lagrange"` (the constrained method).
+#'   (shuffled complex evolution), `"simulated_annealing"`, `"cmaes"` (covariance matrix
+#'   adaptation evolution strategy), `"dds"` (dynamically dimensioned search), `"multi_start"`,
+#'   `"mlsl"`, `"bfgs"`, `"lbfgsb"`, `"powell"`, `"adam"`, `"gradient_descent"`, `"nelder_mead"`,
+#'   `"brent"`, `"golden_section"`, or `"augmented_lagrange"` (the constrained method).
 #' @param gradient optional function taking the parameter vector and returning one partial
-#'   derivative per parameter. Accepted by `"bfgs"`, `"adam"`, and `"gradient_descent"`, an error for
-#'   every other method. Omitted, these methods differentiate the objective numerically, exactly as
-#'   the upstream C# classes do with a null gradient.
+#'   derivative per parameter. Accepted by `"bfgs"`, `"lbfgsb"`, `"adam"`, and
+#'   `"gradient_descent"`, an error for every other method. Omitted, these methods differentiate
+#'   the objective numerically, exactly as the upstream C# classes do with a null gradient.
 #' @param seed optional integer seed for the stochastic methods (`"de"`, `"particle_swarm"`,
-#'   `"sce"`, `"simulated_annealing"`, `"multi_start"`, `"mlsl"`); an error for any other method.
+#'   `"sce"`, `"simulated_annealing"`, `"cmaes"`, `"dds"`, `"multi_start"`, `"mlsl"`); an error
+#'   for any other method.
 #' @param control a named list of optimizer settings. Every method accepts `max_iterations`,
-#'   `absolute_tolerance` and `relative_tolerance`. Every method except `"nelder_mead"` and
-#'   `"brent"` (the two classes that do not derive from the ported `Optimizer` base) additionally
-#'   accepts `max_function_evaluations`, `report_failure` (default `TRUE`, which surfaces a
+#'   `absolute_tolerance` and `relative_tolerance`. Every method except `"nelder_mead"` (the one
+#'   class that does not derive from the ported `Optimizer` base) additionally accepts
+#'   `max_function_evaluations`, `report_failure` (default `TRUE`, which surfaces a
 #'   configuration failure as an R error rather than returning a failed status quietly) and
 #'   `compute_hessian`. The method-specific settings are `population_size` (`"de"`,
-#'   `"particle_swarm"`); `complexes`, `cce_iterations` and `tolerance_steps` (`"sce"`);
+#'   `"particle_swarm"`, `"cmaes"`); `integer_parameters` and `initial_population` (`"de"`);
+#'   `complexes`, `cce_iterations` and `tolerance_steps` (`"sce"`);
 #'   `initial_temperature`, `min_temperature`, `cooling_rate`, `update_cycles`,
-#'   `temperature_cycles` and `tolerance_steps` (`"simulated_annealing"`); `local_method`
-#'   (`"multi_start"`, `"mlsl"`, one of `"bfgs"`, `"nelder_mead"`, `"powell"`);
-#'   `local_absolute_tolerance`, `local_relative_tolerance`, `polish` (`"multi_start"`); `alpha`,
-#'   the step size or learning rate (`"adam"`, `"gradient_descent"`); and `beta1`, `beta2`, the
-#'   two decay factors (`"adam"`). Passing a
+#'   `temperature_cycles` and `tolerance_steps` (`"simulated_annealing"`);
+#'   `initial_step_size` and `restarts` (`"cmaes"`); `evaluation_budget` and `perturbation_size`
+#'   (`"dds"`); `polish` and `polish_method` (one of `"bfgs"`, `"nelder_mead"`, `"powell"`;
+#'   accepted by `"de"`, `"particle_swarm"`, `"sce"`, `"simulated_annealing"`, `"cmaes"`,
+#'   `"dds"`); `local_method` (`"multi_start"`, `"mlsl"`, one of `"bfgs"`, `"nelder_mead"`,
+#'   `"powell"`, `"lbfgsb"`); `local_absolute_tolerance`, `local_relative_tolerance`, `polish`
+#'   (`"multi_start"`); `scale_initial_inverse_hessian` (`"bfgs"`); `memory_size` and
+#'   `max_line_search_steps` (`"lbfgsb"`); `alpha`, the step size or learning rate (`"adam"`,
+#'   `"gradient_descent"`); and `beta1`, `beta2`, the two decay factors (`"adam"`). Passing a
 #'   setting a method does not read is an error rather than a silent no-op. `compute_hessian`
-#'   DEFAULTS TO `TRUE` for the `Optimizer`-base methods (matching the ported C# `Optimizer` base),
-#'   so a successful run returns a Hessian, computed by extra objective evaluations, unless the
-#'   caller passes `control = list(compute_hessian = FALSE)` to skip it.
+#'   DEFAULTS TO `TRUE` for the multi-dimensional `Optimizer`-base methods (and `FALSE` for
+#'   `"brent"` when omitted), so pass `control = list(compute_hessian = FALSE)` to skip it or
+#'   `control = list(compute_hessian = TRUE)` to request it on `"brent"`.
 #' @param constraints a list of [optim_constraint()] objects. Required by, and accepted only by,
 #'   `method = "augmented_lagrange"`.
 #' @param inner an optional named list describing the inner optimizer the augmented Lagrange
@@ -60,15 +70,15 @@
 #'   vector left out falls back to the top-level one, so `list(method = "powell")` is enough.
 #'   Accepted only by `method = "augmented_lagrange"`; omitted, the inner optimizer is `"bfgs"`
 #'   over the top-level `initial`/`lower`/`upper`. The inner method may be any method except
-#'   `"augmented_lagrange"` itself and the two standalone classes `"nelder_mead"`/`"brent"`.
+#'   `"augmented_lagrange"` itself, `"nelder_mead"`, and `"brent"`.
 #' @return a `corehydro_optim` list with `parameters`, `value` (the objective's own value at the
 #'   optimum, in its own sign convention -- not negated for `optim_maximize()`), `iterations`,
-#'   `function_evaluations`, `status`, and `hessian` (populated by default for every
-#'   `Optimizer`-base method; always `NULL` for `"nelder_mead"`/`"brent"`, or when
-#'   `compute_hessian` was turned off). For `"augmented_lagrange"` it additionally carries
-#'   `multipliers`, a list of the three Lagrange multiplier vectors -- `equality`, `less_than` and
-#'   `greater_than` -- each holding one entry per constraint of that type, in the order the
-#'   constraints were given.
+#'   `function_evaluations`, `status`, and `hessian` (populated by default for multi-dimensional
+#'   `Optimizer`-base methods; `NULL` for `"nelder_mead"`, for `"brent"` unless
+#'   `compute_hessian = TRUE`, or when `compute_hessian = FALSE`). For `"augmented_lagrange"` it
+#'   additionally carries `multipliers`, a list of the three Lagrange multiplier vectors --
+#'   `equality`, `less_than` and `greater_than` -- each holding one entry per constraint of that
+#'   type, in the order the constraints were given.
 #' @examples
 #' rosenbrock <- function(p) (1 - p[1])^2 + 100 * (p[2] - p[1]^2)^2
 #' fit <- optim_minimize(rosenbrock, lower = c(-5, -5), upper = c(5, 5), seed = 42)
@@ -83,9 +93,9 @@
 #' @export
 optim_minimize <- function(objective, lower = NULL, upper = NULL, initial = NULL,
                            method = c("de", "particle_swarm", "sce", "simulated_annealing",
-                                      "multi_start", "mlsl", "bfgs", "powell", "adam",
-                                      "gradient_descent", "nelder_mead", "brent",
-                                      "golden_section", "augmented_lagrange"),
+                                      "cmaes", "dds", "multi_start", "mlsl", "bfgs", "lbfgsb",
+                                      "powell", "adam", "gradient_descent", "nelder_mead",
+                                      "brent", "golden_section", "augmented_lagrange"),
                            seed = NULL, control = list(), gradient = NULL,
                            constraints = NULL, inner = NULL) {
   optim_run(objective, lower, upper, initial, match.arg(method), seed, control,
@@ -96,9 +106,9 @@ optim_minimize <- function(objective, lower = NULL, upper = NULL, initial = NULL
 #' @export
 optim_maximize <- function(objective, lower = NULL, upper = NULL, initial = NULL,
                            method = c("de", "particle_swarm", "sce", "simulated_annealing",
-                                      "multi_start", "mlsl", "bfgs", "powell", "adam",
-                                      "gradient_descent", "nelder_mead", "brent",
-                                      "golden_section", "augmented_lagrange"),
+                                      "cmaes", "dds", "multi_start", "mlsl", "bfgs", "lbfgsb",
+                                      "powell", "adam", "gradient_descent", "nelder_mead",
+                                      "brent", "golden_section", "augmented_lagrange"),
                            seed = NULL, control = list(), gradient = NULL,
                            constraints = NULL, inner = NULL) {
   optim_run(objective, lower, upper, initial, match.arg(method), seed, control,
@@ -147,63 +157,87 @@ print.corehydro_constraint <- function(x, ...) {
   invisible(x)
 }
 
-# The three tolerance/iteration knobs every one of the fourteen optimizer classes exposes, plus the
-# three only the classes deriving from the ported `Optimizer` base take. "nelder_mead" and "brent"
-# are the two standalone classes (see optimizer_runner.hpp's file header); "golden_section" IS an
-# `Optimizer` subclass, so it takes the full base set.
+# The three tolerance/iteration knobs every one of the seventeen optimizer classes exposes, plus
+# the three only the classes deriving from the ported `Optimizer` base take. "nelder_mead" is the
+# one standalone class; "brent" now derives from Optimizer as of v2.3.0 (with compute_hessian
+# defaulting to FALSE in optimizer_runner.hpp when omitted).
 kOptimScalarControls <- c("max_iterations", "absolute_tolerance", "relative_tolerance")
 kOptimBaseControls <- c(kOptimScalarControls, "max_function_evaluations", "report_failure",
                         "compute_hessian")
-# Per-method: which control names it accepts, whether it needs `initial`, whether it is stochastic
-# (accepts `seed`), and whether it takes an analytic `gradient`. Every validation message below
-# reads off this one table so the R and Python surfaces cannot drift. Every method needs
-# `lower`/`upper` (even "de", "brent" and "golden_section", which take no `initial`); a method with
-# `needs_initial` additionally needs an initial guess -- all three of `initial`/`lower`/`upper` are
-# then required to be the same length, which the underlying C++ constructors validate once the
-# request reaches them (NelderMead's ctor does not validate this itself -- see
-# optimizer_runner.hpp's "nelder_mead" arm -- so the length check below is load-bearing, not just a
-# friendlier error, for that one method).
+# Per-method: which control names it accepts, whether it requires `initial` (`needs_initial`),
+# whether it accepts `initial` at all (`accepts_initial`, true for required methods plus cmaes/dds
+# where it is optional), whether it is stochastic (accepts `seed`), and whether it takes an
+# analytic `gradient`. Every validation message below reads off this one table so the R and Python
+# surfaces cannot drift.
 kOptimMethods <- list(
-  de                  = list(controls = c(kOptimBaseControls, "population_size"),
-                             needs_initial = FALSE, stochastic = TRUE, gradient = FALSE),
-  particle_swarm      = list(controls = c(kOptimBaseControls, "population_size"),
-                             needs_initial = FALSE, stochastic = TRUE, gradient = FALSE),
+  de                  = list(controls = c(kOptimBaseControls, "population_size", "polish",
+                                          "polish_method", "integer_parameters",
+                                          "initial_population"),
+                             needs_initial = FALSE, accepts_initial = FALSE,
+                             stochastic = TRUE, gradient = FALSE),
+  particle_swarm      = list(controls = c(kOptimBaseControls, "population_size", "polish",
+                                          "polish_method"),
+                             needs_initial = FALSE, accepts_initial = FALSE,
+                             stochastic = TRUE, gradient = FALSE),
   sce                 = list(controls = c(kOptimBaseControls, "complexes", "cce_iterations",
-                                          "tolerance_steps"),
-                             needs_initial = FALSE, stochastic = TRUE, gradient = FALSE),
+                                          "tolerance_steps", "polish", "polish_method"),
+                             needs_initial = FALSE, accepts_initial = FALSE,
+                             stochastic = TRUE, gradient = FALSE),
   simulated_annealing = list(controls = c(kOptimBaseControls, "initial_temperature",
                                           "min_temperature", "cooling_rate", "update_cycles",
-                                          "temperature_cycles", "tolerance_steps"),
-                             needs_initial = FALSE, stochastic = TRUE, gradient = FALSE),
+                                          "temperature_cycles", "tolerance_steps", "polish",
+                                          "polish_method"),
+                             needs_initial = FALSE, accepts_initial = FALSE,
+                             stochastic = TRUE, gradient = FALSE),
+  cmaes               = list(controls = c(kOptimBaseControls, "population_size",
+                                          "initial_step_size", "restarts", "polish",
+                                          "polish_method"),
+                             needs_initial = FALSE, accepts_initial = TRUE,
+                             stochastic = TRUE, gradient = FALSE),
+  dds                 = list(controls = c(kOptimBaseControls, "evaluation_budget",
+                                          "perturbation_size", "polish", "polish_method"),
+                             needs_initial = FALSE, accepts_initial = TRUE,
+                             stochastic = TRUE, gradient = FALSE),
   multi_start         = list(controls = c(kOptimBaseControls, "local_method",
                                           "local_absolute_tolerance", "local_relative_tolerance",
                                           "polish"),
-                             needs_initial = TRUE, stochastic = TRUE, gradient = FALSE),
+                             needs_initial = TRUE, accepts_initial = TRUE,
+                             stochastic = TRUE, gradient = FALSE),
   mlsl                = list(controls = c(kOptimBaseControls, "local_method"),
-                             needs_initial = TRUE, stochastic = TRUE, gradient = FALSE),
-  bfgs                = list(controls = kOptimBaseControls, needs_initial = TRUE,
+                             needs_initial = TRUE, accepts_initial = TRUE,
+                             stochastic = TRUE, gradient = FALSE),
+  bfgs                = list(controls = c(kOptimBaseControls, "scale_initial_inverse_hessian"),
+                             needs_initial = TRUE, accepts_initial = TRUE,
+                             stochastic = FALSE, gradient = TRUE),
+  lbfgsb              = list(controls = c(kOptimBaseControls, "memory_size",
+                                          "max_line_search_steps"),
+                             needs_initial = TRUE, accepts_initial = TRUE,
                              stochastic = FALSE, gradient = TRUE),
   powell              = list(controls = kOptimBaseControls, needs_initial = TRUE,
-                             stochastic = FALSE, gradient = FALSE),
+                             accepts_initial = TRUE, stochastic = FALSE, gradient = FALSE),
   adam                = list(controls = c(kOptimBaseControls, "alpha", "beta1", "beta2"),
-                             needs_initial = TRUE, stochastic = FALSE, gradient = TRUE),
+                             needs_initial = TRUE, accepts_initial = TRUE,
+                             stochastic = FALSE, gradient = TRUE),
   gradient_descent    = list(controls = c(kOptimBaseControls, "alpha"),
-                             needs_initial = TRUE, stochastic = FALSE, gradient = TRUE),
+                             needs_initial = TRUE, accepts_initial = TRUE,
+                             stochastic = FALSE, gradient = TRUE),
   nelder_mead         = list(controls = kOptimScalarControls, needs_initial = TRUE,
-                             stochastic = FALSE, gradient = FALSE),
-  brent               = list(controls = kOptimScalarControls, needs_initial = FALSE,
-                             stochastic = FALSE, gradient = FALSE),
+                             accepts_initial = TRUE, stochastic = FALSE, gradient = FALSE),
+  brent               = list(controls = kOptimBaseControls, needs_initial = FALSE,
+                             accepts_initial = FALSE, stochastic = FALSE, gradient = FALSE),
   golden_section      = list(controls = kOptimBaseControls, needs_initial = FALSE,
-                             stochastic = FALSE, gradient = FALSE),
+                             accepts_initial = FALSE, stochastic = FALSE, gradient = FALSE),
   # The one constrained method. `needs_initial` is TRUE because its default inner optimizer is
   # BFGS over the top-level `initial`/`lower`/`upper`, and an `inner` spec that omits a vector
   # falls back to the same ones.
   augmented_lagrange  = list(controls = kOptimBaseControls, needs_initial = TRUE,
-                             stochastic = FALSE, gradient = FALSE, constrained = TRUE)
+                             accepts_initial = TRUE, stochastic = FALSE, gradient = FALSE,
+                             constrained = TRUE)
 )
 kOptimMethodNames <- names(kOptimMethods)
 kOptimControl <- unique(unlist(lapply(kOptimMethods, `[[`, "controls"), use.names = FALSE))
 kOptimNeedsInitial <- kOptimMethodNames[vapply(kOptimMethods, `[[`, logical(1), "needs_initial")]
+kOptimAcceptsInitial <- kOptimMethodNames[vapply(kOptimMethods, `[[`, logical(1), "accepts_initial")]
 kOptimStochasticMethods <- kOptimMethodNames[vapply(kOptimMethods, `[[`, logical(1), "stochastic")]
 kOptimGradientMethods <- kOptimMethodNames[vapply(kOptimMethods, `[[`, logical(1), "gradient")]
 # The methods taking `constraints` and `inner`. Read off the same table (an absent `constrained`
@@ -216,10 +250,57 @@ kOptimConstraintTypes <- c("eq", "le", "ge")
 # The keys an `inner` sub-spec may carry. `seed` is there because an inner optimizer may be one of
 # the stochastic methods; the C++ runner reads exactly these.
 kOptimInnerKeys <- c("method", "initial", "lower", "upper", "control", "seed")
-# The three local methods MLSL and MultiStart actually construct. ADAM and GradientDescent are
-# LocalMethod members upstream but throw "Unsupported local method" inside both classes (see
-# optimization/support/local_method.hpp), so they are not offered here.
-kOptimLocalMethods <- c("bfgs", "nelder_mead", "powell")
+# The four local methods MLSL and MultiStart construct, and the three polish methods global
+# optimizers validate against (see optimizer_polish.hpp).
+kOptimLocalMethods <- c("bfgs", "nelder_mead", "powell", "lbfgsb")
+kOptimPolishMethods <- c("bfgs", "nelder_mead", "powell")
+
+# Internal: serialize a bound vector, encoding -Inf / Inf as "-inf" / "inf" strings for L-BFGS-B.
+optim_bound_spec <- function(v) {
+  v <- as.double(v)
+  if (all(is.finite(v))) return(spec_array(v))
+  spec_array(lapply(v, function(x) {
+    if (is.infinite(x)) {
+      if (x < 0) "-inf" else "inf"
+    } else {
+      x
+    }
+  }))
+}
+
+# Internal: normalize array/matrix-valued control entries (`integer_parameters`,
+# `initial_population`) so length-1 vectors stay JSON arrays and matrices serialize row-major.
+optim_normalize_control <- function(control) {
+  if (is.null(control) || length(control) == 0L) return(NULL)
+  out <- control
+  if (!is.null(out$integer_parameters)) {
+    ip <- out$integer_parameters
+    if (is.logical(ip)) {
+      out$integer_parameters <- spec_array(as.logical(ip))
+    } else if (is.numeric(ip)) {
+      out$integer_parameters <- spec_array(as.integer(ip))
+    } else {
+      stop("`control$integer_parameters` must be a logical or integer vector", call. = FALSE)
+    }
+  }
+  if (!is.null(out$initial_population)) {
+    pop <- out$initial_population
+    if (is.data.frame(pop)) pop <- as.matrix(pop)
+    if (is.matrix(pop)) {
+      out$initial_population <- spec_matrix(pop, "control$initial_population")
+    } else if (is.list(pop)) {
+      out$initial_population <- spec_array(lapply(unname(pop), function(row) {
+        spec_array(as.double(row))
+      }))
+    } else if (is.numeric(pop)) {
+      out$initial_population <- spec_array(as.double(pop))
+    } else {
+      stop("`control$initial_population` must be a numeric matrix, list of vectors, or vector",
+           call. = FALSE)
+    }
+  }
+  out
+}
 
 # Internal: the `inner` sub-spec, shaped exactly like a top-level spec (the C++ runner reads both
 # through the same reader) minus `maximize`, which AugmentedLagrange never gives its inner
@@ -228,11 +309,11 @@ kOptimLocalMethods <- c("bfgs", "nelder_mead", "powell")
 optim_inner_spec <- function(inner) {
   list(
     method = inner$method,
-    lower = if (is.null(inner$lower)) NULL else spec_array(as.double(inner$lower)),
-    upper = if (is.null(inner$upper)) NULL else spec_array(as.double(inner$upper)),
+    lower = if (is.null(inner$lower)) NULL else optim_bound_spec(inner$lower),
+    upper = if (is.null(inner$upper)) NULL else optim_bound_spec(inner$upper),
     initial = if (is.null(inner$initial)) NULL else spec_array(as.double(inner$initial)),
     seed = if (is.null(inner$seed)) NULL else as.integer(inner$seed),
-    control = if (is.null(inner$control) || length(inner$control) == 0L) NULL else inner$control
+    control = optim_normalize_control(inner$control)
   )
 }
 
@@ -260,7 +341,14 @@ optim_run <- function(objective, lower, upper, initial, method, seed, control, m
     stop(sprintf("`lower` and `upper` must have the same length; got %d and %d",
                  length(lower), length(upper)), call. = FALSE)
   }
-  if (any(!is.finite(lower)) || any(!is.finite(upper))) {
+  if (identical(method, "lbfgsb")) {
+    if (anyNA(lower) || anyNA(upper)) {
+      stop("`lower` and `upper` must not contain NA or NaN", call. = FALSE)
+    }
+    if (any(lower == Inf) || any(upper == -Inf)) {
+      stop("`lower` cannot be +Inf and `upper` cannot be -Inf", call. = FALSE)
+    }
+  } else if (any(!is.finite(lower)) || any(!is.finite(upper))) {
     stop("`lower` and `upper` must be finite", call. = FALSE)
   }
   if (any(lower >= upper)) {
@@ -306,11 +394,19 @@ optim_run <- function(objective, lower, upper, initial, method, seed, control, m
                    paste(format(lm), collapse = ", ")), call. = FALSE)
     }
   }
-  # `initial` is only read by the arms of the methods that need it; the others never look at it,
+  if ("polish_method" %in% names(control)) {
+    pm <- control$polish_method
+    if (length(pm) != 1L || !is.character(pm) || !pm %in% kOptimPolishMethods) {
+      stop(sprintf("`polish_method` must be one of %s; got %s",
+                   paste(sprintf('"%s"', kOptimPolishMethods), collapse = ", "),
+                   paste(format(pm), collapse = ", ")), call. = FALSE)
+    }
+  }
+  # `initial` is only read by methods that accept it; the others never look at it,
   # so a caller-supplied `initial` for one of those would silently do nothing.
-  if (!is.null(initial) && !method %in% kOptimNeedsInitial) {
+  if (!is.null(initial) && !method %in% kOptimAcceptsInitial) {
     stop(sprintf("`initial` only applies to method(s) %s; got method \"%s\"",
-                 paste(kOptimNeedsInitial, collapse = ", "), method), call. = FALSE)
+                 paste(kOptimAcceptsInitial, collapse = ", "), method), call. = FALSE)
   }
   for (arg in c("constraints", "inner")) {
     if (!is.null(get(arg)) && !method %in% kOptimConstraintMethods) {
@@ -357,13 +453,13 @@ optim_run <- function(objective, lower, upper, initial, method, seed, control, m
   }
   spec <- to_spec_json(list(
     method = method, maximize = maximize,
-    lower = if (is.null(lower)) NULL else spec_array(as.double(lower)),
-    upper = if (is.null(upper)) NULL else spec_array(as.double(upper)),
+    lower = if (is.null(lower)) NULL else optim_bound_spec(lower),
+    upper = if (is.null(upper)) NULL else optim_bound_spec(upper),
     initial = if (is.null(initial)) NULL else spec_array(as.double(initial)),
     seed = if (is.null(seed)) NULL else as.integer(seed),
     constraints = constraint_specs,
     inner = if (is.null(inner)) NULL else optim_inner_spec(inner),
-    control = if (length(control) == 0L) NULL else control
+    control = optim_normalize_control(control)
   ))
   # The gradient and the constraint functions travel as EXTRA callbacks, not in the spec, so each
   # needs its own entry point (cpp11 registration is by signature). An absent gradient is the

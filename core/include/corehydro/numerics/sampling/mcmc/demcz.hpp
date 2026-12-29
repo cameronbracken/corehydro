@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/MCMC/DEMCz.cs @ 7e8e8d1
+// ported from: Numerics/Sampling/MCMC/DEMCz.cs @ f97fb00
 //
 // Differential Evolution Markov Chain (DE-MCz): a POPULATION sampler (`IsPopulationSampler =
 // true`, requiring >= 3 chains). Instead of proposing from a per-chain distribution centered
@@ -128,7 +128,7 @@ class DEMCz : public MCMCSampler {
         double log_ratio = log_lh_p - log_lh_i;
 
         // Accept the proposal with probability min(1, r); otherwise leave xi unchanged.
-        double log_u = std::log(chain_prngs_[static_cast<std::size_t>(index)].next_double());
+        double log_u = std::log(next_positive_uniform(chain_prngs_[static_cast<std::size_t>(index)]));
         if (log_u <= log_ratio) {
             // The proposal is accepted.
             accept_count_[static_cast<std::size_t>(index)] += 1;

@@ -1,46 +1,47 @@
-// ported from: Numerics/Machine Learning/Supervised/GeneralizedLinearModel.cs @ 2a0357a
+// ported from: Numerics/Machine Learning/Supervised/GeneralizedLinearModel.cs @ f97fb00
 //
 // Generalized linear regression: a linear predictor `eta = X * beta` mapped to the response scale
-// by a link function, fitted by maximizing a family-specific log-likelihood with a local
-// optimizer.
+// by a link function, fitted by iteratively reweighted least squares (Fisher scoring) refined by
+// a local optimizer, keeping whichever achieves the higher log-likelihood.
 //
 // SEVERED: `Summary()`. It builds roughly 35 lines of formatted `StringBuilder` text using
 // .NET-specific numeric formats (`N5`, `E2`, `N4`), significance stars, and the `Y.Header` model
 // name. It is presentation only, with no numeric surface, and joins the Bulletin17C GMM report
 // text as a documented severance (see upstream/CLAUDE.md). `parameter_names()` is NOT severed --
-// it is a real public member the summary merely reads, and it ships, including the C# default
-// "beta-subscript" names.
+// it is a real public member the summary merely reads, and it ships (accepting optional
+// predictor_names because this port's Matrix has no Header property, otherwise defaulting to the
+// C# UTF-8 Greek beta-subscript names).
 //
-// Seven transcription notes, each on something a "cleanup" would silently change:
+// Transcription notes (v2.3.0 @ f97fb00):
 //
 // 1. The optimizer objective returns `double.MaxValue` -- NOT infinity -- for a non-finite
 //    log-likelihood, and returns the NEGATED log-likelihood because the optimizers minimize.
-// 2. The per-observation identity-family term is `-0.5 * resid^2`: no sigma, no constant. So the
-//    quantity `SetOptimizer`'s objective maximizes is NOT the log-likelihood `ComputeDiagnostics`
-//    later reports. `ComputeDiagnostics` recomputes a SECOND, family-specific log-likelihood WITH
-//    its constant, and only that one feeds AIC/AICc/BIC. The two do not agree, and both are
-//    transcribed as written.
-// 3. The parameter bounds are family-specific and asymmetric. Identity and Log build them from
-//    the response range (`slope = range / max(n, 1)`, bounds `+/- slope * 100`) and bound the
-//    intercept by `min(init/100, init*100)` / `max(init/100, init*100)` -- which for a NEGATIVE
-//    initial value gives `[init*100, init/100]`, a correctly-ordered but very wide box. Logit and
-//    ComplementaryLogLog use `+/- 10`; Probit uses `+/- 6`. The expressions are transcribed, not
-//    their intent.
-// 4. `ParameterStandardErrors` multiplies the covariance diagonal's square root by
-//    `StandardError` for EVERY link EXCEPT `Log`. The asymmetry is upstream's, and it is what
-//    makes the Poisson standard errors reproduce.
-// 5. `Covariance` is `(J'J)^-1` from the delta-method Jacobian -- NOT the observed information.
-//    `UseRobustSE` switches it to the sandwich `(J'J)^-1 J' diag(resid^2) J (J'J)^-1`.
-// 6. The Poisson branch of `ComputeDiagnostics` calls `Factorial.LogFactorial((int)Math.Round(y))`,
-//    which silently ROUNDS a non-integer response and throws for a negative one.
-// 7. `SetOptimizer` is public and is called by the constructor, so changing `UseRobustSE` or the
-//    optimizer method after construction is supported -- but `Train()` must be re-run for it to
-//    take effect.
+// 2. IRLS Fisher scoring (`try_fisher_scoring`, up to 100 iterations, deviance tol 1e-12) centers
+//    the optimizer's initial point and wide bounds (`width = max(1, 10|b|) + 100*se`). In
+//    `train()`, `_fisher_scoring_estimate` is kept if its `log_likelihood_kernel >=` the
+//    optimizer's. When Fisher scoring fails to converge (e.g. complete separation), the optimizer
+//    falls back to the family-specific initial values and bounds.
+// 3. The analytical gradient callback passed to gradient-based optimizers is transcribed verbatim
+//    from C# (`(y - mu) * dMu/dEta`, omitting `/ V(mu)` -- a documented open upstream issue) so
+//    oracle parity holds.
+// 4. For the Normal (`Identity`) family, `compute_diagnostics()` evaluates the log-likelihood (and
+//    AIC/AICc/BIC) at the MLE variance `sigma = sqrt(sse / n)`, while `standard_error()` keeps
+//    the divisor `n - p`.
+// 5. `covariance()` is true inverse Fisher information `(X'WX)^-1 * dispersion` (with dispersion
+//    `standard_error^2` for Normal and `1.0` otherwise) when `use_robust_se()` is false, or the
+//    HC0 score sandwich `bread * sum(x x' u^2) * bread` with `u = (y - mu) * (dMu/dEta) / V(mu)`
+//    when true. `parameter_standard_errors()` is always `sqrt(diag(covariance))`.
+// 6. `predict_intervals(x, alpha)` forms link-scale intervals `eta +/- z * se(eta)` and maps them
+//    through `inverse_link`, ordered `[min, mean, max]`.
+// 7. The Poisson branch of `compute_diagnostics()` calls `log_factorial((int)round(y))`, silently
+//    rounding non-integer responses and throwing for negative ones.
 #pragma once
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -51,6 +52,7 @@
 #include "corehydro/numerics/functions/i_link_function.hpp"
 #include "corehydro/numerics/functions/link_function_factory.hpp"
 #include "corehydro/numerics/functions/link_function_type.hpp"
+#include "corehydro/numerics/math/linalg/cholesky_decomposition.hpp"
 #include "corehydro/numerics/math/linalg/lu_decomposition.hpp"  // Matrix::inverse()
 #include "corehydro/numerics/math/linalg/matrix.hpp"
 #include "corehydro/numerics/math/linalg/vector.hpp"
@@ -71,16 +73,18 @@ class GeneralizedLinearModel {
     GeneralizedLinearModel(const math::linalg::Matrix& x, const math::linalg::Vector& y,
                            bool has_intercept = true,
                            functions::LinkFunctionType link_type =
-                               functions::LinkFunctionType::Identity)
+                               functions::LinkFunctionType::Identity,
+                           const std::vector<std::string>& predictor_names = {})
         : GeneralizedLinearModel(x, y, functions::LinkFunctionFactory::create(link_type),
-                                 has_intercept, link_type) {}
+                                 has_intercept, link_type, predictor_names) {}
 
     // Constructs a generalized linear model with a custom link function.
     GeneralizedLinearModel(const math::linalg::Matrix& x, const math::linalg::Vector& y,
                            std::unique_ptr<functions::ILinkFunction> link_function,
                            bool has_intercept = true,
                            functions::LinkFunctionType link_type =
-                               functions::LinkFunctionType::Identity)
+                               functions::LinkFunctionType::Identity,
+                           const std::vector<std::string>& predictor_names = {})
         : y_(y),
           x_(has_intercept ? add_intercept_column(x) : x),
           has_intercept_(has_intercept),
@@ -97,15 +101,22 @@ class GeneralizedLinearModel {
                 std::to_string(y.length()) + " data points have been provided.");
 
         degrees_of_freedom_ = x_.number_of_rows() - x_.number_of_columns();
+        rows_.resize(static_cast<std::size_t>(x_.number_of_rows()));
+        for (int i = 0; i < x_.number_of_rows(); i++)
+            rows_[static_cast<std::size_t>(i)] = x_.row(i);
 
-        // Set the parameter names for the summary report. (The C# `X.Header`/`Y.Header` string
-        // columns are not ported -- this port's Matrix/Vector carry no header -- so the default
-        // beta-subscript names are always used. The UTF-8 beta below is deliberate and matches
-        // the C# literal.)
+        // Set parameter names from unaugmented `x` (optional `predictor_names` stands in for
+        // C# `x.Header`, since this port's Matrix carries no header), prepending "Intercept"
+        // when `has_intercept` is true.
         parameter_names_.clear();
         if (has_intercept) parameter_names_.push_back("Intercept");
-        for (int i = 1; i <= x.number_of_columns(); i++)
-            parameter_names_.push_back("\xce\xb2" + std::to_string(i));  // "β" + i
+        if (static_cast<int>(predictor_names.size()) == x.number_of_columns()) {
+            parameter_names_.insert(parameter_names_.end(), predictor_names.begin(),
+                                    predictor_names.end());
+        } else {
+            for (int i = 1; i <= x.number_of_columns(); i++)
+                parameter_names_.push_back("\xce\xb2" + std::to_string(i));  // UTF-8 beta + i
+        }
 
         set_optimizer();
     }
@@ -183,25 +194,18 @@ class GeneralizedLinearModel {
         // Transcription note 1: the objective is the NEGATED log-likelihood, and a non-finite
         // value becomes double.MaxValue rather than infinity.
         auto log_likelihood = [this](std::vector<double>& beta) {
-            int rows = x_.number_of_rows();
-            double log_lh = 0.0;
-            for (int i = 0; i < rows; i++) {
-                double mu = link_function_->inverse_link(dot(x_.row(i), beta));
-                log_lh += log_likelihood_term(mu, y_[i]);
-            }
-            if (std::isnan(log_lh) || std::isinf(log_lh))
-                return std::numeric_limits<double>::max();
+            double log_lh = log_likelihood_kernel(beta);
+            if (!is_finite(log_lh)) return std::numeric_limits<double>::max();
             return -log_lh;
         };
-        // (The objective takes a MUTABLE reference -- the ported Optimizer's `Objective` mirrors
-        // C#'s `Func<double[], double>`, whose array argument an objective can write through --
-        // while `GradientFunction` takes a const one. Two different signatures, both as declared.)
+        // Transcription note 3: keep the upstream analytical gradient verbatim
+        // (`(y - mu) * dMu/dEta`, omitting `/ V(mu)`) for oracle parity.
         auto gradient = [this](const std::vector<double>& beta) {
             int rows = x_.number_of_rows();
             int cols = x_.number_of_columns();
             std::vector<double> g(static_cast<std::size_t>(cols), 0.0);
             for (int i = 0; i < rows; i++) {
-                std::vector<double> xi = x_.row(i);
+                const std::vector<double>& xi = rows_[static_cast<std::size_t>(i)];
                 double eta = dot(xi, beta);
                 double mu = link_function_->inverse_link(eta);
                 double d_mu_d_eta = inverse_link_derivative(eta);
@@ -212,18 +216,45 @@ class GeneralizedLinearModel {
             return g;
         };
 
-        // Set the parameter constraints (transcription note 3).
+        // Set the parameter constraints.
         std::vector<double> initial(static_cast<std::size_t>(p), 0.0);
         std::vector<double> lower(static_cast<std::size_t>(p), 0.0);
         std::vector<double> upper(static_cast<std::size_t>(p), 0.0);
 
-        if (link_type_ == functions::LinkFunctionType::Identity ||
-            link_type_ == functions::LinkFunctionType::Log) {
-            std::vector<double> scale = y_.to_array();
-            if (link_type_ == functions::LinkFunctionType::Log)
-                for (double& v : scale) v = std::log(std::max(v, 1e-6));
-            double min = data::minimum(scale);
-            double max = data::maximum(scale);
+        fisher_scoring_estimate_.reset();
+        std::vector<double> start;
+        std::vector<double> start_se;
+        if (try_fisher_scoring(start, start_se)) {
+            // Center the search on the maximum likelihood estimate with bounds far wider than its
+            // sampling uncertainty, so the bounds never bind at the optimum.
+            fisher_scoring_estimate_ = start;
+            for (int i = 0; i < p; i++) {
+                std::size_t ui = static_cast<std::size_t>(i);
+                double width = std::max(1.0, 10.0 * std::fabs(start[ui])) + 100.0 * start_se[ui];
+                initial[ui] = start[ui];
+                lower[ui] = start[ui] - width;
+                upper[ui] = start[ui] + width;
+            }
+        } else if (link_type_ == functions::LinkFunctionType::Identity) {
+            double min = data::minimum(y_.to_array());
+            double max = data::maximum(y_.to_array());
+            double range = std::max(max - min, 1e-6);
+            double slope = range / std::max(n, 1);
+            for (int i = 0; i < p; i++) {
+                initial[static_cast<std::size_t>(i)] = 0.0;
+                lower[static_cast<std::size_t>(i)] = -slope * 100;
+                upper[static_cast<std::size_t>(i)] = slope * 100;
+            }
+            if (has_intercept_) {
+                initial[0] = (min + max) / 2.0;
+                lower[0] = std::min(initial[0] / 100, initial[0] * 100);
+                upper[0] = std::max(initial[0] / 100, initial[0] * 100);
+            }
+        } else if (link_type_ == functions::LinkFunctionType::Log) {
+            std::vector<double> log_y = y_.to_array();
+            for (double& v : log_y) v = std::log(std::max(v, 1e-6));
+            double min = data::minimum(log_y);
+            double max = data::maximum(log_y);
             double range = std::max(max - min, 1e-6);
             double slope = range / std::max(n, 1);
             for (int i = 0; i < p; i++) {
@@ -297,6 +328,10 @@ class GeneralizedLinearModel {
         if (optimizer_ == nullptr) throw std::invalid_argument("The optimizer is null.");
         optimizer_->minimize();
         parameters_ = optimizer_->best_parameter_set().values;
+        if (fisher_scoring_estimate_.has_value() &&
+            log_likelihood_kernel(*fisher_scoring_estimate_) >= log_likelihood_kernel(parameters_)) {
+            parameters_ = *fisher_scoring_estimate_;
+        }
         compute_diagnostics();
     }
 
@@ -311,20 +346,23 @@ class GeneralizedLinearModel {
         return result;
     }
 
-    // Returns the prediction with confidence intervals as an n-by-3 matrix with columns lower,
-    // mean, upper. `alpha` is the confidence level; the default 0.1 gives 90% intervals.
+    // Returns the mean prediction with a confidence interval for the mean response as an n-by-3
+    // matrix with columns: lower, mean, upper. Intervals are formed on the link scale and mapped
+    // through the inverse link (ordered [min, mean, max]).
     math::linalg::Matrix predict_intervals(const math::linalg::Matrix& x,
                                             double alpha = 0.1) const {
         math::linalg::Matrix xp = prepare_design_matrix(x);
-        double z = distributions::Normal::standard_z(1 - alpha / 2);
+        double z = distributions::Normal::standard_z(1.0 - alpha / 2.0);
         math::linalg::Matrix result(xp.number_of_rows(), 3);
         for (int i = 0; i < xp.number_of_rows(); i++) {
             std::vector<double> xi = xp.row(i);
-            double mu = link_function_->inverse_link(dot(xi, parameters_));
+            double eta = dot(xi, parameters_);
             double se = std::sqrt(dot(xi, covariance_.multiply(math::linalg::Vector(xi)).to_array()));
-            result(i, 0) = mu - z * se;
-            result(i, 1) = mu;
-            result(i, 2) = mu + z * se;
+            double a = link_function_->inverse_link(eta - z * se);
+            double b = link_function_->inverse_link(eta + z * se);
+            result(i, 0) = std::min(a, b);
+            result(i, 1) = link_function_->inverse_link(eta);
+            result(i, 2) = std::max(a, b);
         }
         return result;
     }
@@ -386,6 +424,108 @@ class GeneralizedLinearModel {
         return 1.0 / d_eta_d_mu;
     }
 
+    // Returns the family variance function V(mu) for the model's link type.
+    double family_variance(double mu) const {
+        switch (link_type_) {
+            case functions::LinkFunctionType::Identity:
+                return 1.0;
+            case functions::LinkFunctionType::Log:
+                return mu;
+            default:
+                return mu * (1.0 - mu);
+        }
+    }
+
+    // Returns the Fisher information X'WX at the given parameters.
+    math::linalg::Matrix fisher_information(const std::vector<double>& beta) const {
+        int n = x_.number_of_rows();
+        int p = x_.number_of_columns();
+        math::linalg::Matrix info(p, p);
+        for (int i = 0; i < n; i++) {
+            const std::vector<double>& xi = rows_[static_cast<std::size_t>(i)];
+            double eta = dot(xi, beta);
+            double d_mu = inverse_link_derivative(eta);
+            double w = d_mu * d_mu / family_variance(link_function_->inverse_link(eta));
+            for (int a = 0; a < p; a++)
+                for (int b = 0; b < p; b++)
+                    info(a, b) += w * xi[static_cast<std::size_t>(a)] *
+                                  xi[static_cast<std::size_t>(b)];
+        }
+        return info;
+    }
+
+    // Returns the log-likelihood kernel (without constants) at the given parameters.
+    double log_likelihood_kernel(const std::vector<double>& beta) const {
+        double log_lh = 0.0;
+        for (int i = 0; i < x_.number_of_rows(); i++) {
+            double mu =
+                link_function_->inverse_link(dot(rows_[static_cast<std::size_t>(i)], beta));
+            log_lh += log_likelihood_term(mu, y_[i]);
+        }
+        return log_lh;
+    }
+
+    // Computes the maximum likelihood estimate by iteratively reweighted least squares
+    // (Fisher scoring), matching `GeneralizedLinearModel.TryFisherScoring`.
+    bool try_fisher_scoring(std::vector<double>& beta, std::vector<double>& standard_errors) const {
+        int n = x_.number_of_rows();
+        int p = x_.number_of_columns();
+        beta.assign(static_cast<std::size_t>(p), 0.0);
+        standard_errors.assign(static_cast<std::size_t>(p), 0.0);
+        std::vector<double> eta(static_cast<std::size_t>(n), 0.0);
+        for (int i = 0; i < n; i++) {
+            double mu0 = link_type_ == functions::LinkFunctionType::Identity
+                             ? y_[i]
+                             : (link_type_ == functions::LinkFunctionType::Log ? y_[i] + 0.1
+                                                                               : (y_[i] + 0.5) / 2.0);
+            eta[static_cast<std::size_t>(i)] = link_function_->link(mu0);
+        }
+        double deviance = std::numeric_limits<double>::max();
+        bool converged = false;
+        try {
+            for (int iteration = 0; iteration < 100; iteration++) {
+                math::linalg::Matrix xtwx(p, p);
+                math::linalg::Vector xtwz(p);
+                for (int i = 0; i < n; i++) {
+                    double eta_i = eta[static_cast<std::size_t>(i)];
+                    double mu = link_function_->inverse_link(eta_i);
+                    double d_mu = inverse_link_derivative(eta_i);
+                    double w = d_mu * d_mu / family_variance(mu);
+                    double z = eta_i + (y_[i] - mu) / d_mu;
+                    for (int a = 0; a < p; a++) {
+                        double wx = w * x_(i, a);
+                        xtwz[a] += wx * z;
+                        for (int b = 0; b < p; b++) xtwx(a, b) += wx * x_(i, b);
+                    }
+                }
+                std::vector<double> next =
+                    math::linalg::CholeskyDecomposition(xtwx).solve(xtwz).to_array();
+                for (int i = 0; i < n; i++)
+                    eta[static_cast<std::size_t>(i)] =
+                        dot(rows_[static_cast<std::size_t>(i)], next);
+                double new_deviance = -2.0 * log_likelihood_kernel(next);
+                beta = std::move(next);
+                if (!is_finite(new_deviance)) return false;
+                if (std::fabs(new_deviance - deviance) <= 1e-12 * (std::fabs(new_deviance) + 0.1)) {
+                    converged = true;
+                    break;
+                }
+                deviance = new_deviance;
+            }
+            if (!converged) return false;
+            for (double b : beta)
+                if (!is_finite(b)) return false;
+            math::linalg::Matrix cov = fisher_information(beta).inverse();
+            for (int a = 0; a < p; a++)
+                standard_errors[static_cast<std::size_t>(a)] = std::sqrt(cov(a, a));
+            for (double se : standard_errors)
+                if (!is_finite(se)) return false;
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
     // Computes the model diagnostics.
     void compute_diagnostics() {
         int n = x_.number_of_rows();
@@ -393,32 +533,29 @@ class GeneralizedLinearModel {
 
         residuals_.assign(static_cast<std::size_t>(n), 0.0);
         std::vector<double> mu = predict(x_);
-        math::linalg::Vector diag(n);
         double sse = 0.0;
         for (int i = 0; i < n; i++) {
             residuals_[static_cast<std::size_t>(i)] = y_[i] - mu[static_cast<std::size_t>(i)];
-            diag[i] = sqr(residuals_[static_cast<std::size_t>(i)]);
-            sse += diag[i];
+            sse += sqr(residuals_[static_cast<std::size_t>(i)]);
         }
         standard_error_ = std::sqrt(sse / (n - p));
 
-        // Compute the log-likelihood WITH its family constant (transcription note 2: this is a
-        // second, different log-likelihood from the one the optimizer maximized, and only this
-        // one feeds the information criteria).
+        // Compute the log-likelihood WITH its family constant.
         double log_lik = 0.0;
         switch (link_type_) {
             case functions::LinkFunctionType::Identity: {
-                // Assume the residual variance is SE^2.
-                double sigma = standard_error_;
-                log_lik = -n * 0.5 * std::log(2 * kPi) - n * std::log(sigma) -
-                          sse / (2 * sigma * sigma);
+                // Normal log-likelihood at the maximum likelihood variance sse / n, as
+                // statsmodels GLM uses (transcription note 4).
+                double sigma = std::sqrt(sse / n);
+                log_lik = -n * 0.5 * std::log(2.0 * kPi) - n * std::log(sigma) -
+                          sse / (2.0 * sigma * sigma);
                 break;
             }
             case functions::LinkFunctionType::Log:
                 for (int i = 0; i < n; i++) {
                     double y = y_[i];
                     double m = mu[static_cast<std::size_t>(i)];
-                    // Transcription note 6: a non-integer response is silently rounded.
+                    // Transcription note 7: a non-integer response is silently rounded.
                     log_lik += y * std::log(m) - m -
                                math::special::factorial::log_factorial(
                                    static_cast<int>(std::round(y)));
@@ -430,7 +567,7 @@ class GeneralizedLinearModel {
                 for (int i = 0; i < n; i++) {
                     double y = y_[i];
                     double m = mu[static_cast<std::size_t>(i)];
-                    log_lik += y * std::log(m) + (1 - y) * std::log(1 - m);
+                    log_lik += y * std::log(m) + (1.0 - y) * std::log(1.0 - m);
                 }
                 break;
             default:
@@ -441,34 +578,36 @@ class GeneralizedLinearModel {
         aicc_ = data::GoodnessOfFit::aicc(n, p, log_lik);
         bic_ = data::GoodnessOfFit::bic(n, p, log_lik);
 
-        // The Jacobian matrix for the delta method (transcription note 5).
-        math::linalg::Matrix j(n, p);
-        for (int i = 0; i < n; i++) {
-            std::vector<double> xi = x_.row(i);
-            double eta = dot(xi, parameters_);
-            double d_mu = inverse_link_derivative(eta);
-            for (int k = 0; k < p; k++) j(i, k) = d_mu * xi[static_cast<std::size_t>(k)];
-        }
-
-        math::linalg::Matrix jtj = j.transpose().multiply(j);
-        math::linalg::Matrix jtj_inv = jtj.inverse();
-
+        // Inverse Fisher information (X'WX)^-1 with W = (dmu/deta)^2 / V(mu).
+        math::linalg::Matrix bread = fisher_information(parameters_).inverse();
         if (!use_robust_se_) {
-            covariance_ = jtj_inv;
+            // Dispersion: residual variance for the Normal family, one otherwise.
+            double dispersion = link_type_ == functions::LinkFunctionType::Identity
+                                    ? standard_error_ * standard_error_
+                                    : 1.0;
+            covariance_ = bread.multiply(dispersion);
         } else {
-            math::linalg::Matrix omega = math::linalg::Matrix::diagonal(diag);
-            math::linalg::Matrix meat = j.transpose().multiply(omega).multiply(j);
-            covariance_ = jtj_inv.multiply(meat).multiply(jtj_inv);
+            // HC0 sandwich: bread * sum(x x' u^2) * bread with score
+            // u = (y - mu) * (dmu/deta) / V(mu).
+            math::linalg::Matrix meat(p, p);
+            for (int i = 0; i < n; i++) {
+                const std::vector<double>& xi = rows_[static_cast<std::size_t>(i)];
+                double eta = dot(xi, parameters_);
+                double u = residuals_[static_cast<std::size_t>(i)] * inverse_link_derivative(eta) /
+                           family_variance(mu[static_cast<std::size_t>(i)]);
+                for (int a = 0; a < p; a++)
+                    for (int b = 0; b < p; b++)
+                        meat(a, b) += u * u * xi[static_cast<std::size_t>(a)] *
+                                      xi[static_cast<std::size_t>(b)];
+            }
+            covariance_ = bread.multiply(meat).multiply(bread);
         }
 
-        // Transcription note 4: every link EXCEPT Log scales by the model standard error.
         std::vector<double> cov_diag = covariance_.diagonal();
         parameter_standard_errors_.assign(static_cast<std::size_t>(p), 0.0);
-        for (int i = 0; i < p; i++) {
-            double sd = std::sqrt(cov_diag[static_cast<std::size_t>(i)]);
+        for (int i = 0; i < p; i++)
             parameter_standard_errors_[static_cast<std::size_t>(i)] =
-                link_type_ != functions::LinkFunctionType::Log ? sd * standard_error_ : sd;
-        }
+                std::sqrt(cov_diag[static_cast<std::size_t>(i)]);
         parameter_z_scores_.assign(static_cast<std::size_t>(p), 0.0);
         parameter_p_values_.assign(static_cast<std::size_t>(p), 0.0);
         for (int i = 0; i < p; i++) {
@@ -476,12 +615,14 @@ class GeneralizedLinearModel {
                        parameter_standard_errors_[static_cast<std::size_t>(i)];
             parameter_z_scores_[static_cast<std::size_t>(i)] = z;
             parameter_p_values_[static_cast<std::size_t>(i)] =
-                2 * (1 - distributions::Normal::standard_cdf(std::fabs(z)));
+                2.0 * (1.0 - distributions::Normal::standard_cdf(std::fabs(z)));
         }
     }
 
     math::linalg::Vector y_;
     math::linalg::Matrix x_;
+    std::vector<std::vector<double>> rows_;
+    std::optional<std::vector<double>> fisher_scoring_estimate_;
     bool has_intercept_ = true;
     functions::LinkFunctionType link_type_ = functions::LinkFunctionType::Identity;
     std::unique_ptr<functions::ILinkFunction> link_function_;

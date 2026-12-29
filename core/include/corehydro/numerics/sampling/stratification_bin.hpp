@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/StratificationBin.cs @ 2a0357a
+// ported from: Numerics/Sampling/StratificationBin.cs @ f97fb00
 //
 // A stratification bin: [lower_bound, upper_bound) with an associated weight
 // (defaults to the bin width) and midpoint. Feeds stratified/Latin-hypercube sampling
@@ -10,6 +10,7 @@
 // container; operator== below mirrors C# Equals (LowerBound/UpperBound only, weight
 // intentionally excluded, matching the C# doc comment on GetHashCode).
 #pragma once
+#include <cmath>
 #include <stdexcept>
 
 namespace corehydro::numerics::sampling {
@@ -44,12 +45,17 @@ class StratificationBin {
     // True if x is within the bin (inclusive lower, exclusive upper).
     bool contains(double x) const { return x >= lower_bound_ && x < upper_bound_; }
 
-    // Compares two (non-overlapping) bins: 0 if the bounds are bit-for-bit equal, +1 if
-    // this bin is lower than `other`, -1 otherwise (mirrors C# CompareTo).
+    // Compares two bins: 0 if bounds are equal (including self-comparison, tested before the
+    // overlap guard so identical non-degenerate bins do not throw), +1 if this bin lies at or
+    // above `other`, -1 otherwise (mirrors C# CompareTo @ f97fb00).
     int compare_to(const StratificationBin& other) const {
+        auto dbl_eq = [](double a, double b) {
+            return a == b || (std::isnan(a) && std::isnan(b));
+        };
+        if (dbl_eq(upper_bound_, other.upper_bound_) && dbl_eq(lower_bound_, other.lower_bound_))
+            return 0;
         if (upper_bound_ > other.lower_bound_ && lower_bound_ < other.upper_bound_)
             throw std::invalid_argument("The bins cannot be overlapping.");
-        if (upper_bound_ == other.upper_bound_ && lower_bound_ == other.lower_bound_) return 0;
         return other.upper_bound_ <= lower_bound_ ? 1 : -1;
     }
 

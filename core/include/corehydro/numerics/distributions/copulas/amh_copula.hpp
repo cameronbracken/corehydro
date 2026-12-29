@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Bivariate Copulas/AMHCopula.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Bivariate Copulas/AMHCopula.cs @ f97fb00
 //
 // The Ali-Mikhail-Haq (AMH) copula. theta in [-1, +1]; custom closed-form PDF (CDF falls
 // through to ArchimedeanCopula's generic Genest-1986 form via generator/generator_inverse);
@@ -86,8 +86,14 @@ class AMHCopula : public ArchimedeanCopula {
         return std::nullopt;
     }
 
+    using BivariateCopula::pdf;
+    using BivariateCopula::cdf;
+    using BivariateCopula::conditional_cdf;
+    using BivariateCopula::inverse_conditional_cdf;
+
     double generator(double t) const override {
-        return std::log((1.0 - theta() * (1.0 - t)) / t);
+        double r = (1.0 - theta()) * (1.0 - t) / t;
+        return r > 0.25 ? std::log(1.0 + r) : corehydro::numerics::log1p(r);
     }
 
     double generator_inverse(double t) const override {
@@ -95,19 +101,38 @@ class AMHCopula : public ArchimedeanCopula {
     }
 
     double generator_prime(double t) const override {
-        return (theta() - 1.0) / (t * (theta() * (t - 1.0) + 1.0));
+        double th = theta();
+        return (th - 1.0) / (t * ((1.0 - th) + th * t));
     }
 
     double generator_prime2(double t) const override {
-        double num = (theta() - 1.0) * (theta() * (2.0 * t - 1.0) + 1.0);
-        double a = theta() * (t - 1.0) * t + t;
-        double den = sign(a) * std::pow(std::fabs(a), 2.0);
-        return -num / den;
+        double th = theta();
+        double a = t * ((1.0 - th) + th * t);
+        return (1.0 - th) * ((1.0 - th) + 2.0 * th * t) / (a * a);
     }
 
     double generator_prime_inverse(double t) const override {
-        return corehydro::numerics::math::rootfinding::solve(
-            [this, t](double x) { return generator_prime(x) - t; }, 0.0, 1.0);
+        double th = theta();
+        if (!(t <= th - 1.0)) return t > th - 1.0 ? 1.0 : std::numeric_limits<double>::quiet_NaN();
+        double b = t * (1.0 - th);
+        double q = 0.5 * (std::sqrt(b * (b - 4.0 * th)) - b);
+        return (1.0 - th) / q;
+    }
+
+    double cdf(double u, double v) const override {
+        if (!parameters_valid()) validate_parameter(theta(), true);
+        if (theta() < 1.0) return ArchimedeanCopula::cdf(u, v);
+        if (u <= 0.0 || v <= 0.0) return 0.0;
+        return u * v / (1.0 - (1.0 - u) * (1.0 - v));
+    }
+
+    double conditional_cdf(double u, double v) const override {
+        if (!parameters_valid()) validate_parameter(theta(), true);
+        if (theta() < 1.0) return ArchimedeanCopula::conditional_cdf(u, v);
+        if (v <= 0.0) return 0.0;
+        if (v >= 1.0) return 1.0;
+        double d = 1.0 - (1.0 - u) * (1.0 - v);
+        return v * v / (d * d);
     }
 
     double pdf(double u, double v) const override {
@@ -117,16 +142,19 @@ class AMHCopula : public ArchimedeanCopula {
                std::pow(-1.0 + theta() * (-1.0 + u) * (-1.0 + v), 3.0);
     }
 
-    // Johnson (1987, p.362) closed-form conditional quantile.
+    // Cancellation-free Johnson (1987, p.362) quadratic in v directly (@ f97fb00).
     double inverse_conditional_cdf(double u, double t) const override {
         if (!parameters_valid()) validate_parameter(theta(), true);
-        double w = t;
-        double b = 1.0 - u;
-        double A = w * std::pow(theta() * b, 2.0) - theta();
-        double B = theta() + 1.0 - 2.0 * theta() * b * w;
-        double C = w - 1.0;
-        double v = (-B + std::sqrt(B * B - 4.0 * A * C)) / 2.0 / A;
-        return 1.0 - v;
+        if (t == 0.0) return 0.0;
+        if (t == 1.0) return 1.0;
+        double th = theta();
+        double bar = 1.0 - u;
+        double k = 1.0 - th * bar;
+        double a = th * (1.0 - t * th * bar * bar);
+        double b = (1.0 - th) - 2.0 * t * th * bar * k;
+        double c = -t * k * k;
+        double q = -0.5 * (b + (b >= 0.0 ? 1.0 : -1.0) * std::sqrt(b * b - 4.0 * a * c));
+        return b >= 0.0 ? c / q : q / a;
     }
 
     std::array<double, 2> inverse_cdf(double u, double v) const override {
@@ -172,11 +200,6 @@ class AMHCopula : public ArchimedeanCopula {
         return {{-1.0 + corehydro::numerics::kDoubleMachineEpsilon,
                  1.0 - corehydro::numerics::kDoubleMachineEpsilon}};
     }
-
-   private:
-    // Math.Sign(a): -1, 0, or 1 (distinct from Tools.Sign's Fortran-style 2-arg transfer
-    // used by brent_search.hpp).
-    static double sign(double a) { return a > 0.0 ? 1.0 : (a < 0.0 ? -1.0 : 0.0); }
 };
 
 }  // namespace corehydro::numerics::distributions::copulas

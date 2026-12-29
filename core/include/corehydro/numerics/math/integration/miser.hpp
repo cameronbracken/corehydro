@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Integration/Miser.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Integration/Miser.cs @ f97fb00
 //
 // Miser: the recursive stratified-sampling Monte Carlo algorithm (Press et al., "Numerical
 // Recipes", Sec. 7.9). Bisects the integration region along the coordinate axis that minimizes
@@ -42,7 +42,9 @@ class Miser : public Integrator {
     /// integral is computed under. `sobol_path` is a corehydro addition -- see the file header.
     Miser(std::function<double(const std::vector<double>&)> function, int dimensions,
           std::vector<double> min, std::vector<double> max, const std::string& sobol_path = "")
-        : dimensions_(require_dimensions(dimensions)), sobol_(dimensions_, sobol_path) {
+        : dimensions_(require_dimensions(dimensions)),
+          sobol_path_(sobol_path),
+          sobol_(dimensions_, sobol_path) {
         if (static_cast<int>(min.size()) != dimensions || static_cast<int>(max.size()) != dimensions)
             throw std::out_of_range(
                 "The minimum and maximum values must be the same length as the number of "
@@ -102,6 +104,11 @@ class Miser : public Integrator {
         clear_results();
         validate();
 
+        // Restart the Sobol sequence so every call reproduces the first. The constructor's
+        // sequence is still fresh on the first call, avoiding rebuilding direction numbers.
+        if (sobol_used_) sobol_ = sampling::SobolSequence(dimensions_, sobol_path_);
+        sobol_used_ = true;
+
         try {
             std::vector<double> regn(static_cast<std::size_t>(2 * dimensions_));
             for (int i = 0; i < dimensions_; ++i) regn[static_cast<std::size_t>(i)] =
@@ -117,6 +124,7 @@ class Miser : public Integrator {
             miser(regn, max_function_evaluations, dither, result, error);
             result_ = result * volume;
             standard_error_ = std::sqrt(error) * volume;
+            status_ = IntegrationStatus::Success;
         } catch (...) {
             update_status(IntegrationStatus::Failure, std::current_exception());
         }
@@ -138,7 +146,9 @@ class Miser : public Integrator {
     int dimensions_ = 0;
     std::vector<double> min_;
     std::vector<double> max_;
+    std::string sobol_path_;
     sampling::SobolSequence sobol_;
+    bool sobol_used_ = false;
     double standard_error_ = 0.0;
 
     // Monte Carlo samples `function_` in the rectangular volume specified by

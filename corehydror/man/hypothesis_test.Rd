@@ -14,7 +14,9 @@ hypothesis_test(
   sse_restricted = NULL,
   sse_full = NULL,
   df_restricted = NULL,
-  df_full = NULL
+  df_full = NULL,
+  realizations = NULL,
+  seed = NULL
 )
 }
 \arguments{
@@ -27,7 +29,8 @@ a \code{y} supplied to a one-sample method instead of raising.}
 
 \item{method}{one of \code{"one_sample_t"}, \code{"equal_variance_t"}, \code{"unequal_variance_t"},
 \code{"paired_t"}, \code{"f"}, \code{"f_models"}, \code{"jarque_bera"}, \code{"wald_wolfowitz"}, \code{"ljung_box"},
-\code{"mann_whitney"}, \code{"mann_kendall"}, \code{"linear_trend"}, \code{"unimodality"}.}
+\code{"mann_whitney"}, \code{"mann_kendall"}, \code{"linear_trend"}, \code{"unimodality"}, \code{"two_sample_ks"},
+\code{"hartigan_dip"}, \code{"hartigan_dip_test"}.}
 
 \item{population_mean}{the hypothesized mean for \code{"one_sample_t"}. Default 0.}
 
@@ -38,16 +41,23 @@ a \code{y} supplied to a one-sample method instead of raising.}
 
 \item{sse_restricted, sse_full, df_restricted, df_full}{the four \code{"f_models"} inputs: the
 restricted and full models' sum of squared errors and degrees of freedom.}
+
+\item{realizations}{optional integer number of Monte Carlo / bootstrap realizations for
+\code{"hartigan_dip_test"} (defaults to \code{2000L} when \code{NULL}) or \code{"unimodality"} (\code{NULL} uses
+the asymptotic chi-square test; an integer switches to the parametric bootstrap).}
+
+\item{seed}{optional integer PRNG seed for \code{"hartigan_dip_test"} and bootstrapped
+\code{"unimodality"} (defaults to \code{12345L} when \code{NULL}).}
 }
 \value{
-a named numeric vector: \code{p_value} for every method but \code{"f_models"}, which returns
-\code{c(f_statistic =, p_value =)}.
+a named numeric vector: \code{p_value} for p-value methods, \code{c(f_statistic =, p_value =)}
+for \code{"f_models"}, and \code{c(statistic =)} for \code{"two_sample_ks"} and \code{"hartigan_dip"}.
 }
 \description{
-Mirrors the C# \code{HypothesisTests} static class: thirteen one- and two-sample parametric and
-nonparametric hypothesis tests, reached through the shared \code{hypothesis} toolbox group. Every
-method but \code{"f_models"} returns the 2-sided p-value of its test statistic; \code{"f_models"} (the
-F-test comparing two nested regression models) additionally returns the F statistic itself.
+Mirrors the C# \code{HypothesisTests} static class: sixteen one- and two-sample parametric and
+nonparametric hypothesis tests, reached through the shared \code{hypothesis} toolbox group. Most
+methods return the 2-sided \code{p_value}; \code{"f_models"} returns \code{c(f_statistic =, p_value =)};
+\code{"two_sample_ks"} and \code{"hartigan_dip"} return \code{c(statistic =)} (the test statistic itself).
 }
 \details{
 Argument use by method, and the C# guard each one inherits:
@@ -61,7 +71,7 @@ either).
 \item \code{"f_models"}: \code{sse_restricted}, \code{sse_full}, \code{df_restricted}, \code{df_full} (all required; \code{x}
 and \code{y} are ignored). \code{df_restricted} must differ from \code{df_full}, and \code{df_full} must be
 positive.
-\item \code{"jarque_bera"} / \code{"wald_wolfowitz"}: \code{x}. No length guard.
+\item \code{"jarque_bera"} / \code{"wald_wolfowitz"}: \code{x}. No length guard (\code{wald_wolfowitz} needs >= 3).
 \item \code{"ljung_box"}: \code{x}, \code{lag_max} (default \code{NULL}, meaning
 \code{floor(min(10 * log10(length(x)), length(x) - 1))}, the C# default rule).
 \item \code{"mann_whitney"}: \code{x}, \code{y}. \code{x} must be no longer than \code{y}, each must have more than 3
@@ -70,13 +80,19 @@ observations, and the combined length must exceed 20.
 \item \code{"linear_trend"}: \code{x} (the sample), \code{index} (default \code{seq_along(x)}, i.e. \code{1:length(x)} --
 a VALUE the regression is fit against, not an index into \code{x}). \code{index} and \code{x} must be the
 same length.
-\item \code{"unimodality"}: \code{x}. Needs at least 10 observations. Fits a 1-component and a 2-component
-Gaussian mixture model (both at the hard-coded seed 12345, so the result is deterministic)
-and returns the p-value of the likelihood-ratio statistic against a chi-square with 3
-degrees of freedom, so a SMALL p-value is evidence against unimodality. If either mixture
-fit fails numerically the result is \code{NaN} rather than an error, matching upstream.
+\item \code{"unimodality"}: \code{x}. Needs at least 10 observations. With \code{realizations = NULL} (the
+default), fits a 1-component and a 2-component Gaussian mixture model (seed 12345) and
+returns the asymptotic chi-square(3) likelihood-ratio p-value. Passing \code{realizations} (and
+optional \code{seed}, default \code{12345L}) runs the v2.3.0 parametric bootstrap unimodality test.
+\item \code{"two_sample_ks"}: \code{x}, \code{y} (both non-empty, finite, sorted ascending). Returns the
+two-sample Kolmogorov-Smirnov statistic \eqn{D}.
+\item \code{"hartigan_dip"}: \code{x} (finite). Returns Hartigan's dip statistic for unimodality.
+\item \code{"hartigan_dip_test"}: \code{x} (finite), with optional \code{realizations} (default \code{2000L}) and
+\code{seed} (default \code{12345L}). Returns the Monte Carlo p-value of Hartigan's dip test.
 }
 }
 \examples{
 hypothesis_test(c(4, 5, 5, 6, 9, 12, 13, 14, 14, 19, 22, 24, 25), method = "jarque_bera")
+hypothesis_test(c(1, 2, 3, 4), c(1.5, 2.5, 3.5, 4.5), method = "two_sample_ks")
+hypothesis_test(c(1, 1.1, 1.2, 5, 5.1, 5.2), method = "hartigan_dip")
 }

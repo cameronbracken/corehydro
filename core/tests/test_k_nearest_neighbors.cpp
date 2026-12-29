@@ -210,9 +210,9 @@ void test_tied_prediction_uses_lowest_indices() {
 // --- COREHYDRO SUPPLEMENT (no C# counterpart) ---------------------------------------------
 
 void test_zero_distance_weight_branch() {
-    // Transcription note 3: a query landing exactly on a training row gets `w = 1` for that
-    // neighbor instead of 1/d^2. With k = 1 the prediction is therefore that row's response
-    // exactly, rather than an infinity-weighted average.
+    // v2.3.0 (Test_kNN.cs @ f97fb00, Test_kNN_ExactMatchesTakeAllWeight): exact distance-0
+    // neighbors take 100% of the regression weight (averaged equally when multiple training rows
+    // coincide with the query), matching scikit-learn KNeighborsRegressor(weights="distance").
     std::vector<double> x = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
     std::vector<double> y = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
     ml::KNearestNeighbors knn(x, y, 1);
@@ -220,12 +220,20 @@ void test_zero_distance_weight_branch() {
     CHECK_TRUE(p.has_value());
     CHECK_EQ((*p)[0], 40.0);
 
-    // Two neighbors, one at distance 0 and one at distance 1: weights 1 and 1, so the average is
-    // the midpoint. (A "cleaner" 1/d^2 with a small epsilon would give something else.)
+    // Two neighbors, one at distance 0 (y = 40) and one at distance 1: the exact match takes
+    // all the weight, so the prediction is 40.
     ml::KNearestNeighbors knn2(x, y, 2);
     std::optional<std::vector<double>> p2 = knn2.predict(std::vector<double>{4.0});
     CHECK_TRUE(p2.has_value());
-    CHECK_NEAR((*p2)[0], 35.0, 1e-12);
+    CHECK_NEAR((*p2)[0], 40.0, 1e-12);
+
+    // Duplicated exact matches are averaged equally (ignoring positive-distance neighbors).
+    std::vector<double> x_dup = {0.0, 0.0, 0.1, 0.2, 5.0, 50, 51, 52, 53, 54};
+    std::vector<double> y_dup = {100, 50, 0, 0, 9, 9, 9, 9, 9, 9};
+    ml::KNearestNeighbors knn_dup(x_dup, y_dup, 3);
+    std::optional<std::vector<double>> p_dup = knn_dup.predict(std::vector<double>{0.0});
+    CHECK_TRUE(p_dup.has_value());
+    CHECK_NEAR((*p_dup)[0], 75.0, 1e-12);
 }
 
 void test_guards_and_null_returns() {

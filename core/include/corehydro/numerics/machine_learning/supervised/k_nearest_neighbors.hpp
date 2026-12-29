@@ -1,4 +1,4 @@
-// ported from: Numerics/Machine Learning/Supervised/KNearestNeighbors.cs @ 7e8e8d1
+// ported from: Numerics/Machine Learning/Supervised/KNearestNeighbors.cs @ f97fb00
 //
 // The k-nearest-neighbors algorithm, for regression (inverse-squared-distance weighted average of
 // the k neighbors' responses) or classification (their most common response).
@@ -11,10 +11,11 @@
 //    of the host sort implementation while preserving the first-row-wins behavior.
 // 2. Both neighbor lookup and prediction reject a query whose column count differs from the
 //    training matrix.
-// 3. The regression prediction is an inverse-SQUARED-distance weighted average with `w = 1` when
-//    the distance is exactly 0, and it accumulates `knn[j] = y * w` and then divides each term by
-//    `sum` SEPARATELY (`avg += knn[j] / sum`) rather than dividing once at the end. The division
-//    order is oracle-visible; keep it.
+// 3. In regression mode, neighbors at exact distance 0 take 100% of the weight (averaged equally,
+//    matching scikit-learn's distance weighting and `KNearestNeighbors.cs` @ f97fb00). Otherwise
+//    the prediction is an inverse-SQUARED-distance weighted average accumulating `knn[j] = y * w`
+//    and dividing each term by `sum` SEPARATELY (`avg += knn[j] / sum`) rather than dividing once
+//    at the end. The division order is oracle-visible; keep it.
 // 4. The classification prediction is the first-appearance-wins mode over the k neighbours'
 //    responses (see support/linq_order.hpp).
 // 5. `PredictionIntervals` has NO classification branch -- it always takes percentiles and the
@@ -126,20 +127,77 @@ class KNearestNeighbors {
         double distance = 0.0;
     };
 
-    // Sorts training rows by distance, then by original training index (note 1).
-    static std::vector<KnnItem> sorted_items(const math::linalg::Matrix& x_train,
-                                             const std::vector<double>& point) {
-        std::vector<KnnItem> items(static_cast<std::size_t>(x_train.number_of_rows()));
-        for (int idx = 0; idx < x_train.number_of_rows(); idx++) {
-            items[static_cast<std::size_t>(idx)].index = idx;
-            items[static_cast<std::size_t>(idx)].distance = distance(point, x_train.row(idx));
+    // Euclidean distance without FMA contraction so exact distance ties match C# Tools.Distance
+    // bit-for-bit on FMA-enabled targets (e.g. Apple clang arm64).
+    static double euclidean_distance(const std::vector<double>& a, const std::vector<double>& b) {
+        double d = 0.0;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            double dx = a[i] - b[i];
+            volatile double sq = dx * dx;
+            d += sq;
         }
-        std::sort(items.begin(), items.end(), [](const KnnItem& a, const KnnItem& b) {
-            const int cmp = compare_double_total(a.distance, b.distance);
-            if (cmp != 0) return cmp < 0;
-            return a.index < b.index;
-        });
-        return items;
+        return std::sqrt(d);
+    }
+
+    // Strict total order on training items: ascending distance, then ascending training index.
+    static int compare_items(const KnnItem& a, const KnnItem& b) {
+        const int cmp = compare_double_total(a.distance, b.distance);
+        if (cmp != 0) return cmp;
+        return a.index < b.index ? -1 : (a.index > b.index ? 1 : 0);
+    }
+
+    // Inserts a candidate item into the sorted buffer of the k smallest items seen so far.
+    static int insert_nearest(std::vector<KnnItem>& nearest, int count, const KnnItem& item) {
+        const int k = static_cast<int>(nearest.size());
+        if (count == k && compare_items(item, nearest[static_cast<std::size_t>(k - 1)]) >= 0)
+            return count;
+        int pos = count < k ? count : k - 1;
+        while (pos > 0 && compare_items(item, nearest[static_cast<std::size_t>(pos - 1)]) < 0) {
+            nearest[static_cast<std::size_t>(pos)] = nearest[static_cast<std::size_t>(pos - 1)];
+            --pos;
+        }
+        nearest[static_cast<std::size_t>(pos)] = item;
+        return count < k ? count + 1 : count;
+    }
+
+    // Returns the regression or classification prediction from the k nearest items.
+    double aggregate(const std::vector<KnnItem>& items,
+                     const math::linalg::Vector& y_train) const {
+        if (is_regression_ == true) {
+            // Neighbors at zero distance take all the weight, averaged equally, as in
+            // scikit-learn's distance weighting; an inverse squared distance weight would be
+            // infinite.
+            int exact = 0;
+            double exact_sum = 0.0;
+            for (int j = 0; j < k_; j++) {
+                if (items[static_cast<std::size_t>(j)].distance == 0.0) {
+                    exact++;
+                    exact_sum += y_train[items[static_cast<std::size_t>(j)].index];
+                }
+            }
+            if (exact > 0) return exact_sum / exact;
+
+            // The inverse-distance-weighted average of the k nearest neighbors' values
+            // (note 3: each term is divided by `sum` separately).
+            std::vector<double> knn(static_cast<std::size_t>(k_), 0.0);
+            double sum = 0.0;
+            double avg = 0.0;
+            for (int j = 0; j < k_; j++) {
+                double d = items[static_cast<std::size_t>(j)].distance;
+                double w = d > 0.0 ? 1.0 / sqr(d) : 1.0;
+                knn[static_cast<std::size_t>(j)] =
+                    y_train[items[static_cast<std::size_t>(j)].index] * w;
+                sum += w;
+            }
+            for (int j = 0; j < k_; j++) avg += knn[static_cast<std::size_t>(j)] / sum;
+            return avg;
+        }
+
+        // The most common value (note 4).
+        std::vector<double> knn(static_cast<std::size_t>(k_), 0.0);
+        for (int j = 0; j < k_; j++)
+            knn[static_cast<std::size_t>(j)] = y_train[items[static_cast<std::size_t>(j)].index];
+        return support::most_common_first_appearance_wins(knn);
     }
 
     // Returns the indexes of the k nearest neighbors.
@@ -148,12 +206,23 @@ class KNearestNeighbors {
                                          const math::linalg::Matrix& x_test) const {
         if (x_test.number_of_columns() != x_train.number_of_columns()) return std::nullopt;
         int r = x_test.number_of_rows();
+        int n = x_train.number_of_rows();
         std::vector<int> result(static_cast<std::size_t>(r) * static_cast<std::size_t>(k_), 0);
+        std::vector<std::vector<double>> rows(static_cast<std::size_t>(n));
+        for (int idx = 0; idx < n; idx++) rows[static_cast<std::size_t>(idx)] = x_train.row(idx);
+        std::vector<KnnItem> nearest(static_cast<std::size_t>(k_));
         for (int i = 0; i < r; i++) {
-            std::vector<KnnItem> items = sorted_items(x_train, x_test.row(i));
+            std::vector<double> point = x_test.row(i);
+            int count = 0;
+            for (int idx = 0; idx < n; idx++) {
+                KnnItem item;
+                item.index = idx;
+                item.distance = euclidean_distance(point, rows[static_cast<std::size_t>(idx)]);
+                count = insert_nearest(nearest, count, item);
+            }
             for (int j = 0; j < k_; j++)
                 result[static_cast<std::size_t>(i * k_ + j)] =
-                    items[static_cast<std::size_t>(j)].index;
+                    nearest[static_cast<std::size_t>(j)].index;
         }
         return result;
     }
@@ -164,35 +233,21 @@ class KNearestNeighbors {
                                                      const math::linalg::Matrix& x_test) const {
         if (x_test.number_of_columns() != x_train.number_of_columns()) return std::nullopt;
         int r = x_test.number_of_rows();
+        int n = x_train.number_of_rows();
         std::vector<double> result(static_cast<std::size_t>(r), 0.0);
+        std::vector<std::vector<double>> rows(static_cast<std::size_t>(n));
+        for (int idx = 0; idx < n; idx++) rows[static_cast<std::size_t>(idx)] = x_train.row(idx);
+        std::vector<KnnItem> nearest(static_cast<std::size_t>(k_));
         for (int i = 0; i < r; i++) {
-            std::vector<KnnItem> items = sorted_items(x_train, x_test.row(i));
-            std::vector<double> knn(static_cast<std::size_t>(k_), 0.0);
-
-            if (is_regression_ == true) {
-                // The inverse-distance-weighted average of the k nearest neighbors' values
-                // (note 3: each term is divided by `sum` separately).
-                double sum = 0;
-                double avg = 0;
-                for (int j = 0; j < k_; j++) {
-                    double d = items[static_cast<std::size_t>(j)].distance;
-                    double w = d > 0 ? 1.0 / sqr(d) : 1;
-                    knn[static_cast<std::size_t>(j)] =
-                        y_train[items[static_cast<std::size_t>(j)].index] * w;
-                    sum += w;
-                }
-                for (int j = 0; j < k_; j++) avg += knn[static_cast<std::size_t>(j)] / sum;
-
-                result[static_cast<std::size_t>(i)] = avg;
-            } else {
-                // The most common value (note 4).
-                for (int j = 0; j < k_; j++)
-                    knn[static_cast<std::size_t>(j)] =
-                        y_train[items[static_cast<std::size_t>(j)].index];
-
-                result[static_cast<std::size_t>(i)] =
-                    support::most_common_first_appearance_wins(knn);
+            std::vector<double> point = x_test.row(i);
+            int count = 0;
+            for (int idx = 0; idx < n; idx++) {
+                KnnItem item;
+                item.index = idx;
+                item.distance = euclidean_distance(point, rows[static_cast<std::size_t>(idx)]);
+                count = insert_nearest(nearest, count, item);
             }
+            result[static_cast<std::size_t>(i)] = aggregate(nearest, y_train);
         }
         return result;
     }

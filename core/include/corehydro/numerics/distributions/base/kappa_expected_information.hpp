@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Univariate/Base/KappaExpectedInformation.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Base/KappaExpectedInformation.cs @ f97fb00
 #pragma once
 
 #include <algorithm>
@@ -185,7 +185,7 @@ class KappaExpectedInformation {
                                          int count, int power) {
         const double log_coordinate = std::log(coordinate);
         const double log_tail = power * log_coordinate - std::log(2.0);
-        const double log_other = log1m_exp(log_tail);
+        const double log_other = corehydro::numerics::log1mexp(log_tail);
         const double log_root =
             0.5 * (std::log(power / 2.0) + (power - 1.0) * log_coordinate);
         const auto lower = weighted_scores(log_tail, log_other, kappa, hondo, log_root);

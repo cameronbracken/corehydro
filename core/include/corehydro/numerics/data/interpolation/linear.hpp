@@ -1,4 +1,4 @@
-// ported from: Numerics/Data/Interpolation/Linear.cs @ 2a0357a
+// ported from: Numerics/Data/Interpolation/Linear.cs @ f97fb00
 //
 // 1D linear interpolation with optional log10/normal-z transforms on x and/or y before
 // interpolating (and the inverse transform applied to the result). Designed to be
@@ -19,6 +19,7 @@
 #include "corehydro/numerics/data/interpolation/interpolater.hpp"
 #include "corehydro/numerics/data/interpolation/sort_order.hpp"
 #include "corehydro/numerics/data/interpolation/transform.hpp"
+#include "corehydro/numerics/data/paired_data/ordered_paired_data.hpp"
 #include "corehydro/numerics/distributions/normal.hpp"
 #include "corehydro/numerics/tools.hpp"
 
@@ -29,6 +30,10 @@ class Linear : public Interpolater {
     Linear(std::vector<double> x_values, std::vector<double> y_values,
            SortOrder sort_order = SortOrder::Ascending)
         : Interpolater(std::move(x_values), std::move(y_values), sort_order) {}
+
+    // Creates a copy that shares this interpolator's x and y lists in O(1), with the same sort
+    // order, transforms, and search mode, and a fresh search state (C# ShallowClone, lines 56-59).
+    Linear shallow_clone() const { return Linear(*this, ShallowCopyTag{}); }
 
     // The transform for the x-values and y-values. Default = None.
     Transform x_transform = Transform::None;
@@ -79,13 +84,24 @@ class Linear : public Interpolater {
         } else {
             y = y1 + (x - x1) / (x2 - x1) * (y2 - y1);
         }
+        // The NormalZ transform sends a value of 1 to +Inf (StandardZ(0) and Log10(0) stay finite).
+        if (std::isnan(y))
+            y = paired_data::OrderedPairedData::infinite_endpoint_limit(x, x1, x2, y1, y2);
 
         if (y_transform == Transform::None) return y;
         if (y_transform == Transform::Logarithmic) return std::pow(10.0, y);
         if (y_transform == Transform::NormalZ) return distributions::Normal::standard_cdf(y);
 
-        // return NaN if we get to here
+        // return NaN if this point is reached
         return std::numeric_limits<double>::quiet_NaN();
+    }
+
+    // Given a list of x-values, returns an extrapolated value for each, evaluated in order
+    // through the scalar method (C# Extrapolate(IList<double>), lines 159-166).
+    std::vector<double> extrapolate(const std::vector<double>& x) const {
+        std::vector<double> result(x.size());
+        for (std::size_t i = 0; i < x.size(); ++i) result[i] = extrapolate(x[i]);
+        return result;
     }
 
     // Given a value x, returns an extrapolated value.
@@ -141,9 +157,16 @@ class Linear : public Interpolater {
         if (y_transform == Transform::Logarithmic) return std::pow(10.0, y);
         if (y_transform == Transform::NormalZ) return distributions::Normal::standard_cdf(y);
 
-        // return NaN if we get to here
+        // return NaN if this point is reached
         return std::numeric_limits<double>::quiet_NaN();
     }
+
+   private:
+    struct ShallowCopyTag {};
+    Linear(const Linear& source, ShallowCopyTag)
+        : Interpolater(source),
+          x_transform(source.x_transform),
+          y_transform(source.y_transform) {}
 };
 
 }  // namespace corehydro::numerics::data

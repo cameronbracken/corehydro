@@ -1,4 +1,10 @@
-// ported from: Numerics/Mathematics/Linear Algebra/MatrixRegularization.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Linear Algebra/MatrixRegularization.cs @ f97fb00
+//
+// v2.3.0 sync (f97fb00): MatrixRegularization.cs switched its eigenvalue median call to
+// Statistics.Median(w.Array); this port keeps the inline midpoint median_from_vector helper
+// (numerically identical to Statistics.Median) to avoid introducing a circular/Wave-2
+// dependency. The documented upstream behavior when median <= 0 (cap = cap_mult * median
+// capping eigenvalues below floor) is preserved verbatim.
 //
 // Phase 1 ported ONLY `MakeSymmetricPositiveDefinite` -- the sole member the then-in-scope
 // BestFit Estimation layer (MaximumLikelihood covariance/sandwich estimator,

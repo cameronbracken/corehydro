@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Integration/TrapezoidalRule.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Integration/TrapezoidalRule.cs @ f97fb00
 //
 // Trapezoidal rule integration by repeated refinement: `Next()` doubles the number of
 // trapezoidal panels each call (identical helper to SimpsonsRule's, duplicated rather than
@@ -8,6 +8,7 @@
 // `MaxIterations` is exhausted.
 #pragma once
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -45,13 +46,17 @@ class TrapezoidalRule : public Integrator {
         clear_results();
         validate();
 
+        // The latest refinement, reported on every exit that does not converge.
+        double best = std::numeric_limits<double>::quiet_NaN();
         try {
             double s0 = 0.0, s1 = 0.0;
             for (int i = 0; i < max_iterations; i++) {
                 s0 = next();
+                best = s0;
 
                 // Check function evaluations
                 if (function_evaluations_ >= max_function_evaluations) {
+                    result_ = best;
                     update_status(IntegrationStatus::MaximumFunctionEvaluationsReached);
                     return;
                 }
@@ -66,9 +71,11 @@ class TrapezoidalRule : public Integrator {
                 }
                 s1 = s0;
             }
-            // If we get to here, then the maximum number of steps were reached before converging.
+            // Reaching this point means the maximum number of steps were reached before converging.
+            result_ = best;
             update_status(IntegrationStatus::MaximumIterationsReached);
         } catch (...) {
+            result_ = best;
             update_status(IntegrationStatus::Failure, std::current_exception());
         }
     }

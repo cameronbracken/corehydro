@@ -1,11 +1,19 @@
-// ported from: Numerics/Mathematics/Optimization/Local/Powell.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Local/Powell.cs @ f97fb00
 //
 // Powell's direction-set optimization method (Numerical Recipes, Press et al.; see the
 // C# file's references): minimizes without derivatives by bi-directionally line-searching
 // along a maintained set of direction vectors via Brent's method, replacing directions
 // with the average displacement as the search proceeds. A REAL `Optimizer` subclass
-// deriving from the ported base exactly as bfgs.hpp / differential_evolution.hpp do (NOT
-// the Phase 4 estimation/support/optimizer_adapters.hpp `detail::` stopgap).
+// deriving from the ported base.
+//
+// v2.3.0 sync (@ f97fb00):
+// - Inner `BrentSearch` now uses its own constructor-default `absolute_tolerance` (~3.3E-19)
+//   rather than inheriting Powell's `absolute_tolerance`, sets `record_traces = false` and
+//   `compute_hessian = false`, and reuses one trial buffer `x` across the line search.
+// - When the inner `BrentSearch` finishes with no valid `best_parameter_set().values` (e.g. an
+//   enclosing global optimizer exhausted its evaluation budget on the first inner evaluation),
+//   `line_minimization` propagates `ArgumentErrorKind::MaxFunctionEvaluations` so Powell stops
+//   cleanly on the budget limit.
 //
 // Transcription notes:
 //
@@ -15,28 +23,7 @@
 //    ArgumentException-family throw ports as `ArgumentException` (kind Other) so the
 //    base's minimize()/maximize() catch filter behaves exactly like the C#'s.
 //
-// 2. LineMinimization constructs a standalone `BrentSearch` over the 1-D slice function
-//    -- `new BrentSearch(func, 0d, 1d)` with the Powell instance's tolerances, then
-//    `Bracket(0.1)`, then `Minimize()` -- exactly as the C#. The ported BrentSearch is
-//    the deliberately-standalone Phase 0 class (see brent_search.hpp's header), extended
-//    additively in this task with `bracket()` and `best_fitness()`; its one documented
-//    shape drift from the C# is that, not deriving from the Optimizer base, it performs
-//    NO post-success Hessian computation. In the C#, BrentSearch.Minimize() numerically
-//    differentiates the slice function at the line minimum (ComputeHessian defaults
-//    true), and those probe calls route through Powell's Evaluate -- so the C# Powell
-//    logs a few extra function evaluations per line search and its best-parameter
-//    tracking sees the probe points. Neither effect alters the accepted line minimum
-//    (the Hessian runs AFTER Brent's loop) and any probe-point "improvement" is O(h^2)
-//    around an already-converged 1-D minimum -- orders of magnitude below the 1E-4
-//    upstream oracle tolerances, which reproduce (see test_optimizers_local.cpp). A
-//    second, Task-11-added shape drift: a `bracket()` failure (see brent_search.hpp's
-//    header for the v2.1.4 hardening and its Status-surface divergence) now always
-//    propagates here as a thrown C++ exception, rather than the narrower C# case where a
-//    Bracket()-originated MaximumIterationsReached is silently swallowed by this
-//    Optimizer's own catch filter. Not reachable by any current fixture -- every
-//    LineMinimization slice objective brackets in a handful of iterations.
-//
-// 3. `ximat` (C# `double[,]`) ports as a plain vector-of-vectors, mirroring the C# 2-D
+// 2. `ximat` (C# `double[,]`) ports as a plain vector-of-vectors, mirroring the C# 2-D
 //    array shape rather than reaching for linalg::Matrix.
 #pragma once
 #include <cmath>
@@ -199,9 +186,10 @@ class Powell : public Optimizer {
         if (cancel) return std::numeric_limits<double>::quiet_NaN();
         if (alpha_min == 0.0 && alpha_max == 0.0) return zero_step;
 
-        auto func = [this, &start_point, &direction, D, alpha_min, alpha_max, &c](double alpha) {
+        // One trial buffer for the whole line search: evaluate copies any point it keeps.
+        std::vector<double> x(static_cast<std::size_t>(D));
+        auto func = [this, &start_point, &direction, &x, D, alpha_min, alpha_max, &c](double alpha) {
             double step = std::max(alpha_min, std::min(alpha_max, alpha));
-            std::vector<double> x(static_cast<std::size_t>(D));
             for (int i = 0; i < D; i++)
                 x[static_cast<std::size_t>(i)] = repair_parameter(
                     start_point[static_cast<std::size_t>(i)] +
@@ -213,21 +201,29 @@ class Powell : public Optimizer {
 
         BrentSearch bracketing(func, 0.0, 1.0);
         bracketing.relative_tolerance = relative_tolerance;
-        bracketing.absolute_tolerance = absolute_tolerance;
         bracketing.bracket(bracketing_step(alpha_min, alpha_max));
         cancel = c;
         if (cancel) return std::numeric_limits<double>::quiet_NaN();
         double lower = std::max(alpha_min, std::min(alpha_max, bracketing.lower_bound()));
         double upper = std::max(alpha_min, std::min(alpha_max, bracketing.upper_bound()));
 
+        // The inner search keeps no trace and no Hessian: only its best point is read.
         BrentSearch brent(func, lower, upper);
         brent.relative_tolerance = relative_tolerance;
-        brent.absolute_tolerance = absolute_tolerance;
+        brent.record_traces = false;
+        brent.compute_hessian = false;
         brent.minimize();
         cancel = c;
         if (cancel) return std::numeric_limits<double>::quiet_NaN();
-        double xmin = brent.best_parameter();
-        double fmin = brent.best_fitness();
+        // The inner search treats a budget stop raised by the objective as its own and returns
+        // quietly. When that happened before any of its evaluations completed it has no best
+        // point, so the stop is passed on to this optimizer.
+        if (brent.best_parameter_set().values.empty()) {
+            throw ArgumentException("The maximum number of function evaluations has been reached.",
+                                    ArgumentErrorKind::MaxFunctionEvaluations);
+        }
+        double xmin = brent.best_parameter_set().values[0];
+        double fmin = brent.best_parameter_set().fitness;
 
         if (upper == alpha_max && upper != 0.0) {
             double at_end = func(alpha_max);

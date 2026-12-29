@@ -115,8 +115,8 @@
       "name": "lmom_fit",
       "construct": { "fit": { "dataset": "lmom_sample", "method": "lmom" } },
       "assertions": [
-        { "method": "param",         "args": ["location"], "expected": 1543.933,  "mode": "abs", "tol": 0.001 },
-        { "method": "param",         "args": ["scale"],    "expected": 218.1148,  "mode": "abs", "tol": 0.001 },
+        { "method": "param",         "args": ["location"], "expected": 1543.8805732587282, "mode": "abs", "tol": 0.001 },
+        { "method": "param",         "args": ["scale"],    "expected": 218.02814344122245, "mode": "abs", "tol": 0.001 },
         { "method": "param",         "args": ["shape"],    "expected": 0.1068473, "mode": "abs", "tol": 0.001 },
         { "method": "linear_moment", "args": [0],          "expected": 1648.806,  "mode": "abs", "tol": 0.001 },
         { "method": "linear_moment", "args": [1],          "expected": 138.2366,  "mode": "abs", "tol": 0.001 },

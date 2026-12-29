@@ -1,13 +1,16 @@
-// ported from: Numerics/Distributions/Univariate/GammaDistribution.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/GammaDistribution.cs @ f97fb00
 //
-// Gamma distribution with scale θ (theta) and shape κ (kappa). Logic mirrors the C#
-// source method-for-method. The WPF helpers, IBootstrappable, the rest of
-// IStandardError (ParameterCovariance/QuantileVariance/QuantileJacobian), and
-// WilsonHilferty are not ported (desktop / uncertainty analysis concerns). B4 adds the
-// FrequencyFactorKp/PartialKp statics, QuantileGradient, and the ConditionalMoments
-// override for the Bulletin 17C GMM track. v2.1.4 (2a0357a) fixes PartialKp's
-// near-zero-skew branch to return the actual Cornish-Fisher derivative limit
-// `(z*z - 1)/6` instead of the frequency factor itself.
+// Gamma distribution with scale theta and shape kappa. Logic mirrors the C# source
+// method-for-method. The WPF helpers and IBootstrappable are not ported (desktop concerns).
+// v2.3.0 sync (@ f97fb00):
+// - mode() returns 0.0 when kappa <= 1.0 (was NaN).
+// - linear_moments_from_parameters() uses Gamma::ratio_half(alpha) to avoid large-shape overflow.
+// - Adds mle_nr(sample) with the new_theta = mean / new_k fix (was dividing by old kappa_).
+// - cdf()/ccdf()/inverse_cdf() delegate directly to Gamma::lower_incomplete / upper_incomplete /
+//   inverse_incomplete_ratio (with Gamma::log_gamma_one_plus and tools::log1mexp for tiny units).
+// - frequency_factor_kp() / partial_kp() remove the |C| < 0.0001 snap, use Horner-form
+//   cornish_fisher_frequency_factor(), and use reflected signed Wilson-Hilferty for |C| > 2.
+// - quantile_gradient() uses the exact incomplete-gamma quantile shape derivative.
 #pragma once
 #include <string>
 #include <cmath>
@@ -24,6 +27,7 @@
 #include "corehydro/numerics/distributions/normal.hpp"
 #include "corehydro/numerics/math/differentiation/numerical_derivative.hpp"
 #include "corehydro/numerics/math/optimization/nelder_mead.hpp"
+#include "corehydro/numerics/math/rootfinding/newton_raphson.hpp"
 #include "corehydro/numerics/math/special/gamma.hpp"
 #include "corehydro/numerics/tools.hpp"
 
@@ -36,10 +40,19 @@ class GammaDistribution : public UnivariateDistributionBase,
                           public ILinearMomentEstimation,
                           public IMaximumLikelihoodEstimation {
    public:
-    // Constructs a Gamma distribution with scale θ = 10 and shape κ = 2.
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
+    // Constructs a Gamma distribution with scale theta = 10 and shape kappa = 2.
     GammaDistribution() { set_parameters(10.0, 2.0); }
 
-    // Constructs a Gamma distribution with given scale θ and shape κ.
+    // Constructs a Gamma distribution with given scale theta and shape kappa.
     GammaDistribution(double scale, double shape) { set_parameters(scale, shape); }
 
     double theta() const { return theta_; }
@@ -68,7 +81,8 @@ class GammaDistribution : public UnivariateDistributionBase,
     double mode() const override {
         if (kappa_ > 1.0)
             return (kappa_ - 1.0) * theta_;
-        return std::numeric_limits<double>::quiet_NaN();
+        // For shape <= 1 the density is nonincreasing on (0, inf), so the mode is the lower bound.
+        return 0.0;
     }
 
     double standard_deviation() const override {
@@ -100,7 +114,12 @@ class GammaDistribution : public UnivariateDistributionBase,
         return std::isnan(value) ? -kInf : value;
     }
 
-    double cdf(double x) const override { return std::exp(log_cdf(x)); }
+    double cdf(double x) const override {
+        if (!parameters_valid_) throw std::invalid_argument("GammaDistribution: invalid parameters");
+        if (x <= 0.0) return 0.0;
+        const double unit = x / theta_;
+        return unit == 0.0 ? std::exp(log_cdf(x)) : sf::lower_incomplete(kappa_, unit);
+    }
 
     double log_cdf(double x) const override {
         if (!parameters_valid_) throw std::invalid_argument("GammaDistribution: invalid parameters");
@@ -108,33 +127,37 @@ class GammaDistribution : public UnivariateDistributionBase,
         const double unit = x / theta_;
         return unit == 0.0
                    ? kappa_ * (std::log(x) - std::log(theta_)) -
-                         distribution_numerics::log_gamma_one_plus(kappa_)
+                         sf::log_gamma_one_plus(kappa_)
                    : distribution_numerics::gamma_log_cdf(kappa_, unit);
     }
 
-    double ccdf(double x) const override { return std::exp(log_ccdf(x)); }
+    double ccdf(double x) const override {
+        if (!parameters_valid_) throw std::invalid_argument("GammaDistribution: invalid parameters");
+        if (x <= 0.0) return 1.0;
+        const double unit = x / theta_;
+        return unit == 0.0 ? std::exp(log_ccdf(x)) : sf::upper_incomplete(kappa_, unit);
+    }
 
     double log_ccdf(double x) const override {
         if (!parameters_valid_) throw std::invalid_argument("GammaDistribution: invalid parameters");
         if (x <= 0.0) return 0.0;
         const double unit = x / theta_;
-        return unit == 0.0 ? distribution_numerics::log1m_exp(log_cdf(x))
+        return unit == 0.0 ? corehydro::numerics::log1mexp(log_cdf(x))
                            : distribution_numerics::gamma_log_survival(kappa_, unit);
     }
 
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
         if (!parameters_valid_) throw std::invalid_argument("GammaDistribution: invalid parameters");
-        if (kappa_ == 1.0) return -theta_ * std::log1p(-probability);
+        if (kappa_ == 1.0) return -theta_ * corehydro::numerics::log1p(-probability);
         const double unit_quantile =
-            distribution_numerics::gamma_inverse_cdf(kappa_, probability);
+            sf::inverse_incomplete_ratio(kappa_, probability, false);
         return unit_quantile < 1e-200
                    ? std::exp(std::log(theta_) +
-                              (std::log(probability) +
-                               distribution_numerics::log_gamma_one_plus(kappa_)) /
+                              (std::log(probability) + sf::log_gamma_one_plus(kappa_)) /
                                   kappa_)
                    : unit_quantile * theta_;
     }
@@ -196,14 +219,17 @@ class GammaDistribution : public UnivariateDistributionBase,
         return {theta, kappa};
     }
 
-    // LinearMomentsFromParameters: Hosking approximation accurate to 1e-6
+    // LinearMomentsFromParameters: L2 via Gamma::ratio_half (overflow-free), T3/T4 Hosking
+    // approximation accurate to ~1e-6.
     std::vector<double> linear_moments_from_parameters(
         const std::vector<double>& parameters) const override {
+        require_parameter_count(parameters);
         double alpha = parameters[1];  // shape
         double beta  = parameters[0];  // scale
+        if (!validate(beta, alpha))
+            throw std::out_of_range("GammaDistribution: invalid parameters");
         double L1 = alpha * beta;
-        double L2 = std::fabs(std::pow(kPi, -0.5) * beta
-                              * sf::function(alpha + 0.5) / sf::function(alpha));
+        double L2 = std::fabs(beta / (std::sqrt(kPi) * sf::ratio_half(alpha)));
         constexpr double A0 = 0.32573501, A1 = 0.1686915,  A2 = 0.078327243, A3 = -0.0029120539;
         constexpr double B1 = 0.46697102, B2 = 0.24255406;
         constexpr double C0 = 0.12260172, C1 = 0.05373013,  C2 = 0.043384378, C3 = 0.011101277;
@@ -284,55 +310,48 @@ class GammaDistribution : public UnivariateDistributionBase,
         return solver.best_parameters();
     }
 
+    // Estimates parameters via Newton-Raphson MLE (mirrors GammaDistribution.MLE_NR @ f97fb00).
+    void mle_nr(const std::vector<double>& sample) {
+        distribution_numerics::validate_sample(sample, 2, true);
+        double ln_sum = 0.0;
+        for (double v : sample) ln_sum += std::log(v);
+        const double mean_val = data::mean(sample);
+        const double s = std::log(mean_val) - ln_sum / static_cast<double>(sample.size());
+        if (std::isnan(s))
+            throw std::invalid_argument("Observation vector contains negative values.");
+        const double k_hat =
+            (3.0 - s + std::sqrt((s - 3.0) * (s - 3.0) + 24.0 * s)) / (12.0 * s);
+        const double new_k = math::rootfinding::newton_raphson_solve(
+            [s](double k) { return std::log(k) - sf::digamma(k) - s; },
+            [](double k) { return 1.0 / k - sf::trigamma(k); }, k_hat, 0.000001, 100, true);
+        const double new_theta = mean_val / new_k;
+        set_parameters(new_theta, new_k);
+    }
+
     // Gets the K frequency factor given the skewness coefficient through Cornish-Fisher
-    // transformation (Fisher and Cornish, 1960) for abs(skew) <= 2. If abs(skew) > 2 then
-    // use Modified Wilson-Hilferty transformation (Kirby, 1972). (C#
-    // GammaDistribution.FrequencyFactorKp, line 611.)
+    // transformation (Fisher and Cornish, 1960) for abs(skew) <= 2, or Modified
+    // Wilson-Hilferty transformation (Kirby, 1972) for abs(skew) > 2.
     static double frequency_factor_kp(double skewness, double probability) {
+        if (!is_finite(skewness)) throw std::out_of_range("skewness must be finite");
+        if (!(probability >= 0.0 && probability <= 1.0))
+            throw std::out_of_range("probability must be between 0 and 1");
         double C = skewness;
         double absC = std::fabs(C);
-        // If skew is sufficiently close to zero, return standard Normal Z variate.
-        if (absC < 0.0001) return Normal::standard_z(probability);
+        if (C == 0.0 || (absC < 1e-4 && (probability == 0.0 || probability == 1.0)))
+            return Normal::standard_z(probability);
 
-        // If abs(skew) is less than or equal to 2, use Cornish-Fisher transformation
-        // (Fisher and Cornish, 1960)
         if (absC <= 2.0) {
-            double C2 = std::pow(C, 2.0);
-            double C3 = std::pow(C, 3.0);
-            double C4 = std::pow(C, 4.0);
-            double C5 = std::pow(C, 5.0);
-            double C6 = std::pow(C, 6.0);
-            double U = Normal::standard_z(probability);
-            double U2 = std::pow(U, 2.0);
-            double U3 = std::pow(U, 3.0);
-            double U4 = std::pow(U, 4.0);
-            double U5 = std::pow(U, 5.0);
-            double U6 = std::pow(U, 6.0);
-            double U7 = std::pow(U, 7.0);
-            double Kterm0 = U;
-            double Kterm1 = C / 2.0 * ((U2 - 1.0) / 3.0);
-            double Kterm2 = C2 / std::pow(2.0, 4.0) * ((U3 - 7.0 * U) / 9.0);
-            double Kterm3 = C3 / std::pow(2.0, 5.0) * ((6.0 * U4 + 14.0 * U2 - 32.0) / 405.0);
-            double Kterm4 = C4 / std::pow(2.0, 7.0) * ((9.0 * U5 + 256.0 * U3 - 433.0 * U) / 4860.0);
-            double Kterm5 = C5 / std::pow(2.0, 8.0) *
-                            ((12.0 * U6 - 143.0 * U4 - 923.0 * U2 + 1472.0) / 25515.0);
-            double Kterm6 = C6 / std::pow(2.0, 10.0) *
-                            ((3753.0 * U7 + 4353.0 * U5 - 289517.0 * U3 - 289717.0 * U) / 9185400.0);
-            return Kterm0 + Kterm1 + Kterm2 - Kterm3 + Kterm4 + Kterm5 - Kterm6;
+            double unused_deriv = 0.0;
+            return cornish_fisher_frequency_factor(C, Normal::standard_z(probability), unused_deriv);
         } else {
-            // If abs(skew) is greater than 2, use Modified Wilson-Hilferty transformation
-            // (Kirby, 1972). Only valid if abs(skew) <= 9.75. Enforce limits.
-            if (C < -9.75) C = -9.75;
-            if (C > 9.75) C = 9.75;
+            double sign = C > 0.0 ? 1.0 : (C < 0.0 ? -1.0 : 0.0);
+            C = std::min(absC, 9.75);
+            absC = std::fabs(C);
 
-            // Hoshi and Burges (1981b) gave polynomial expressions for 1/A, B, G and H^3
-            // as a function of Cs
-            // Compute skew orders
             double C2 = std::pow(absC, 2.0);
             double C3 = std::pow(absC, 3.0);
             double C4 = std::pow(absC, 4.0);
             double C5 = std::pow(absC, 5.0);
-            // Compute A
             double a0 = 0.00199447;
             double a1 = 0.48489;
             double a2 = 0.0230935;
@@ -340,7 +359,6 @@ class GammaDistribution : public UnivariateDistributionBase,
             double a4 = 0.00160597;
             double a5 = -0.000055869;
             double A = 1.0 / (a0 + a1 * C + a2 * C2 + a3 * C3 + a4 * C4 + a5 * C5);
-            // Compute B
             double b0 = 0.990562;
             double b1 = 0.0319647;
             double b2 = -0.0274231;
@@ -348,7 +366,6 @@ class GammaDistribution : public UnivariateDistributionBase,
             double b4 = -0.000571184;
             double b5 = 0.0000142077;
             double B = b0 + b1 * C + b2 * C2 + b3 * C3 + b4 * C4 + b5 * C5;
-            // Compute G
             double g0 = -0.00385205;
             double g1 = 1.00426;
             double g2 = 0.00651207;
@@ -356,79 +373,53 @@ class GammaDistribution : public UnivariateDistributionBase,
             double g4 = 0.00163945;
             double g5 = -0.0000583804;
             double G = g0 + g1 * C + g2 * C2 + g3 * C3 + g4 * C4 + g5 * C5;
-            // Compute H
             double H = std::pow(B - 2.0 / absC / A, 1.0 / 3.0);
-            double sign = C > 0.0 ? 1.0 : (C < 0.0 ? -1.0 : 0.0);  // Math.Sign
             return sign * A *
                    (std::pow(std::max(H, 1.0 - std::pow(G / 6.0, 2.0) +
-                                             G / 6.0 * Normal::standard_z(probability)),
+                                             G / 6.0 * sign * Normal::standard_z(probability)),
                              3.0) -
                     B);
         }
     }
 
-    // Gets the partial derivative of the frequency factor Kp with respect to skew. (C#
-    // GammaDistribution.PartialKp, line 692; the |skew| > 2 branch falls back to
-    // NumericalDerivative.Derivative of FrequencyFactorKp with step 1e-4.)
+    // Gets the partial derivative of the frequency factor Kp with respect to skew.
     static double partial_kp(double skewness, double probability) {
+        if (!is_finite(skewness)) throw std::out_of_range("skewness must be finite");
+        distribution_numerics::validate_probability(probability);
         double C = skewness;
         double absC = std::fabs(C);
-        // Use the Cornish-Fisher derivative limit at zero skew (v2.1.4; PartialKp is
-        // documented as a derivative, so the near-zero branch must return one --
-        // the standard Normal Z variate it returned before was the frequency factor
-        // itself, not its derivative wrt skew).
-        if (absC < 0.0001) {
-            double z = Normal::standard_z(probability);
-            return (z * z - 1.0) / 6.0;
-        }
-
-        // If abs(skew) is less than or equal to 2, use Cornish-Fisher transformation
-        // (Fisher and Cornish, 1960)
         if (absC <= 2.0) {
-            double C2 = std::pow(C, 2.0);
-            double C3 = std::pow(C, 3.0);
-            double C4 = std::pow(C, 4.0);
-            double C5 = std::pow(C, 5.0);
-            double U = Normal::standard_z(probability);
-            double U2 = std::pow(U, 2.0);
-            double U3 = std::pow(U, 3.0);
-            double U4 = std::pow(U, 4.0);
-            double U5 = std::pow(U, 5.0);
-            double U6 = std::pow(U, 6.0);
-            double U7 = std::pow(U, 7.0);
-            // Determine the first derivative of K with respect to skew
-            double dKterm0 = 0.0;
-            double dKterm1 = 1.0 / 2.0 * ((U2 - 1.0) / 3.0);
-            double dKterm2 = 2.0 * (C / std::pow(2.0, 4.0)) * ((U3 - 7.0 * U) / 9.0);
-            double dKterm3 = 3.0 * (C2 / std::pow(2.0, 5.0)) * ((6.0 * U4 + 14.0 * U2 - 32.0) / 405.0);
-            double dKterm4 = 4.0 * (C3 / std::pow(2.0, 7.0)) * ((9.0 * U5 + 256.0 * U3 - 433.0 * U) / 4860.0);
-            double dKterm5 = 5.0 * (C4 / std::pow(2.0, 8.0)) *
-                             ((12.0 * U6 - 143.0 * U4 - 923.0 * U2 + 1472.0) / 25515.0);
-            double dKterm6 = 6.0 * (C5 / std::pow(2.0, 10.0)) *
-                             ((3753.0 * U7 + 4353.0 * U5 - 289517.0 * U3 - 289717.0 * U) / 9185400.0);
-            //
-            return dKterm0 + dKterm1 + dKterm2 - dKterm3 + dKterm4 + dKterm5 - dKterm6;
+            double derivative = 0.0;
+            cornish_fisher_frequency_factor(C, Normal::standard_z(probability), derivative);
+            return derivative;
         } else {
-            // If abs(skew) is greater than 2, use Modified Wilson-Hilferty transformation
-            // (Kirby, 1972)
             return math::differentiation::derivative(
                 [probability](double x) { return frequency_factor_kp(x, probability); },
                 skewness, 0.0001);
         }
     }
 
-    // Gradient of the quantile function wrt {theta, kappa} (C#
-    // IStandardError.QuantileGradient, GammaDistribution.cs:835). Q(p) = kappa*theta +
-    // sqrt(kappa)*theta*Kp(skew, p) in the (theta, kappa) parameterization. C#
-    // ValidateParameters(..., true) throw -> std::invalid_argument.
+    // Gradient of the quantile function wrt {theta, kappa}: [unit-scale quantile,
+    // theta * implicit shape derivative] (mirrors GammaDistribution.QuantileGradient @ f97fb00).
     std::vector<double> quantile_gradient(double probability) const {
-        // Validate parameters
+        distribution_numerics::validate_probability(probability);
         if (!parameters_valid_)
             throw std::invalid_argument("GammaDistribution: invalid parameters");
-        return {
-            partial_for_theta(probability),  // dQ/dtheta
-            partial_for_kappa(probability)   // dQ/dkappa
-        };
+        const double unit_quantile = sf::inverse_incomplete_ratio(kappa_, probability, false);
+        double shape_derivative = 0.0;
+        if (unit_quantile < 1e-200) {
+            const double log_quantile =
+                (std::log(probability) + sf::log_gamma_one_plus(kappa_)) / kappa_;
+            const double logarithmic_derivative =
+                (sf::digamma(1.0 + kappa_) - log_quantile) / kappa_;
+            shape_derivative =
+                std::exp(std::log(theta_) + log_quantile + std::log(logarithmic_derivative));
+        } else {
+            shape_derivative =
+                theta_ * distribution_numerics::gamma_quantile_shape_derivative(
+                             kappa_, unit_quantile);
+        }
+        return {unit_quantile, shape_derivative};
     }
 
     // ConditionalMoments override (C# GammaDistribution.cs:889): truncated-Gamma raw
@@ -490,15 +481,17 @@ class GammaDistribution : public UnivariateDistributionBase,
     }
 
    private:
-    // Partial derivative of the quantile with respect to theta (C# PartialforTheta).
-    double partial_for_theta(double probability) const {
-        return frequency_factor_kp(skewness(), probability) * std::sqrt(kappa_) + kappa_;
-    }
-
-    // Partial derivative of the quantile with respect to kappa (C# PartialforKappa).
-    double partial_for_kappa(double probability) const {
-        return theta_ * (frequency_factor_kp(skewness(), probability) / (2.0 * std::sqrt(kappa_)) +
-                         1.0 - partial_kp(skewness(), probability) / kappa_);
+    static double cornish_fisher_frequency_factor(double skew, double u, double& derivative) {
+        const double u2 = u * u, u4 = u2 * u2, u6 = u4 * u2;
+        const double p1 = (u2 - 1.0) / 6.0;
+        const double p2 = u * (u2 - 7.0) / 144.0;
+        const double p3 = -(6.0 * u4 + 14.0 * u2 - 32.0) / 12960.0;
+        const double p4 = u * (9.0 * u4 + 256.0 * u2 - 433.0) / 622080.0;
+        const double p5 = (12.0 * u6 - 143.0 * u4 - 923.0 * u2 + 1472.0) / 6531840.0;
+        const double p6 = -u * (3753.0 * u6 + 4353.0 * u4 - 289517.0 * u2 - 289717.0) / 9405849600.0;
+        derivative =
+            p1 + skew * (2.0 * p2 + skew * (3.0 * p3 + skew * (4.0 * p4 + skew * (5.0 * p5 + skew * 6.0 * p6))));
+        return u + skew * (p1 + skew * (p2 + skew * (p3 + skew * (p4 + skew * (p5 + skew * p6)))));
     }
 
     static bool validate(double scale, double shape) {

@@ -1,4 +1,11 @@
-// ported from: Numerics/Data/Statistics/RunningStatistics.cs @ 2a0357a
+// ported from: Numerics/Data/Statistics/RunningStatistics.cs @ f97fb00
+//
+// v2.3.0 sync (@ f97fb00):
+//   - population_variance() and population_standard_deviation() return 0.0 for n == 1
+//     (`n_ < 1 ? kNaN : ...`), matching Statistics::population_variance.
+//   - Added clear() to reset accumulator to empty state in place.
+//   - combine() forms n^2 and n^3 in double (n_sq, n_cube) to avoid int64 overflow above
+//     n = 2,097,151.
 //
 // Welford's online algorithm for the first four central moments (mean, variance,
 // skewness, kurtosis), ported verbatim -- including the exact operator-precedence
@@ -76,9 +83,9 @@ class RunningStatistics {
     // data has less than two entries or if any entry is NaN.
     double variance() const { return n_ < 2 ? kNaN : m2_ / static_cast<double>(n_ - 1); }
 
-    // Returns the population variance (N normalizer). Returns NaN if data is empty or if
-    // any entry is NaN.
-    double population_variance() const { return n_ < 2 ? kNaN : m2_ / static_cast<double>(n_); }
+    // Returns the population variance (N normalizer). Returns 0 for a single entry,
+    // matching population_variance(vector), and NaN if data is empty or if any entry is NaN.
+    double population_variance() const { return n_ < 1 ? kNaN : m2_ / static_cast<double>(n_); }
 
     // Returns the sample standard deviation (N-1 normalizer). Returns NaN if data has
     // less than two entries or if any entry is NaN.
@@ -86,10 +93,10 @@ class RunningStatistics {
         return n_ < 2 ? kNaN : std::sqrt(m2_ / static_cast<double>(n_ - 1));
     }
 
-    // Returns the population standard deviation (N normalizer). Returns NaN if data is
-    // empty or if any entry is NaN.
+    // Returns the population standard deviation (N normalizer). Returns 0 for a single
+    // entry, and NaN if data is empty or if any entry is NaN.
     double population_standard_deviation() const {
-        return n_ < 2 ? kNaN : std::sqrt(m2_ / static_cast<double>(n_));
+        return n_ < 1 ? kNaN : std::sqrt(m2_ / static_cast<double>(n_));
     }
 
     // Returns the coefficient of variation of the sample.
@@ -150,6 +157,18 @@ class RunningStatistics {
         for (double value : values) push(value);
     }
 
+    // Resets the running statistics to the empty state in place, matching a newly
+    // constructed instance bit for bit.
+    void clear() {
+        n_ = 0;
+        min_ = std::numeric_limits<double>::infinity();
+        max_ = -std::numeric_limits<double>::infinity();
+        m1_ = 0.0;
+        m2_ = 0.0;
+        m3_ = 0.0;
+        m4_ = 0.0;
+    }
+
     // corehydro ADDITION: the stateless R/Python surface serializes the accumulator between
     // calls (there is no persistent C++ object on that side), so a round-trip is needed to
     // resume push()ing across calls. No C# counterpart.
@@ -188,6 +207,10 @@ class RunningStatistics {
         double an = static_cast<double>(a.n_);
         double bn = static_cast<double>(b.n_);
         double nd = static_cast<double>(n);
+        // Form powers of n in double to avoid 64-bit integer overflow in n * n * n above
+        // n = 2,097,151.
+        double n_sq = nd * nd;
+        double n_cube = n_sq * nd;
 
         double d = b.m1_ - a.m1_;
         double d2 = d * d;
@@ -197,16 +220,16 @@ class RunningStatistics {
         double m1 = (an * a.m1_ + bn * b.m1_) / nd;
         double m2 = a.m2_ + b.m2_ + d2 * an * bn / nd;
         double m3 = a.m3_ + b.m3_ +
-                    d3 * an * bn * static_cast<double>(a.n_ - b.n_) / static_cast<double>(n * n) +
+                    d3 * an * bn * static_cast<double>(a.n_ - b.n_) / n_sq +
                     3.0 * d * (an * b.m2_ - bn * a.m2_) / nd;
         double m4 = a.m4_ + b.m4_ +
                     d4 * an * bn *
                         static_cast<double>(a.n_ * a.n_ - a.n_ * b.n_ + b.n_ * b.n_) /
-                        static_cast<double>(n * n * n) +
+                        n_cube +
                     6.0 * d2 *
                         (static_cast<double>(a.n_ * a.n_) * b.m2_ +
                          static_cast<double>(b.n_ * b.n_) * a.m2_) /
-                        static_cast<double>(n * n) +
+                        n_sq +
                     4.0 * d * (an * b.m3_ - bn * a.m3_) / nd;
         double min_v = detail::nan_min(a.min_, b.min_);
         double max_v = detail::nan_max(a.max_, b.max_);

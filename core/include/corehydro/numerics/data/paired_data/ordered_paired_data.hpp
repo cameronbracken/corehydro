@@ -1,4 +1,4 @@
-// ported from: Numerics/Data/Paired Data/OrderedPairedData.cs @ 7e8e8d1
+// ported from: Numerics/Data/Paired Data/OrderedPairedData.cs @ f97fb00
 //
 // P4 Task 8: the centrepiece of the Paired Data subsystem -- an x-y curve container that keeps
 // itself sorted/validated against a caller-chosen monotonicity contract (StrictX/OrderX,
@@ -148,6 +148,8 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -208,12 +210,13 @@ class OrderedPairedData {
 
     const Ordinate& operator[](int index) const { return ordinates_[static_cast<std::size_t>(index)]; }
 
-    // C# indexer setter (lines ~309-332), the C++ analogue: operator[] has no set-through-index
+    // C# indexer setter (lines ~330-355), the C++ analogue: operator[] has no set-through-index
     // idiom without a proxy object, so the setter's revalidation logic lives in this named
     // method (no CollectionChanged event to raise -- severed, see file header).
+    // Compares raw bits so replacing a NaN ordinate is never skipped by Ordinate::operator==.
     void set(int index, const Ordinate& value) {
         std::size_t ui = static_cast<std::size_t>(index);
-        if (ordinates_[ui] != value) {
+        if (!same_bits(ordinates_[ui], value)) {
             ordinates_[ui] = value;
             if (is_valid_) {
                 if (!ordinate_valid(index)) is_valid_ = false;
@@ -345,9 +348,46 @@ class OrderedPairedData {
 
     bool contains(const Ordinate& item) const { return index_of(item) != -1; }
 
-    // C# Clone (lines ~533-536).
+    // C# Clone (lines ~574-577).
     OrderedPairedData clone() const {
         return OrderedPairedData(ordinates_, strict_x_, order_x_, strict_y_, order_y_);
+    }
+
+    // C# CloneWithoutValidation (lines ~595-612): copies ordinates as-is and preserves is_valid_
+    // without re-validating; search state starts fresh.
+    OrderedPairedData clone_without_validation() const {
+        return OrderedPairedData(*this, WithoutValidationTag{});
+    }
+
+    // C# InfiniteEndpointLimit (lines ~827-846): limit of b1 + (a - a1)/(a2 - a1) * (b2 - b1)
+    // in transform space where an infinite segment endpoint makes the formula NaN.
+    static double infinite_endpoint_limit(double a, double a1, double a2, double b1, double b2) {
+        if (std::isnan(a) || std::isnan(a1) || std::isnan(a2) || std::isnan(b1) || std::isnan(b2))
+            return std::numeric_limits<double>::quiet_NaN();
+        double f;
+        if (a == a1)
+            f = 0.0;
+        else if (a == a2)
+            f = 1.0;
+        else if (std::isinf(a1) && std::isinf(a2))
+            return std::numeric_limits<double>::quiet_NaN();
+        else if (std::isinf(a1))
+            f = std::isinf(a) ? 0.0 : 1.0;
+        else if (std::isinf(a2))
+            f = std::isinf(a) ? 1.0 : 0.0;
+        else
+            f = (a - a1) / (a2 - a1);
+        // Outside the segment (extrapolation) the limit can take either sign, so it is left
+        // undefined.
+        if (!(f >= 0.0 && f <= 1.0)) return std::numeric_limits<double>::quiet_NaN();
+        if (f == 0.0) return b1;
+        if (f == 1.0) return b2;
+        bool infinite1 = std::isinf(b1), infinite2 = std::isinf(b2);
+        if (infinite1 && infinite2)
+            return b1 == b2 ? b1 : std::numeric_limits<double>::quiet_NaN();
+        if (infinite1) return b1;
+        if (infinite2) return b2;
+        return b1 + f * (b2 - b1);
     }
 
     // C# Invert (lines ~541-547).
@@ -800,10 +840,33 @@ class OrderedPairedData {
     }
 
    private:
-    // C# private OrdinateValid(int, bool) (lines ~383-401).
+    struct WithoutValidationTag {};
+
+    OrderedPairedData(const OrderedPairedData& source, WithoutValidationTag)
+        : ordinates_(source.ordinates_),
+          strict_x_(source.strict_x_),
+          strict_y_(source.strict_y_),
+          order_x_(source.order_x_),
+          order_y_(source.order_y_),
+          is_valid_(source.is_valid_) {}
+
+    // C# SameBits(Ordinate, Ordinate) (lines ~362-366).
+    static bool same_bits(const Ordinate& a, const Ordinate& b) {
+        std::uint64_t ax = 0, bx = 0, ay = 0, by = 0;
+        std::memcpy(&ax, &a.x, sizeof(double));
+        std::memcpy(&bx, &b.x, sizeof(double));
+        std::memcpy(&ay, &a.y, sizeof(double));
+        std::memcpy(&by, &b.y, sizeof(double));
+        return ax == bx && ay == by;
+    }
+
+    // C# private OrdinateValid(int, bool) (lines ~417-439).
     bool ordinate_valid(int index, bool look_backward = true) const {
         int n = count();
         if (index < 0 || index > n - 1) return true;
+        // The ordinate itself must be valid. The neighbor comparisons check this too, but the
+        // last ordinate of a forward-only pass has no neighbor to compare with.
+        if (!ordinates_[static_cast<std::size_t>(index)].is_valid) return false;
         if (look_backward && index > 0) {
             if (!ordinates_[static_cast<std::size_t>(index)].ordinate_valid(
                     ordinates_[static_cast<std::size_t>(index - 1)], strict_x_, strict_y_, order_x_,
@@ -872,6 +935,7 @@ class OrderedPairedData {
             } else {
                 y = y1 + (x - x1) / (x2 - x1) * (y2 - y1);
             }
+            if (std::isnan(y)) y = infinite_endpoint_limit(x, x1, x2, y1, y2);
             if (y_transform == Transform::None) return y;
             if (y_transform == Transform::Logarithmic) return std::pow(10.0, y);
             if (y_transform == Transform::NormalZ) return distributions::Normal::standard_cdf(y);
@@ -881,6 +945,7 @@ class OrderedPairedData {
             } else {
                 x = x1 + (y - y1) / (y2 - y1) * (x2 - x1);
             }
+            if (std::isnan(x)) x = infinite_endpoint_limit(y, y1, y2, x1, x2);
             if (x_transform == Transform::None) return x;
             if (x_transform == Transform::Logarithmic) return std::pow(10.0, x);
             if (x_transform == Transform::NormalZ) return distributions::Normal::standard_cdf(x);

@@ -49,7 +49,7 @@
         { "method": "skewness", "args": [],     "expected": -1.474055,          "mode": "abs", "tol": 1e-4 },
         { "method": "pdf",      "args": [0.0],   "expected": 0.0,               "mode": "abs", "tol": 1e-4 },
         { "method": "pdf",      "args": [0.5],   "expected": 0.035156,          "mode": "abs", "tol": 1e-4 },
-        { "method": "pdf",      "args": [1.0],   "expected": 8.9999,            "mode": "abs", "tol": 1e-4 },
+        { "method": "pdf",      "args": [1.0],   "expected": 9.0000000000000018, "mode": "abs", "tol": 1e-4 },
         { "method": "pdf",      "args": [-1.0],  "expected": 0.0,               "mode": "abs", "tol": 1e-4 },
         { "method": "pdf",      "args": [2.0],   "expected": 0.0,               "mode": "abs", "tol": 1e-4 },
         { "method": "cdf",      "args": [0.0],   "expected": 0.0,               "mode": "equal" },

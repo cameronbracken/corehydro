@@ -1,9 +1,8 @@
-// ported from: Numerics/Distributions/Univariate/KappaFour.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/KappaFour.cs @ f97fb00
 //
-// Kappa-4 distribution parameterized by location ξ, scale α, shape κ, shape h.
-// InverseCDF has closed form with limit branches for h→0 and κ→0 that mirror the C#
-// exactly. Moments use numerical integration (stratified bins) matching C# CentralMoments.
-// Special cases: h=-1 → Generalized Logistic; h=0 → GEV; h=1 → Generalized Pareto.
+// Kappa-4 distribution parameterized by location xi, scale alpha, shape kappa, shape h.
+// InverseCDF has closed form with limit branches for h->0 and kappa->0 that mirror the C#
+// exactly. Special cases: h=-1 -> Generalized Logistic; h=0 -> GEV; h=1 -> Generalized Pareto.
 #pragma once
 #include <algorithm>
 #include <string>
@@ -38,7 +37,16 @@ class KappaFour : public UnivariateDistributionBase,
                   public IMaximumLikelihoodEstimation,
                   public IStandardError {
    public:
-    // Constructs a Kappa-4 distribution with ξ=100, α=10, κ=0, h=0.
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
+    // Constructs a Kappa-4 distribution with xi=100, alpha=10, kappa=0, h=0.
     KappaFour() { set_parameters({100.0, 10.0, 0.0, 0.0}); }
 
     // Constructs a Kappa-4 distribution with given parameters.
@@ -70,6 +78,7 @@ class KappaFour : public UnivariateDistributionBase,
         hondo_ = p[3];
         moments_computed_ = false;
         compensated_minimum_computed_ = false;
+        compensated_minimum_attempted_ = false;
     }
 
     // --- Moments / support (numerical integration, mirrors C# CentralMoments(1000)) ---
@@ -117,11 +126,15 @@ class KappaFour : public UnivariateDistributionBase,
 
     // Minimum. Mirrors C# Minimum property.
     double minimum() const override {
-        if (hondo_ > 0.0 && !compensated_minimum_computed_)
-            compensated_minimum_computed_ =
-                distribution_numerics::KappaFourBoundary::try_lower_endpoint(
-                    xi_, alpha_, kappa_, hondo_, compensated_minimum_);
-        if (hondo_ > 0.0 && compensated_minimum_computed_) return compensated_minimum_;
+        if (hondo_ > 0.0) {
+            if (!compensated_minimum_attempted_) {
+                compensated_minimum_computed_ =
+                    distribution_numerics::KappaFourBoundary::try_lower_endpoint(
+                        xi_, alpha_, kappa_, hondo_, compensated_minimum_);
+                compensated_minimum_attempted_ = true;
+            }
+            if (compensated_minimum_computed_) return compensated_minimum_;
+        }
         if (hondo_ <= 0.0 && kappa_ < 0.0) {
             return location_plus_scale_over_shape();
         } else if (hondo_ > 0.0 && kappa_ != 0.0) {
@@ -148,9 +161,11 @@ class KappaFour : public UnivariateDistributionBase,
     double pdf(double x) const override {
         if (!parameters_valid_) throw std::invalid_argument("KappaFour: invalid parameters");
         if (std::isnan(x)) return kNaN;
-        if (std::isinf(x) || x < minimum() || x > maximum()) return 0.0;
-        if (x == minimum()) return lower_endpoint_density();
-        if (x == maximum())
+        const double lower = minimum();
+        const double upper = maximum();
+        if (std::isinf(x) || x < lower || x > upper) return 0.0;
+        if (x == lower) return lower_endpoint_density();
+        if (x == upper)
             return kappa_ < 1.0 ? 0.0 : kappa_ == 1.0 ? 1.0 / alpha_ : kInf;
         return std::exp(interior_log_density(x));
     }
@@ -161,8 +176,10 @@ class KappaFour : public UnivariateDistributionBase,
 
     double log_pdf(double x) const override {
         if (!parameters_valid_) throw std::invalid_argument("KappaFour: invalid parameters");
-        if (std::isnan(x) || std::isinf(x) || x < minimum() || x > maximum()) return -kInf;
-        if (x == minimum() || x == maximum()) {
+        const double lower = minimum();
+        const double upper = maximum();
+        if (!is_finite(x) || x < lower || x > upper) return -kInf;
+        if (x == lower || x == upper) {
             const double density = pdf(x);
             return density > 0.0 ? std::log(density) : -kInf;
         }
@@ -189,7 +206,7 @@ class KappaFour : public UnivariateDistributionBase,
                                      : std::log(-std::expm1(log_f));
     }
 
-    // InverseCDF with limit branches for h→0 and κ→0. Mirrors C# InverseCDF.
+    // InverseCDF with limit branches for h->0 and kappa->0. Mirrors C# InverseCDF.
     double inverse_cdf(double probability) const override {
         if (std::isnan(probability) || probability < 0.0 || probability > 1.0)
             throw std::out_of_range("probability must be between 0 and 1");
@@ -789,22 +806,19 @@ class KappaFour : public UnivariateDistributionBase,
             return integrated;
         }
         double beta[4];
-        const double log_gamma = sf::log_gamma(1.0 + kappa);
+        const double log_gamma = sf::log_gamma_one_plus(kappa);
         for (int r = 1; r <= 4; ++r) {
             double log_g;
             if (hondo == 0.0) {
                 log_g = log_gamma - kappa * std::log(static_cast<double>(r));
             } else if (hondo > 0.0) {
-                log_g = std::log(static_cast<double>(r)) + log_gamma +
-                        sf::log_gamma(r / hondo) - (1.0 + kappa) * std::log(hondo) -
-                        sf::log_gamma(1.0 + kappa + r / hondo);
+                log_g = log_gamma - kappa * std::log(hondo) -
+                        sf::log_gamma_difference(1.0 + static_cast<double>(r) / hondo, kappa);
             } else {
-                log_g = std::log(static_cast<double>(r)) + log_gamma +
-                        sf::log_gamma(-kappa - r / hondo) -
-                        (1.0 + kappa) * std::log(-hondo) -
-                        sf::log_gamma(1.0 - r / hondo);
+                log_g = log_gamma - kappa * std::log(-hondo) +
+                        sf::log_gamma_difference(-static_cast<double>(r) / hondo, -kappa);
             }
-            beta[r - 1] = -std::expm1(log_g) / (kappa * r);
+            beta[r - 1] = -corehydro::numerics::expm1(log_g) / (kappa * r);
         }
         return {beta[0], 2.0 * beta[1] - beta[0],
                 6.0 * beta[2] - 6.0 * beta[1] + beta[0],
@@ -881,6 +895,7 @@ class KappaFour : public UnivariateDistributionBase,
     mutable bool moments_computed_ = false;
     mutable double u_[4] = {kNaN, kNaN, kNaN, kNaN};
     mutable bool compensated_minimum_computed_ = false;
+    mutable bool compensated_minimum_attempted_ = false;
     mutable double compensated_minimum_ = kNaN;
 };
 

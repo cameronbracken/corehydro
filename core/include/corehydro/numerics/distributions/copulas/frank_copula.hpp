@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Bivariate Copulas/FrankCopula.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Bivariate Copulas/FrankCopula.cs @ f97fb00
 //
 // The Frank copula. theta unbounded (-inf, +inf); custom closed-form PDF/CDF/InverseCDF
 // (all five generator functions also have closed forms, including generator_prime_inverse
@@ -12,6 +12,7 @@
 //
 // Numerics v2.2.0 adds SetThetaFromTau using the Debye order-one relation and Brent inversion.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -23,9 +24,10 @@
 
 #include "corehydro/numerics/data/correlation.hpp"
 #include "corehydro/numerics/distributions/copulas/base/archimedean_copula.hpp"
-#include "corehydro/numerics/math/special/debye.hpp"
 #include "corehydro/numerics/distributions/copulas/base/copula_type.hpp"
 #include "corehydro/numerics/math/rootfinding/brent.hpp"
+#include "corehydro/numerics/math/special/debye.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::distributions::copulas {
 
@@ -76,53 +78,118 @@ class FrankCopula : public ArchimedeanCopula {
         return std::nullopt;
     }
 
+    using BivariateCopula::pdf;
+    using BivariateCopula::cdf;
+    using BivariateCopula::conditional_cdf;
+    using BivariateCopula::inverse_conditional_cdf;
+
     double generator(double t) const override {
-        if (std::fabs(theta()) < 1e-10) return t;
-        return -std::log((std::exp(-theta() * t) - 1.0) / (std::exp(-theta()) - 1.0));
+        double th = theta();
+        if (th == 0.0) return -std::log(t);
+        const ThetaTerms& terms = get_theta_terms(th);
+        double x = -th * t;
+        if (t <= terms.generator_cut)
+            return -std::log(corehydro::numerics::expm1(x) * terms.inverse_exp_minus_one);
+        double y = -th * (1.0 - t);
+        double exp_x = std::exp(x);
+        if (std::fabs(y) > 0.5 && std::fabs(x) <= 64.0)
+            return -corehydro::numerics::log1p((exp_x - terms.exp_val) *
+                                               terms.inverse_exp_minus_one);
+        return -corehydro::numerics::log1p(-exp_x * corehydro::numerics::expm1(y) *
+                                           terms.inverse_exp_minus_one);
     }
 
     double generator_inverse(double t) const override {
-        return -std::log(std::exp(-theta() - t) - std::exp(-t) + 1.0) / theta();
+        double th = theta();
+        if (th == 0.0) return std::exp(-t);
+        const ThetaTerms& terms = get_theta_terms(th);
+        if (t < terms.inverse_cut) {
+            double tau = std::tanh(0.5 * t);
+            return -std::log((terms.exp_val + terms.two_minus_exp * tau) / (1.0 + tau)) *
+                   terms.inverse_theta;
+        }
+        return -corehydro::numerics::log1p(std::exp(-t) * terms.exp_minus_one) *
+               terms.inverse_theta;
     }
 
     double generator_prime(double t) const override {
-        return theta() / (1.0 - std::exp(theta() * t));
+        double th = theta();
+        double x = th * t;
+        if (std::fabs(x) > 0.5) return -th / (std::exp(x) - 1.0);
+        if (std::fabs(x) < 1E-8) return 0.5 * th - 1.0 / t;
+        double half = 0.5 * th;
+        return half - half / std::tanh(half * t);
     }
 
     double generator_prime2(double t) const override {
-        return theta() * theta() * std::exp(theta() * t) /
-               std::pow(1.0 - std::exp(theta() * t), 2.0);
+        double th = theta();
+        if (th == 0.0) return 1.0 / (t * t);
+        double x = th * t;
+        double ratio = x > 0.0 ? th / corehydro::numerics::expm1(-x)
+                               : th / corehydro::numerics::expm1(x);
+        return ratio * ratio * std::exp(-std::fabs(x));
     }
 
     double generator_prime_inverse(double t) const override {
-        return std::log((theta() - t) / -t) / theta();
+        double th = theta();
+        if (std::fabs(t) < 2.0 * std::fabs(th)) return std::log((t - th) / t) / th;
+        if (th == 0.0) return -1.0 / t;
+        return corehydro::numerics::log1p(-th / t) / th;
     }
 
-    double pdf(double u, double v) const override {
+    double pdf(double u, double v) const override { return std::exp(log_pdf(u, v)); }
+
+    double log_pdf(double u, double v) const override {
         if (!parameters_valid()) validate_parameter(theta(), true);
-        double num = theta() * (std::exp(theta()) - 1.0) * std::exp(theta() * (1.0 + u + v));
-        double den = std::pow(std::exp(theta() * (u + v)) - std::exp(theta() * (1.0 + u)) -
-                                   std::exp(theta() * (1.0 + v)) + std::exp(theta()),
-                               2.0);
-        return num / den;
+        double th = theta(), w = v;
+        if (th == 0.0) return 0.0;
+        if (th < 0.0) {
+            th = -th;
+            w = 1.0 - v;
+        }
+        return std::log(th) + std::log(-corehydro::numerics::expm1(-th)) - th * (u + w) -
+               2.0 * log_d(th, u, w);
     }
 
     double cdf(double u, double v) const override {
         if (!parameters_valid()) validate_parameter(theta(), true);
-        return -(1.0 / theta()) *
-               std::log(1.0 + (std::exp(-theta() * u) - 1.0) * (std::exp(-theta() * v) - 1.0) /
-                                  (std::exp(-theta()) - 1.0));
+        double th = theta();
+        if (th == 0.0) return u * v;
+        double r = corehydro::numerics::expm1(-th * u) * corehydro::numerics::expm1(-th * v) /
+                   corehydro::numerics::expm1(-th);
+        if (th < 0.0 || r > -0.5) return -corehydro::numerics::log1p(r) / th;
+        return -(log_d(th, u, v) - std::log(-corehydro::numerics::expm1(-th))) / th;
+    }
+
+    double conditional_cdf(double u, double v) const override {
+        if (!parameters_valid()) validate_parameter(theta(), true);
+        if (v == 0.0) return 0.0;
+        if (v == 1.0) return 1.0;
+        double th = theta();
+        if (th == 0.0) return v;
+        if (th > 0.0)
+            return std::exp(-th * u + std::log(-corehydro::numerics::expm1(-th * v)) -
+                            log_d(th, u, v));
+        double eu = corehydro::numerics::expm1(-th * u);
+        double ev = corehydro::numerics::expm1(-th * v);
+        return (1.0 + eu) * ev / (corehydro::numerics::expm1(-th) + eu * ev);
     }
 
     double inverse_conditional_cdf(double u, double t) const override {
         if (!parameters_valid()) validate_parameter(theta(), true);
-        double a = -std::fabs(theta());
-        double s = theta() > 0.0 ? 1.0 - t : t;
-        double v = -1.0 / a *
-                   std::log((-s * (std::exp(-a) - 1.0) /
-                                 (std::exp(-a * u) * (s - 1.0) - s)) +
-                            1.0);
-        return theta() > 0.0 ? 1.0 - v : v;
+        double th = theta();
+        if (th == 0.0) return t;
+        if (th < 0.0)
+            return corehydro::numerics::log1p(
+                       t * corehydro::numerics::expm1(-th) /
+                       (1.0 + (1.0 - t) * corehydro::numerics::expm1(-th * u))) /
+                   -th;
+        double denominator = t + (1.0 - t) * std::exp(-th * u);
+        double r = t * corehydro::numerics::expm1(-th) / denominator;
+        if (r > -0.5) return -corehydro::numerics::log1p(r) / th;
+        return -(-th * u + std::log((1.0 - t) + t * std::exp(-th * (1.0 - u))) -
+                 std::log(denominator)) /
+               th;
     }
 
     std::array<double, 2> inverse_cdf(double u, double v) const override {
@@ -176,6 +243,44 @@ class FrankCopula : public ArchimedeanCopula {
         double U = tau > 0.0 ? 100.0 : -0.001;
         return {{L, U}};
     }
+
+   private:
+    struct ThetaTerms {
+        double theta;
+        double inverse_theta;
+        double exp_minus_one;
+        double inverse_exp_minus_one;
+        double exp_val;
+        double two_minus_exp;
+        double generator_cut;
+        double inverse_cut;
+
+        explicit ThetaTerms(double th)
+            : theta(th),
+              inverse_theta(1.0 / th),
+              exp_minus_one(corehydro::numerics::expm1(-th)),
+              inverse_exp_minus_one(1.0 / exp_minus_one),
+              exp_val(std::exp(-th)),
+              two_minus_exp(1.0 - exp_minus_one),
+              generator_cut(-corehydro::numerics::log1p(0.5 * exp_minus_one) / th),
+              inverse_cut(-exp_minus_one > 0.5 ? std::log(-2.0 * exp_minus_one) : -kInf) {}
+    };
+
+    const ThetaTerms& get_theta_terms(double th) const {
+        if (!theta_terms_.has_value() || theta_terms_->theta != th) {
+            theta_terms_.emplace(th);
+        }
+        return *theta_terms_;
+    }
+
+    static double log_d(double th, double u, double w) {
+        double low = std::min(u, w), high = std::max(u, w);
+        return -th * low +
+               std::log(-corehydro::numerics::expm1(-th * (1.0 - low)) +
+                        std::exp(-th * (high - low)) * -corehydro::numerics::expm1(-th * low));
+    }
+
+    mutable std::optional<ThetaTerms> theta_terms_;
 };
 
 }  // namespace corehydro::numerics::distributions::copulas

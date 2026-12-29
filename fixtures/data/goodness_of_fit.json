@@ -1,7 +1,7 @@
 {
   "kind": "goodness_of_fit",
   "source": "Numerics/Data/Statistics/GoodnessOfFit.cs",
-  "reference": "Numerics @ a2c4dbf; Test_GoodnessOfFit.cs",
+  "reference": "Numerics v2.3.0 (@ f97fb00); Test_GoodnessOfFit.cs",
   "note": "AIC/AICc/BIC use logL = -121.01131220612 (derived from Test_AIC expected 246.02262441224). MSE/MAE/MAPE inputs match Test_MSE/Test_MAE/Test_MAPE exactly. Statistical-test inputs: Normal(100,15) quantiles at i/31 for i=1..30.",
   "datasets": {
     "obs_4":    [2.5, 0.0, 2.1, 1.4],
@@ -56,7 +56,7 @@
       "function": "PBIAS",
       "observed_dataset": "obs_8",
       "modeled_dataset": "mod_8",
-      "assertions": [{ "expected": 2.777778, "mode": "abs", "tol": 1e-5 }]
+      "assertions": [{ "expected": -2.7777777777777786, "mode": "abs", "tol": 1e-5 }]
     },
     {
       "name": "RSR_basic",

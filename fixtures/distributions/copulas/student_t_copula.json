@@ -14,7 +14,7 @@
       "construct": {"theta": 0.5, "df": 5},
       "assertions": [
         {"method": "pdf", "args": [0.3, 0.7], "expected": 0.8398231144607985, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"},
-        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.26253323905272935, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"}
+        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.26251475305698774, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"}
       ]
     },
     {
@@ -22,7 +22,7 @@
       "construct": {"theta": -0.5, "df": 5},
       "assertions": [
         {"method": "pdf", "args": [0.3, 0.7], "expected": 1.386697516318621, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"},
-        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.14108391720144595, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"}
+        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.14107388909028473, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"}
       ]
     },
     {
@@ -30,7 +30,7 @@
       "construct": {"theta": 0.0, "df": 5},
       "assertions": [
         {"method": "pdf", "args": [0.3, 0.7], "expected": 1.052129443164789, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"},
-        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.2066315484199631, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"}
+        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.20661650066965034, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"}
       ]
     },
     {
@@ -38,7 +38,7 @@
       "construct": {"theta": 0.9, "df": 3},
       "assertions": [
         {"method": "pdf", "args": [0.3, 0.7], "expected": 0.2140352713581589, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"},
-        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.2963926834682678, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"}
+        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.29637230991788832, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"}
       ]
     },
     {
@@ -46,7 +46,7 @@
       "construct": {"theta": -0.9, "df": 3},
       "assertions": [
         {"method": "pdf", "args": [0.3, 0.7], "expected": 3.1348174171130316, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"},
-        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.06090877930534064, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"}
+        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.060903316945625036, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"}
       ]
     },
     {
@@ -54,7 +54,7 @@
       "construct": {"theta": 0.3, "df": 10},
       "assertions": [
         {"method": "pdf", "args": [0.3, 0.7], "expected": 0.9344904617714851, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"},
-        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.2429567279810444, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"}
+        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.2429455807213573, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"}
       ]
     },
     {
@@ -62,7 +62,7 @@
       "construct": {"theta": 0.7, "df": 20},
       "assertions": [
         {"method": "pdf", "args": [0.3, 0.7], "expected": 0.7138717559919803, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"},
-        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.2857114012266757, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"}
+        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.28570472713516781, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"}
       ]
     },
     {
@@ -70,7 +70,7 @@
       "construct": {"theta": 0.0, "df": 100},
       "assertions": [
         {"method": "pdf", "args": [0.3, 0.7], "expected": 1.0026281020531873, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"},
-        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.20983467664646727, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"}
+        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.20983356356613969, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"}
       ]
     },
     {
@@ -78,7 +78,7 @@
       "construct": {"theta": -0.3, "df": 4},
       "assertions": [
         {"method": "pdf", "args": [0.3, 0.7], "expected": 1.231167624499454, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"},
-        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.16853467730030228, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"}
+        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.16852102620046061, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"}
       ]
     },
     {
@@ -86,7 +86,7 @@
       "construct": {"theta": 0.99, "df": 2.5},
       "assertions": [
         {"method": "pdf", "args": [0.3, 0.7], "expected": 0.006756450789328219, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"},
-        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.29992353493123103, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump"}
+        {"method": "cdf", "args": [0.3, 0.7], "expected": 0.29990501118228274, "mode": "abs", "tol": 1e-08, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"}
       ]
     },
     {
@@ -210,10 +210,10 @@
       "note": "The two joint exceedance probabilities off the same theta pdf_cdf_rho0.5_nu5 pins: OR = 1 - CDF(u, v) (either variate exceeds), AND = 1 - u - v + CDF(u, v) (both do). See BivariateCopula.cs.",
       "construct": {"theta": 0.5, "df": 5},
       "assertions": [
-        {"method": "or_exceedance",  "args": [0.2, 0.8], "expected": 0.8132882458005388, "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump"},
-        {"method": "and_exceedance", "args": [0.2, 0.8], "expected": 0.18671175419946118, "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump"},
-        {"method": "or_exceedance",  "args": [0.9, 0.9], "expected": 0.16268075473729215, "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump"},
-        {"method": "and_exceedance", "args": [0.9, 0.9], "expected": 0.0373192452627078, "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump"}
+        {"method": "or_exceedance",  "args": [0.2, 0.8], "expected": 0.81329387914073537, "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"},
+        {"method": "and_exceedance", "args": [0.2, 0.8], "expected": 0.18670612085926458, "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"},
+        {"method": "or_exceedance",  "args": [0.9, 0.9], "expected": 0.16272061876267063, "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"},
+        {"method": "and_exceedance", "args": [0.9, 0.9], "expected": 0.037279381237329323, "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"}
       ]
     },
     {

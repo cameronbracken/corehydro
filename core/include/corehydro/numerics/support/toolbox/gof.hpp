@@ -1,10 +1,11 @@
 // corehydro ADDITION -- toolbox group header, no upstream C# counterpart.
 //
 // Holds the `gof` group's dispatch arm: information criteria (aic/aicc/bic), distribution-backed
-// tests (ks/ad/chi_squared/rmse_dist) built off a model spec via options_model, classification
-// metrics, and the continuous simulated-vs-observed metrics (rmse/mse/mae/... and the combined
-// "metrics" call). Includes toolbox/common.hpp, which defines the shared
-// ToolboxResult/data_at/scalar helpers used here.
+// tests (ks/ad/chi_squared/rmse_dist) built off a model spec via options_model, column-wise
+// Uniform(0, 1) KS/AD tests (column_ks_uniform/column_ad_uniform), classification metrics, and
+// the continuous simulated-vs-observed metrics (rmse/mse/mae/... and the combined "metrics"
+// call). Includes toolbox/common.hpp, which defines the shared ToolboxResult/data_at/scalar
+// helpers used here.
 #pragma once
 
 #include <algorithm>
@@ -55,10 +56,36 @@ inline ToolboxResult run_gof(const std::string& method,
         return r;
     }
 
+    // Column-wise KS and AD statistics against Uniform(0, 1) over ascending columns in [0, 1].
+    if (method == "column_ks_uniform" || method == "column_ad_uniform") {
+        if (!options.contains("rows") || !options.contains("cols"))
+            throw std::runtime_error("toolbox method 'gof." + method +
+                                     "' needs 'rows' and 'cols' options");
+        int rows = options.at("rows").as_int();
+        int cols = options.at("cols").as_int();
+        if (rows < 0 || cols < 0)
+            throw std::invalid_argument("toolbox method 'gof." + method +
+                                        "' matrix dimensions must be non-negative");
+        const std::vector<double>& flat = data_at(data, 0, "gof", method);
+        const std::size_t ur = static_cast<std::size_t>(rows);
+        const std::size_t uc = static_cast<std::size_t>(cols);
+        ToolboxResult r;
+        r.values = method == "column_ks_uniform"
+                       ? GOF::column_kolmogorov_smirnov_uniform(flat, ur, uc)
+                       : GOF::column_anderson_darling_uniform(flat, ur, uc);
+        return r;
+    }
+
     // Distribution-backed methods: one series plus a model spec.
     if (method == "ks" || method == "ad" || method == "chi_squared" || method == "rmse_dist") {
-        std::vector<double> obs = data_at(data, 0, "gof", method);
         std::unique_ptr<distributions::UnivariateDistributionBase> m = options_model(options, method);
+        if (method == "ks" || method == "ad") {
+            const std::vector<double>& obs = data_at(data, 0, "gof", method);
+            bool data_is_sorted = options.value_or("data_is_sorted", false);
+            return scalar(method == "ks" ? GOF::kolmogorov_smirnov(obs, *m, data_is_sorted)
+                                         : GOF::anderson_darling(obs, *m, data_is_sorted));
+        }
+        std::vector<double> obs = data_at(data, 0, "gof", method);
         if (method == "rmse_dist" && data.size() > 1) {
             const std::vector<double>& pp = data[1];
             if (obs.size() != pp.size())
@@ -79,8 +106,6 @@ inline ToolboxResult run_gof(const std::string& method,
             return scalar(GOF::rmse(sorted_obs, sorted_pp, *m));
         }
         std::sort(obs.begin(), obs.end(), corehydro::numerics::nan_safe_less);  // ascending input
-        if (method == "ks") return scalar(GOF::kolmogorov_smirnov(obs, *m));
-        if (method == "ad") return scalar(GOF::anderson_darling(obs, *m));
         if (method == "chi_squared") return scalar(GOF::chi_squared(obs, *m));
         return scalar(GOF::rmse(obs, *m));
     }

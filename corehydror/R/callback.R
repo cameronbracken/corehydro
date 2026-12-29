@@ -214,8 +214,13 @@ root_find_system <- function(f, jacobian, first_guess, tolerance = NULL, max_ite
 #' @param steps the number of integration steps for `method` `"simpsons_fixed"`,
 #'   `"trapezoidal_fixed"`, or `"midpoint"` alone. `NULL`, the default, leaves the ported static's
 #'   own default (2) in force.
-#' @param min_depth,max_depth the recursion-depth bounds for `method = "adaptive_simpsons"` alone.
-#'   `NULL`, the default, leaves the ported class's own defaults (0 and 100) in force.
+#' @param min_depth,max_depth the recursion-depth bounds for `method = "gauss_kronrod"` and
+#'   `method = "adaptive_simpsons"` alone. `NULL`, the default, leaves the ported class's own
+#'   defaults (0 and 100) in force.
+#' @param agk_method the subdivision algorithm for `method = "gauss_kronrod"` alone:
+#'   `"local_bisection"` (or `"recursive"`) or `"qags"` (global adaptive subdivision with
+#'   Wynn's epsilon extrapolation). `NULL`, the default, leaves the ported class's default in
+#'   force.
 #' @return the integral, a single number, carrying three attributes: `status`, one of `"Success"`,
 #'   `"MaximumFunctionEvaluationsReached"`, `"MaximumIterationsReached"`, `"Failure"` or `"None"`
 #'   for the five adaptive methods (always `"Success"` for the five fixed-rule methods, which have
@@ -239,7 +244,7 @@ quadrature <- function(f, lower, upper,
                                   "midpoint"),
                        absolute_tolerance = NULL, relative_tolerance = NULL,
                        max_function_evaluations = NULL, steps = NULL,
-                       min_depth = NULL, max_depth = NULL) {
+                       min_depth = NULL, max_depth = NULL, agk_method = NULL) {
   method <- match.arg(method)
   callback_check_fn(f)
   if (!is.numeric(lower) || length(lower) != 1L || !is.finite(lower) ||
@@ -299,9 +304,17 @@ quadrature <- function(f, lower, upper,
     }
     opts$steps <- as.integer(steps)
   }
+  if (!is.null(agk_method)) {
+    if (!identical(method, "gauss_kronrod")) {
+      stop("`agk_method` only applies to method = \"gauss_kronrod\"", call. = FALSE)
+    }
+    opts$agk_method <- check_choice(agk_method, c("local_bisection", "recursive", "qags"),
+                                    "agk_method")
+  }
   if (!is.null(min_depth) || !is.null(max_depth)) {
-    if (!identical(method, "adaptive_simpsons")) {
-      stop("`min_depth`/`max_depth` only apply to method = \"adaptive_simpsons\"", call. = FALSE)
+    if (!method %in% c("gauss_kronrod", "adaptive_simpsons")) {
+      stop("`min_depth`/`max_depth` only apply to method = \"gauss_kronrod\" or ",
+           "\"adaptive_simpsons\"", call. = FALSE)
     }
     if (!is.null(min_depth)) {
       if (!is.numeric(min_depth) || length(min_depth) != 1L || min_depth < 0) {
@@ -663,10 +676,9 @@ quadrature_nd <- function(f, min, max,
   }
   opts$use_sobol <- use_sobol
   # Miser and Vegas unconditionally construct a SobolSequence over `dimension`, regardless of
-  # `use_sobol` (see numerics/support/callback/math.hpp's SOBOL PATH note), so the path is
-  # resolved and supplied whenever `dimension > 1` and `method` is one of the two, exactly as
-  # sobol_sequence() above resolves its own.
-  if (method %in% c("miser", "vegas") && dimension > 1L) {
+  # `use_sobol`, and MonteCarloIntegration constructs one when `use_sobol` is TRUE (Numerics
+  # v2.3.0), so resolve the direction-numbers path whenever `dimension > 1` and either holds.
+  if ((method %in% c("miser", "vegas") || isTRUE(use_sobol)) && dimension > 1L) {
     path <- system.file("extdata", "new-joe-kuo-6.21201", package = "corehydror")
     if (!nzchar(path)) {
       stop("direction-numbers file not found in corehydror inst/extdata", call. = FALSE)
@@ -1212,7 +1224,8 @@ mcmc_posterior <- function(
 #'   average), `lower`, `upper`, `standard_error`, `mean` (the mean over valid replicates, so
 #'   `mean - estimate` is the bias estimate) and `valid_count`; the same first three for the fitted
 #'   parameters as `parameter_estimate`, `parameter_lower` and `parameter_upper`; and
-#'   `replicates`, `failed_replicates`, `alpha`, `ci_method` and `run_type`. A pivotal run adds
+#'   `replicates`, `failed_replicates`, `failed_attempts`, `alpha`, `ci_method` and `run_type`.
+#'   A pivotal run adds
 #'   `pivotal_diagnostics` (a list of the six replicate counts) and the raw block: `raw_estimate`,
 #'   `raw_lower`, `raw_upper`, `raw_standard_error`, `raw_mean`, `raw_valid_count`,
 #'   `raw_parameter_estimate`, `raw_parameter_lower` and `raw_parameter_upper`.
@@ -1687,6 +1700,7 @@ bootstrap_unflatten <- function(res, ci_method, run_type = "regular") {
     parameter_upper = block("parameter_upper", n_params),
     replicates = as.integer(by_name("replicates")),
     failed_replicates = as.integer(by_name("failed_replicates")),
+    failed_attempts = as.integer(by_name("failed_attempts")),
     alpha = by_name("alpha"),
     ci_method = ci_method,
     run_type = run_type

@@ -1,11 +1,16 @@
-// ported from: Numerics/Distributions/Univariate/GeneralizedPareto.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/GeneralizedPareto.cs @ f97fb00
 //
-// Generalized Pareto distribution: parameters ξ (location), α (scale), κ (shape).
+// Generalized Pareto distribution: parameters xi (location), alpha (scale), kappa (shape).
 // Mirrors the C# source method-for-method. The IBootstrappable and WPF helpers are not
 // ported (desktop / uncertainty-analysis concerns).
-// κ→0 limit branch: exponential distribution on [ξ, ∞).
-// κ > 0: bounded above at ξ + α/κ.
-// κ < 0: heavy tail, unbounded above.
+// kappa->0 limit branch: exponential distribution on [xi, inf).
+// kappa > 0: bounded above at xi + alpha/kappa.
+// kappa < 0: heavy tail, unbounded above.
+// v2.3.0 sync (@ f97fb00): implements IFixedParameterEstimation, adds static
+// from_poisson_generalized_extreme_value, known-location mle(sample, location), smooth
+// direct_method_of_moments + parameters_from_moments/moments_from_parameters, extended
+// solve_for_kappa bracket [1/3, 250] with 1e-15 / kMinimumRelativeTolerance Brent solve,
+// and closed-form survival-space inverse_ccdf().
 #pragma once
 #include <string>
 #include <cmath>
@@ -14,7 +19,7 @@
 #include <vector>
 
 #include "corehydro/numerics/data/statistics.hpp"
-#include "corehydro/numerics/distributions/base/i_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_fixed_parameter_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_linear_moment_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_standard_error.hpp"
@@ -28,14 +33,53 @@
 namespace corehydro::numerics::distributions {
 
 class GeneralizedPareto : public UnivariateDistributionBase,
-                          public IEstimation,
+                          public IFixedParameterEstimation,
                           public ILinearMomentEstimation,
                           public IMaximumLikelihoodEstimation,
                           public IStandardError {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     GeneralizedPareto() { set_parameters(100.0, 10.0, 0.0); }
     GeneralizedPareto(double location, double scale, double shape) {
         set_parameters(location, scale, shape);
+    }
+
+    // Creates the GPD of threshold exceedances whose Poisson annual count (rate) gives a
+    // stated GEV annual maximum (location, scale, shape). Inverse of
+    // GeneralizedExtremeValue::from_poisson_generalized_pareto.
+    static GeneralizedPareto from_poisson_generalized_extreme_value(double rate, double location,
+                                                                    double scale, double shape) {
+        if (!is_finite(rate) || rate <= 0.0)
+            throw std::out_of_range("The Poisson rate must be positive and finite.");
+        if (!is_finite(location))
+            throw std::out_of_range("The location parameter xi must be a number.");
+        if (!is_finite(scale) || scale <= 0.0)
+            throw std::out_of_range("The scale parameter alpha must be positive.");
+        if (!is_finite(shape))
+            throw std::out_of_range("The shape parameter kappa must be a number.");
+
+        const double log_rate = std::log(rate);
+        double gpd_location = 0.0;
+        double gpd_scale = 0.0;
+        if (shape == 0.0) {
+            gpd_location = location - scale * log_rate;
+            gpd_scale = scale;
+        } else {
+            gpd_location = location - scale * (corehydro::numerics::expm1(shape * log_rate) / shape);
+            gpd_scale = scale * std::pow(rate, shape);
+        }
+        if (!is_finite(gpd_location) || !is_finite(gpd_scale) || gpd_scale <= 0.0)
+            throw std::out_of_range(
+                "The rate and shape give a GPD location or scale outside the range of a double.");
+        return GeneralizedPareto(gpd_location, gpd_scale, shape);
     }
 
     double xi() const { return xi_; }
@@ -127,10 +171,10 @@ class GeneralizedPareto : public UnivariateDistributionBase,
         return std::isnan(value) ? -kInf : value;
     }
 
-    double cdf(double x) const override { return -std::expm1(log_ccdf(x)); }
+    double cdf(double x) const override { return -corehydro::numerics::expm1(log_ccdf(x)); }
 
     double log_cdf(double x) const override {
-        return distribution_numerics::log1m_exp(log_ccdf(x));
+        return corehydro::numerics::log1mexp(log_ccdf(x));
     }
 
     double ccdf(double x) const override { return std::exp(log_ccdf(x)); }
@@ -147,19 +191,22 @@ class GeneralizedPareto : public UnivariateDistributionBase,
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
-        const double logarithm = std::log1p(-probability);
-        const double product = kappa_ * logarithm;
-        const double unit_quantile =
-            product == -kInf ? 1.0 / kappa_
-                             : distribution_numerics::scaled_exprel_product(
-                                   1.0, -logarithm, product);
-        const double displacement =
-            product == -kInf ? alpha_ / kappa_
-                             : distribution_numerics::scaled_exprel_product(
-                                   alpha_, -logarithm, product);
-        return std::isinf(displacement) && std::isfinite(unit_quantile)
-                   ? alpha_ * (xi_ / alpha_ + unit_quantile)
-                   : xi_ + displacement;
+        if (!parameters_valid_) throw std::out_of_range("GeneralizedPareto: invalid parameters");
+        return quantile_from_log_survival(corehydro::numerics::log1p(-probability));
+    }
+
+    double inverse_ccdf(double probability) const override {
+        if (!(probability >= 0.0 && probability <= 1.0))
+            throw std::out_of_range("probability must be between 0 and 1");
+        if (probability == 0.0) return maximum();
+        if (probability == 1.0) return minimum();
+        if (!parameters_valid_) throw std::out_of_range("GeneralizedPareto: invalid parameters");
+        const double logarithm = -std::log(probability);
+        const double quantile =
+            kappa_ == 0.0
+                ? xi_ + alpha_ * logarithm
+                : xi_ + alpha_ * (corehydro::numerics::expm1(-kappa_ * logarithm) / -kappa_);
+        return is_finite(quantile) ? quantile : quantile_from_log_survival(-logarithm);
     }
 
     // --- Parameter display names (X1; C# GeneralizedPareto.cs ParametersToString col0 +
@@ -298,32 +345,73 @@ class GeneralizedPareto : public UnivariateDistributionBase,
         }
     }
 
-    // Solve for the shape κ given a skewness coefficient using Brent's method.
+    // IFixedParameterEstimation: supports no fixed parameters (any method) or fixed location
+    // with MaximumLikelihood. Mirrors GeneralizedPareto.Estimate(sample, method, fixed).
+    void estimate(const std::vector<double>& sample, ParameterEstimationMethod method,
+                  const std::vector<double>& fixed_parameters) override {
+        if (static_cast<int>(fixed_parameters.size()) != number_of_parameters())
+            throw std::invalid_argument("One entry per parameter {xi, alpha, kappa} is required.");
+        for (double v : fixed_parameters) {
+            if (std::isinf(v))
+                throw std::invalid_argument(
+                    "A fixed parameter must be finite; NaN marks a parameter to estimate.");
+        }
+        const bool location_fixed = !std::isnan(fixed_parameters[0]);
+        const bool scale_fixed = !std::isnan(fixed_parameters[1]);
+        const bool shape_fixed = !std::isnan(fixed_parameters[2]);
+        if (!location_fixed && !scale_fixed && !shape_fixed) {
+            estimate(sample, method);
+            return;
+        }
+        if (location_fixed && !scale_fixed && !shape_fixed &&
+            method == ParameterEstimationMethod::MaximumLikelihood) {
+            set_parameters(known_location_mle(sample, fixed_parameters[0]));
+            return;
+        }
+        throw std::logic_error(
+            "The generalized Pareto distribution supports a fixed location with maximum "
+            "likelihood only.");
+    }
+
+    // Solve for the shape kappa given a skewness coefficient using Brent's method.
+    // Covers [-1/3, 1/3] for skew >= skewness(1/3) and [1/3, 250] for lower/negative skews
+    // down to -10; returns NaN for |skew| >= 10.
     double solve_for_kappa(double skew) const {
         if (std::fabs(skew) < 10.0) {
+            auto skewness_fn = [](double x) {
+                return 2.0 * (1.0 - x) * std::sqrt(1.0 + 2.0 * x) / (1.0 + 3.0 * x);
+            };
+            constexpr double third = 1.0 / 3.0;
+            if (skew >= skewness_fn(third))
+                return math::rootfinding::solve(
+                    [skew, skewness_fn](double x) { return skewness_fn(x) - skew; }, -third,
+                    third, 1e-15, math::rootfinding::kMinimumRelativeTolerance);
             return math::rootfinding::solve(
-                [skew](double x) {
-                    double k = 2.0 * (1.0 - x) * std::sqrt(1.0 + 2.0 * x) / (1.0 + 3.0 * x);
-                    return k - skew;
-                },
-                -(1.0 / 3.0), 1.0 / 3.0);
+                [skew, skewness_fn](double x) { return skewness_fn(x) - skew; }, third, 250.0,
+                1e-15, math::rootfinding::kMinimumRelativeTolerance);
         }
         return kNaN;
     }
 
-    // Direct method of moments using product moments.
+    // Direct method of moments using product moments (smooth through kappa = 0).
     std::vector<double> direct_method_of_moments(const std::vector<double>& moments) const {
-        double k = solve_for_kappa(moments[2]);
-        double a, x;
-        if (std::fabs(k) <= kNearZero) {
-            x = moments[0] - moments[1];
-            a = moments[1];
-        } else {
-            a = std::sqrt(moments[1] * moments[1] * std::pow(1.0 + k, 2.0) *
-                          (1.0 + 2.0 * k));
-            x = moments[0] - a / (1.0 + k);
-        }
+        const double k = solve_for_kappa(moments[2]);
+        const double a =
+            std::sqrt(moments[1] * moments[1] * std::pow(1.0 + k, 2.0) * (1.0 + 2.0 * k));
+        const double x = moments[0] - a / (1.0 + k);
         return {x, a, k};
+    }
+
+    std::vector<double> parameters_from_moments(const std::vector<double>& moments) const {
+        return direct_method_of_moments(moments);
+    }
+
+    std::vector<double> moments_from_parameters(const std::vector<double>& parameters) const {
+        if (static_cast<int>(parameters.size()) != number_of_parameters() ||
+            !validate(parameters[0], parameters[1], parameters[2]))
+            throw std::out_of_range("GeneralizedPareto: invalid parameters");
+        GeneralizedPareto dist(parameters[0], parameters[1], parameters[2]);
+        return {dist.mean(), dist.standard_deviation(), dist.skewness(), dist.kurtosis()};
     }
 
     std::vector<double> parameters_from_linear_moments(
@@ -390,7 +478,77 @@ class GeneralizedPareto : public UnivariateDistributionBase,
         return {xi_fixed, best[0], best[1]};
     }
 
+    // Known-location MLE for peaks-over-threshold exceedances (mirrors
+    // GeneralizedPareto.MLE(IList<double>, double) @ f97fb00).
+    std::vector<double> mle(const std::vector<double>& sample, double location) const {
+        return known_location_mle(sample, location);
+    }
+
    private:
+    static std::vector<double> known_location_mle(const std::vector<double>& sample,
+                                                  double location) {
+        if (!is_finite(location))
+            throw std::out_of_range("The location must be finite.");
+        if (sample.size() < 2)
+            throw std::out_of_range("At least two observations are required.");
+        double excess_sum = 0.0;
+        bool distinct = false;
+        for (double v : sample) {
+            distinct = distinct || (v != sample[0]);
+            if (!is_finite(v)) throw std::out_of_range("Observations must be finite.");
+            if (v < location)
+                throw std::out_of_range("Every observation must be at or above the location.");
+            excess_sum += v - location;
+        }
+        if (!distinct) throw std::out_of_range("A constant sample cannot be fitted.");
+        const double mean_excess = excess_sum / static_cast<double>(sample.size());
+
+        auto log_lh = [&sample, location](const std::vector<double>& x) {
+            GeneralizedPareto g;
+            g.set_parameters(location, x[0], x[1]);
+            return g.log_likelihood(sample);
+        };
+
+        // Start from known-location L-moment estimate, falling back to exponential estimate.
+        const auto moments = data::linear_moments(sample);
+        double kappa0 = (moments[0] - location) / moments[1] - 2.0;
+        double alpha0 = (1.0 + kappa0) * (moments[0] - location);
+        bool feasible = is_finite(kappa0) && is_finite(alpha0) && alpha0 > 0.0 &&
+                        kappa0 > -10.0 && kappa0 < 10.0;
+        if (feasible && !is_finite(log_lh({alpha0, kappa0}))) feasible = false;
+        if (!feasible) {
+            kappa0 = 0.0;
+            alpha0 = mean_excess;
+        }
+
+        const std::vector<double> initials = {alpha0, kappa0};
+        const std::vector<double> lowers = {kDoubleMachineEpsilon, -10.0};
+        const std::vector<double> uppers = {
+            std::pow(10.0, std::ceil(std::log10(alpha0) + 1.0)), 10.0};
+        if (!(alpha0 >= lowers[0] && uppers[0] > lowers[0]))
+            throw std::out_of_range(
+                "The excesses over the location are too small to fit: the starting scale or its "
+                "upper bound is below the lower scale bound (machine epsilon).");
+        math::optimization::NelderMead solver(log_lh, 2, initials, lowers, uppers);
+        solver.maximize();
+        const auto best = solver.best_parameters();
+        return {location, best[0], best[1]};
+    }
+
+    double quantile_from_log_survival(double logarithm) const {
+        const double product = kappa_ * logarithm;
+        const double unit_quantile =
+            product == -kInf ? 1.0 / kappa_
+                             : distribution_numerics::scaled_exprel_product(
+                                   1.0, -logarithm, product);
+        const double displacement =
+            product == -kInf ? alpha_ / kappa_
+                             : distribution_numerics::scaled_exprel_product(
+                                   alpha_, -logarithm, product);
+        return std::isinf(displacement) && std::isfinite(unit_quantile)
+                   ? alpha_ * (xi_ / alpha_ + unit_quantile)
+                   : xi_ + displacement;
+    }
     distribution_numerics::Constraints legacy_parameter_constraints(
         const std::vector<double>& sample) const {
         auto all_initials = parameters_from_linear_moments(data::linear_moments(sample));

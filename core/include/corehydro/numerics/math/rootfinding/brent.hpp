@@ -1,6 +1,7 @@
-// ported from: Numerics/Mathematics/Root Finding/Brent.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Root Finding/Brent.cs @ f97fb00
 //
-// Brent's method for root finding (Sprott, "Numerical Recipes ... in Basic", 1991).
+// Brent's method for root finding -- literal port of SciPy's brentq.c (Brent 1973;
+// Virtanen et al. 2020), matching Numerics.Mathematics.RootFinding.Brent at f97fb00.
 #pragma once
 #include <cmath>
 #include <functional>
@@ -24,88 +25,118 @@ inline double sign(double a, double b) {
 inline constexpr double kDefaultTolerance = 1E-8;
 inline constexpr int kDefaultMaxIterations = 1000;
 
+// Smallest relative tolerance accepted by solve (4 * 2^-52, SciPy brentq default rtol).
+inline constexpr double kMinimumRelativeTolerance = 8.8817841970012523E-16;
+
+inline double solve(const std::function<double(double)>& f, double lower_bound,
+                    double upper_bound, double absolute_tolerance, double relative_tolerance,
+                    int max_iterations = kDefaultMaxIterations, bool report_failure = true) {
+    // validate inputs
+    if (upper_bound < lower_bound) {
+        throw std::out_of_range("The upper bound (b) cannot be less than the lower bound (a).");
+    }
+    if (!(absolute_tolerance >= 0.0)) {
+        throw std::out_of_range("The absolute tolerance must be non-negative.");
+    }
+    if (!(relative_tolerance >= kMinimumRelativeTolerance)) {
+        throw std::out_of_range(
+            "The relative tolerance must be at least 4 times the machine epsilon "
+            "(8.881784197001252E-16).");
+    }
+
+    double xpre = lower_bound, xcur = upper_bound;
+    double xblk = 0.0, fpre, fcur, fblk = 0.0, spre = 0.0, scur = 0.0, sbis;
+    // The tolerance is 2 * delta.
+    double delta;
+    double stry, dpre, dblk;
+
+    fpre = f(xpre);
+    fcur = f(xcur);
+    if (fpre == 0.0) return xpre;
+    if (fcur == 0.0) return xcur;
+    // brentq.c rejects equal sign bits; this test agrees with it for every non-NaN pair and
+    // lets a NaN at a bound through.
+    if ((fpre > 0.0 && fcur > 0.0) || (fpre < 0.0 && fcur < 0.0)) {
+        throw std::invalid_argument("Brent's method failed because the root is not bracketed.");
+    }
+
+    for (int i = 0; i < max_iterations; ++i) {
+        if (fpre != 0.0 && fcur != 0.0 && std::signbit(fpre) != std::signbit(fcur)) {
+            xblk = xpre;
+            fblk = fpre;
+            spre = scur = xcur - xpre;
+        }
+        if (std::fabs(fblk) < std::fabs(fcur)) {
+            xpre = xcur;
+            xcur = xblk;
+            xblk = xpre;
+
+            fpre = fcur;
+            fcur = fblk;
+            fblk = fpre;
+        }
+
+        delta = (absolute_tolerance + relative_tolerance * std::fabs(xcur)) / 2.0;
+        sbis = (xblk - xcur) / 2.0;
+        if (fcur == 0.0 || std::fabs(sbis) < delta) {
+            return xcur;
+        }
+
+        if (std::fabs(spre) > delta && std::fabs(fcur) < std::fabs(fpre)) {
+            if (xpre == xblk) {
+                // Interpolate.
+                stry = -fcur * (xcur - xpre) / (fcur - fpre);
+            } else {
+                // Extrapolate.
+                dpre = (fpre - fcur) / (xpre - xcur);
+                dblk = (fblk - fcur) / (xblk - xcur);
+                stry = -fcur * (fblk * dblk - fpre * dpre) / (dblk * dpre * (fblk - fpre));
+            }
+            double bisection_bound = 3.0 * std::fabs(sbis) - delta;
+            if (2.0 * std::fabs(stry) <
+                (std::fabs(spre) < bisection_bound ? std::fabs(spre) : bisection_bound)) {
+                // Good short step.
+                spre = scur;
+                scur = stry;
+            } else {
+                // Bisect.
+                spre = sbis;
+                scur = sbis;
+            }
+        } else {
+            // Bisect.
+            spre = sbis;
+            scur = sbis;
+        }
+
+        xpre = xcur;
+        fpre = fcur;
+        if (std::fabs(scur) > delta)
+            xcur += scur;
+        else
+            xcur += (sbis > 0.0 ? delta : -delta);
+
+        fcur = f(xcur);
+    }
+
+    if (report_failure) {
+        throw std::invalid_argument("Brent's method failed to find root.");
+    }
+    return xcur;
+}
+
 inline double solve(const std::function<double(double)>& f, double lower_bound,
                     double upper_bound, double tolerance = kDefaultTolerance,
                     int max_iterations = kDefaultMaxIterations, bool report_failure = true) {
-    if (upper_bound < lower_bound)
-        throw std::out_of_range("upper bound cannot be less than the lower bound");
-
-    bool solution_found = false;
-    const double EPS = kDoubleMachineEpsilon;
-    double a = lower_bound, b = upper_bound, c = upper_bound, d = 0, e = 0;
-    double fa = f(a), fb = f(b), fc, p, q, r, s, tol1, xm, root = 0;
-
-    if ((fa > 0.0 && fb > 0.0) || (fa < 0.0 && fb < 0.0))
-        throw std::invalid_argument("Brent's method failed because the root is not bracketed.");
-    fc = fb;
-
-    for (int i = 1; i <= max_iterations; ++i) {
-        if ((fb > 0.0 && fc > 0.0) || (fb < 0.0 && fc < 0.0)) {
-            c = a;
-            fc = fa;
-            e = d = b - a;
-        }
-        if (std::fabs(fc) < std::fabs(fb)) {
-            a = b;
-            b = c;
-            c = a;
-            fa = fb;
-            fb = fc;
-            fc = fa;
-        }
-        tol1 = 2.0 * EPS * std::fabs(b) + 0.5 * tolerance;
-        xm = 0.5 * (c - b);
-
-        if (std::fabs(xm) <= tol1 || fb == 0.0) {
-            root = b;
-            solution_found = true;
-            break;
-        }
-        if (std::fabs(e) >= tol1 && std::fabs(fa) > std::fabs(fb)) {
-            s = fb / fa;
-            if (a == c) {
-                p = 2.0 * xm * s;
-                q = 1.0 - s;
-            } else {
-                q = fa / fc;
-                r = fb / fc;
-                p = s * (2.0 * xm * q * (q - r) - (b - a) * (r - 1.0));
-                q = (q - 1.0) * (r - 1.0) * (s - 1.0);
-            }
-            if (p > 0.0) q = -q;
-            p = std::fabs(p);
-            double min1 = 3.0 * xm * q - std::fabs(tol1 * q);
-            double min2 = std::fabs(e * q);
-            if (2.0 * p < (min1 < min2 ? min1 : min2)) {
-                e = d;
-                d = p / q;
-            } else {
-                d = xm;
-                e = d;
-            }
-        } else {
-            d = xm;
-            e = d;
-        }
-        a = b;
-        fa = fb;
-        if (std::fabs(d) > tol1)
-            b += d;
-        else
-            b += sign(tol1, xm);
-        fb = f(b);
-    }
-
-    if (!solution_found && report_failure)
-        throw std::runtime_error("Brent's method failed to find root.");
-    return solution_found ? root : b;
+    return solve(f, lower_bound, upper_bound, tolerance, kMinimumRelativeTolerance, max_iterations,
+                 report_failure);
 }
 
-// Bracket the root by expanding outward (mirrors Brent.Bracket @ 7e8e8d1).
+// Bracket the root by expanding outward (mirrors Brent.Bracket @ f97fb00).
 inline bool bracket(const std::function<double(double)>& f, double& lower_bound,
                     double& upper_bound, double& f1, double& f2, int max_iterations = 10) {
     constexpr double kFactor = 1.6;
-    if (lower_bound == upper_bound) throw std::runtime_error("Bad initial range in bracket.");
+    if (lower_bound == upper_bound) throw std::invalid_argument("Bad initial range in bracket.");
     f1 = f(lower_bound);
     f2 = f(upper_bound);
 
@@ -119,7 +150,8 @@ inline bool bracket(const std::function<double(double)>& f, double& lower_bound,
             f2 = f(upper_bound);
         }
     }
-    return false;
+    // Test the endpoint produced by the final step as well.
+    return f1 * f2 < 0.0;
 }
 
 }  // namespace corehydro::numerics::math::rootfinding

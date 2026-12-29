@@ -1,4 +1,8 @@
-// ported from: Numerics/Distributions/Bivariate Copulas/Base/CopulaFactory.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Bivariate Copulas/Base/CopulaFactory.cs @ f97fb00
+//
+// Severance note (@ f97fb00): C# XML deserialization overloads `CreateCopula(XElement)`,
+// `CreateCopula(XElement, bool)`, and `ReadMarginal` are intentionally omitted; corehydro
+// deserializes copulas from JSON specs in `dist_spec.hpp`.
 // factory: copulas are always constructed directly by concrete type (e.g. `new
 // ClaytonCopula(...)`), the same situation univariate_distribution_factory.hpp's header
 // comment describes for UnivariateDistributionBase before that factory was added. This

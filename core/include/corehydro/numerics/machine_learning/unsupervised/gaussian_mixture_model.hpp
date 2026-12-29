@@ -1,4 +1,4 @@
-// ported from: Numerics/Machine Learning/Unsupervised/GaussianMixtureModel.cs @ 7e8e8d1
+// ported from: Numerics/Machine Learning/Unsupervised/GaussianMixtureModel.cs @ f97fb00
 //
 // Gaussian mixture model fitted by EM, initialized from k-means. Generalizes k-means clustering
 // by carrying a full covariance per component rather than only a center.
@@ -19,9 +19,9 @@
 //    the lowest component index. The normalization then OVERWRITES `LikelihoodMatrix` in place
 //    with the responsibilities the M-step reads.
 // 5. Both the initialization and the M-step floor each covariance diagonal at `1e-6 * colVar`,
-//    where `colVar` is the POPULATION variance of the whole column -- recomputed inside the `d`
-//    loop every time, an O(K*D*N) redundancy. The redundancy is harmless but the accumulation
-//    ORDER is what the oracle sees, so it is transcribed rather than hoisted.
+//    where `colVar` is the POPULATION variance of the whole column, computed once per fit in
+//    `column_variances()` and reused by every component. In `m_step()`, all `means_[k][d]` are
+//    updated BEFORE computing `sigmas_[k](d, j)` (Bishop 2006, Section 9.2.2).
 // 6. `Sigmas[k]` starts as an all-zero `Matrix(Dimension)` and the initialization only fills it
 //    when the k-means cluster has MORE THAN ONE member, so a singleton cluster reaches the first
 //    E-step carrying only the floored diagonal.
@@ -117,6 +117,7 @@ class GaussianMixtureModel {
         likelihood_matrix_.assign(static_cast<std::size_t>(x_.number_of_rows()),
                                   std::vector<double>(static_cast<std::size_t>(k_), 0.0));
         sigmas_.assign(static_cast<std::size_t>(k_), math::linalg::Matrix(dimension_));
+        column_variances_ = column_variances();
         for (int k = 0; k < k_; k++) {
             std::size_t ks = static_cast<std::size_t>(k);
             weights_[ks] = 1.0 / k_;
@@ -132,9 +133,12 @@ class GaussianMixtureModel {
                     for (int j = 0; j < dimension_; j++) {
                         double sum = 0;
                         for (int i = 0; i < x_.number_of_rows(); i++) {
-                            if (k_means.labels()[static_cast<std::size_t>(i)] == k)
-                                sum += (x_(i, d) - means_[ks][static_cast<std::size_t>(d)]) *
-                                       (x_(i, j) - means_[ks][static_cast<std::size_t>(j)]);
+                            if (k_means.labels()[static_cast<std::size_t>(i)] == k) {
+                                volatile double prod =
+                                    (x_(i, d) - means_[ks][static_cast<std::size_t>(d)]) *
+                                    (x_(i, j) - means_[ks][static_cast<std::size_t>(j)]);
+                                sum += prod;
+                            }
                         }
                         sigmas_[ks](d, j) = sum / cluster_count;
                     }
@@ -143,17 +147,9 @@ class GaussianMixtureModel {
 
             // Ensure positive-definite: floor the diagonal at a fraction of the overall data
             // variance (see transcription note 5).
-            for (int d = 0; d < dimension_; d++) {
-                double col_var = 0;
-                double col_mean = 0;
-                for (int i = 0; i < x_.number_of_rows(); i++) col_mean += x_(i, d);
-                col_mean /= x_.number_of_rows();
-                for (int i = 0; i < x_.number_of_rows(); i++)
-                    col_var += (x_(i, d) - col_mean) * (x_(i, d) - col_mean);
-                col_var /= x_.number_of_rows();
-
-                sigmas_[ks](d, d) = std::max(sigmas_[ks](d, d), 1e-6 * col_var);
-            }
+            for (int d = 0; d < dimension_; d++)
+                sigmas_[ks](d, d) =
+                    std::max(sigmas_[ks](d, d), 1e-6 * column_variances_[static_cast<std::size_t>(d)]);
         }
 
         // 2. Optimize clusters.
@@ -180,40 +176,43 @@ class GaussianMixtureModel {
    private:
     // The expectation step. Returns the log-likelihood.
     double e_step() {
+        int n = x_.number_of_rows();
         std::vector<double> log_det(static_cast<std::size_t>(k_), 0.0);
+        std::vector<math::linalg::CholeskyDecomposition> factors;
+        factors.reserve(static_cast<std::size_t>(k_));
+        std::vector<double> log_weights(static_cast<std::size_t>(k_), 0.0);
 
-        // Outer loop for computing the likelihoods.
+        // Decompose each covariance once.
         for (int k = 0; k < k_; k++) {
             std::size_t ks = static_cast<std::size_t>(k);
-            // Decompose the covariance in the outer loop.
-            math::linalg::CholeskyDecomposition cholesky = [&]() {
-                try {
-                    return math::linalg::CholeskyDecomposition(sigmas_[ks]);
-                } catch (const std::exception& e) {
-                    throw std::runtime_error("Gaussian mixture component " +
-                                             std::to_string(k + 1) +
-                                             " covariance could not be factorized: " + e.what());
-                }
-            }();
-            log_det[ks] = cholesky.log_determinant();
-            for (int i = 0; i < x_.number_of_rows(); i++) {
-                // Inner loop for likelihoods.
-                math::linalg::Vector u(dimension_);
-                for (int d = 0; d < dimension_; d++)
-                    u[d] = x_(i, d) - means_[ks][static_cast<std::size_t>(d)];
-                // Solve L*v = u.
-                math::linalg::Vector v = cholesky.forward(u);
-                double sum = 0;
-                for (int d = 0; d < dimension_; d++) sum += sqr(v[d]);
-                likelihood_matrix_[static_cast<std::size_t>(i)][ks] =
-                    -0.5 * (sum + log_det[ks]) + std::log(weights_[ks]);
+            try {
+                factors.emplace_back(sigmas_[ks]);
+            } catch (const std::exception& e) {
+                throw std::runtime_error("Gaussian mixture component " +
+                                         std::to_string(k + 1) +
+                                         " covariance could not be factorized: " + e.what());
             }
+            log_det[ks] = factors[ks].log_determinant();
+            log_weights[ks] = std::log(weights_[ks]);
         }
-        // At this point we have unnormalized logs of the likelihoods. Normalize with
-        // log-sum-exp and compute the log-likelihood.
-        double log_lh = 0;
-        for (int i = 0; i < x_.number_of_rows(); i++) {
+
+        double log_lh = 0.0;
+        math::linalg::Vector residual(dimension_);
+        for (int i = 0; i < n; i++) {
             std::size_t is = static_cast<std::size_t>(i);
+            for (int k = 0; k < k_; k++) {
+                std::size_t ks = static_cast<std::size_t>(k);
+                for (int d = 0; d < dimension_; d++)
+                    residual[d] = x_(i, d) - means_[ks][static_cast<std::size_t>(d)];
+                math::linalg::Vector v = factors[ks].forward(residual);
+                double sum = 0.0;
+                for (int d = 0; d < dimension_; d++) {
+                    volatile double sq = sqr(v[d]);
+                    sum += sq;
+                }
+                likelihood_matrix_[is][ks] = -0.5 * (sum + log_det[ks]) + log_weights[ks];
+            }
+
             // Get the maximum likelihood and its index (see transcription note 4).
             double max = std::numeric_limits<double>::lowest();
             int idx = -1;
@@ -227,61 +226,100 @@ class GaussianMixtureModel {
             labels_[is] = idx;
 
             // log-sum-exp trick begins here.
-            double sum = 0;
+            double total = 0.0;
             for (int k = 0; k < k_; k++)
-                sum += std::exp(likelihood_matrix_[is][static_cast<std::size_t>(k)] - max);
-            double tmp = max + std::log(sum);
+                total += std::exp(likelihood_matrix_[is][static_cast<std::size_t>(k)] - max);
+            double tmp = max + std::log(total);
             for (int k = 0; k < k_; k++)
                 likelihood_matrix_[is][static_cast<std::size_t>(k)] =
                     std::exp(likelihood_matrix_[is][static_cast<std::size_t>(k)] - tmp);
             log_lh += tmp;
         }
-        return log_lh - 0.5 * dimension_ * x_.number_of_rows() *
-                            std::log(2.0 * corehydro::numerics::kPi);
+        return log_lh - 0.5 * dimension_ * n * std::log(2.0 * corehydro::numerics::kPi);
     }
 
-    // The maximization step.
+    // Returns the population variance of each column of `x_`, used to floor the component
+    // covariance diagonals.
+    std::vector<double> column_variances() const {
+        int n = x_.number_of_rows();
+        std::vector<double> result(static_cast<std::size_t>(dimension_), 0.0);
+        for (int d = 0; d < dimension_; d++) {
+            double col_var = 0.0;
+            double col_mean = 0.0;
+            for (int i = 0; i < n; i++) col_mean += x_(i, d);
+            col_mean /= n;
+            for (int i = 0; i < n; i++) col_var += (x_(i, d) - col_mean) * (x_(i, d) - col_mean);
+            col_var /= n;
+            result[static_cast<std::size_t>(d)] = col_var;
+        }
+        return result;
+    }
+
+    // The maximization step. Updates ALL means_[k][d] before computing sigmas_[k](d, j),
+    // matching Bishop (2006), Section 9.2.2 and GaussianMixtureModel.cs @ f97fb00.
     void m_step() {
+        const std::vector<double>& col_var =
+            column_variances_.empty() ? (column_variances_ = column_variances()) : column_variances_;
+        int n = x_.number_of_rows();
+        std::vector<double> wgts(static_cast<std::size_t>(k_), 0.0);
         for (int k = 0; k < k_; k++) {
             std::size_t ks = static_cast<std::size_t>(k);
             double wgt = 0.0;
-            for (int i = 0; i < x_.number_of_rows(); i++)
-                wgt += likelihood_matrix_[static_cast<std::size_t>(i)][ks];
-            weights_[ks] = wgt / x_.number_of_rows();
+            for (int i = 0; i < n; i++) wgt += likelihood_matrix_[static_cast<std::size_t>(i)][ks];
+            wgts[ks] = wgt;
+            weights_[ks] = wgt / n;
+        }
+
+        // Compute all centroids first.
+        for (int k = 0; k < k_; k++) {
+            std::size_t ks = static_cast<std::size_t>(k);
+            double wgt = wgts[ks];
+            // A component with no responsibility keeps its previous parameters; updating it would
+            // divide by zero and spread NaN through the model.
             if (wgt <= 0.0) continue;
             for (int d = 0; d < dimension_; d++) {
-                // Compute centroids.
-                double sum = 0;
-                for (int i = 0; i < x_.number_of_rows(); i++)
-                    sum += likelihood_matrix_[static_cast<std::size_t>(i)][ks] * x_(i, d);
+                double sum = 0.0;
+                for (int i = 0; i < n; i++) {
+                    volatile double prod = likelihood_matrix_[static_cast<std::size_t>(i)][ks] *
+                                           x_(i, d);
+                    sum += prod;
+                }
                 means_[ks][static_cast<std::size_t>(d)] = sum / wgt;
-                // Compute covariance.
+            }
+        }
+
+        // Compute all covariances using the updated centroids.
+        for (int k = 0; k < k_; k++) {
+            std::size_t ks = static_cast<std::size_t>(k);
+            double wgt = wgts[ks];
+            if (wgt <= 0.0) continue;
+            for (int d = 0; d < dimension_; d++) {
+                double mean_d = means_[ks][static_cast<std::size_t>(d)];
                 for (int j = 0; j < dimension_; j++) {
-                    sum = 0;
-                    for (int i = 0; i < x_.number_of_rows(); i++) {
-                        sum += likelihood_matrix_[static_cast<std::size_t>(i)][ks] *
-                               (x_(i, d) - means_[ks][static_cast<std::size_t>(d)]) *
-                               (x_(i, j) - means_[ks][static_cast<std::size_t>(j)]);
+                    double mean_j = means_[ks][static_cast<std::size_t>(j)];
+                    double sum = 0.0;
+                    for (int i = 0; i < n; i++) {
+                        volatile double prod =
+                            likelihood_matrix_[static_cast<std::size_t>(i)][ks] *
+                            (x_(i, d) - mean_d) * (x_(i, j) - mean_j);
+                        sum += prod;
                     }
                     sigmas_[ks](d, j) = sum / wgt;
                 }
             }
+        }
+
+        for (int k = 0; k < k_; k++) {
+            std::size_t ks = static_cast<std::size_t>(k);
+            if (wgts[ks] <= 0.0) continue;
 
             // Floor the diagonal at a fraction of the overall data variance to prevent component
             // collapse. When a component captures very few points, its covariance can become
             // singular, causing Cholesky decomposition in the E-step to fail. This mirrors
             // sklearn's reg_covar parameter.
-            for (int d = 0; d < dimension_; d++) {
-                double col_var = 0;
-                double col_mean = 0;
-                for (int i = 0; i < x_.number_of_rows(); i++) col_mean += x_(i, d);
-                col_mean /= x_.number_of_rows();
-                for (int i = 0; i < x_.number_of_rows(); i++)
-                    col_var += (x_(i, d) - col_mean) * (x_(i, d) - col_mean);
-                col_var /= x_.number_of_rows();
-
-                sigmas_[ks](d, d) = std::max(sigmas_[ks](d, d), 1e-6 * col_var);
-            }
+            for (int d = 0; d < dimension_; d++)
+                sigmas_[ks](d, d) =
+                    std::max(sigmas_[ks](d, d), 1e-6 * col_var[static_cast<std::size_t>(d)]);
 
             sigmas_[ks] =
                 math::linalg::MatrixRegularization::make_symmetric_positive_definite(sigmas_[ks]);
@@ -296,6 +334,7 @@ class GaussianMixtureModel {
     std::vector<int> labels_;
     std::vector<double> weights_;
     std::vector<std::vector<double>> likelihood_matrix_;
+    std::vector<double> column_variances_;
     double log_likelihood_ = 0.0;
     int max_iterations_ = 1000;
     double tolerance_ = 1e-8;

@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Integration/AdaptiveSimpsonsRule.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Integration/AdaptiveSimpsonsRule.cs @ f97fb00
 //
 // Adaptive Simpson's rule: the three-point Simpson estimate over [a, b] is compared against the
 // sum of the two-panel estimate over [a, m] and [m, b]; if the two disagree by more than
@@ -38,6 +38,7 @@ class AdaptiveSimpsonsRule : public Integrator {
 
    private:
     double a_ = 0.0, b_ = 0.0, squared_error_ = 0.0;
+    int forced_acceptances_ = 0;
     std::function<double(double)> function_;
 
    public:
@@ -62,6 +63,7 @@ class AdaptiveSimpsonsRule : public Integrator {
     /// Evaluates the integral.
     void integrate() override {
         squared_error_ = 0;
+        forced_acceptances_ = 0;
         standard_error_ = 0;
         clear_results();
         validate();
@@ -84,6 +86,8 @@ class AdaptiveSimpsonsRule : public Integrator {
 
             if (function_evaluations_ >= max_function_evaluations) {
                 status_ = IntegrationStatus::MaximumFunctionEvaluationsReached;
+            } else if (forced_acceptances_ > 0) {
+                status_ = IntegrationStatus::MaximumIterationsReached;
             } else {
                 status_ = IntegrationStatus::Success;
             }
@@ -96,6 +100,7 @@ class AdaptiveSimpsonsRule : public Integrator {
     /// Evaluates the integral over user-provided stratification bins.
     void integrate(const std::vector<sampling::StratificationBin>& bins) {
         squared_error_ = 0;
+        forced_acceptances_ = 0;
         standard_error_ = 0;
         clear_results();
         validate();
@@ -124,6 +129,8 @@ class AdaptiveSimpsonsRule : public Integrator {
 
             if (function_evaluations_ >= max_function_evaluations) {
                 status_ = IntegrationStatus::MaximumFunctionEvaluationsReached;
+            } else if (forced_acceptances_ > 0) {
+                status_ = IntegrationStatus::MaximumIterationsReached;
             } else {
                 status_ = IntegrationStatus::Success;
             }
@@ -168,9 +175,15 @@ class AdaptiveSimpsonsRule : public Integrator {
             function_evaluations_ >= max_function_evaluations ||
             (function_evaluations_ >= min_function_evaluations && depth <= max_depth - min_depth &&
              (absolute_tolerance_reached || relative_tolerance_reached))) {
+            double estimate = left + right + delta;
+            if (!is_finite(estimate))
+                throw std::runtime_error(
+                    "The integrand produced a NaN or infinite estimate on an accepted interval, "
+                    "so the integral cannot be finite.");
+            if (!absolute_tolerance_reached && !relative_tolerance_reached) forced_acceptances_++;
             // Convergence is reached
             squared_error_ += delta * delta;  // Accumulate squared errors
-            return left + right + delta;
+            return estimate;
         } else {
             // Recursively subdivide the intervals and accumulate results
             double left_result = adaptive_simpsons(f, a, fa, m, fm, depth - 1, left, lm, flm, a0, b0);

@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Univariate/Geometric.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/Geometric.cs @ f97fb00
 //
 // The Geometric distribution (number of failures before first success), support {0,1,2,...}.
 // Single parameter p = probability of success. Logic mirrors the C# source method-for-method.
@@ -15,6 +15,15 @@ namespace corehydro::numerics::distributions {
 
 class Geometric : public UnivariateDistributionBase {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     Geometric() { set_parameters({0.5}); }
     explicit Geometric(double probability) { set_parameters({probability}); }
 
@@ -37,7 +46,7 @@ class Geometric : public UnivariateDistributionBase {
 
     double median() const override {
         if (p_ == 0.0) return kInf;
-        if (p_ == 1.0) return 1.0;
+        if (p_ == 1.0) return 0.0;
         // C#: Math.Ceiling(-1 / Math.Log(1-p, 2)) - 1
         return std::ceil(-1.0 / (std::log(1.0 - p_) / std::log(2.0))) - 1.0;
     }
@@ -61,27 +70,32 @@ class Geometric : public UnivariateDistributionBase {
     double maximum() const override { return kInf; }
 
     // --- Distribution functions ---
-    // PDF(k) = (1-p)^k * p
+    // PDF(k) = (1-p)^k * p for non-negative integer k, 0 elsewhere.
     double pdf(double k) const override {
+        if (!parameters_valid_) throw std::out_of_range("Geometric: invalid parameters");
         if (k < minimum() || k > maximum()) return 0.0;
+        if (k != std::floor(k) && !std::isnan(k)) return 0.0;
         return std::pow(1.0 - p_, k) * p_;
     }
 
-    // CDF(k) = 1 - (1-p)^(k+1)
+    // CDF(k) = 1 - (1-p)^(floor(k)+1)
     double cdf(double k) const override {
+        if (!parameters_valid_) throw std::out_of_range("Geometric: invalid parameters");
         if (k < minimum()) return 0.0;
         if (k >= maximum()) return 1.0;
-        return 1.0 - std::pow(1.0 - p_, k + 1.0);
+        return 1.0 - std::pow(1.0 - p_, std::floor(k) + 1.0);
     }
 
     // InverseCDF: ceiling(log_{1-p}(1-prob)) - 1
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
+        if (!parameters_valid_) throw std::out_of_range("Geometric: invalid parameters");
+        // All mass is at zero failures when every trial succeeds.
+        if (p_ == 1.0) return 0.0;
         // C#: Math.Ceiling(Math.Log(1-prob, 1-p)) - 1
-        // Math.Log(x, base) = ln(x)/ln(base)
         return std::ceil(std::log(1.0 - probability) / std::log(1.0 - p_)) - 1.0;
     }
 

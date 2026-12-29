@@ -1,9 +1,13 @@
-// ported from: Numerics/Data/Statistics/BoxCox.cs @ 2a0357a
+// ported from: Numerics/Data/Statistics/BoxCox.cs @ f97fb00
 //
-// Box-Cox power transformation: Transform / InverseTransform (scalar + list), the
-// normal-theory LogLikelihood / LogJacobian, and the BrentSearch-based FitLambda MLE.
-// Mirrors the already-ported yeo_johnson.hpp structure (same namespace, same
-// class-with-static-methods shape, same BrentSearch reuse).
+// Box-Cox power transformation: Transform / Derivative / InverseTransform (scalar + list),
+// the normal-theory LogLikelihood / LogJacobian, and the BrentSearch-based FitLambda /
+// TryFitLambda MLE. Mirrors yeo_johnson.hpp structure.
+//
+// v2.3.0 sync (@ f97fb00):
+//   - Fixed log_likelihood normal constant from `-n / 2.0 * kLogSqrt2PI` to
+//     `-n * kLogSqrt2PI` (since kLogSqrt2PI = 0.5 * log(2*pi)).
+//   - Added try_fit_lambda(values, out_lambda) and derivative(value, lambda).
 //
 // v2.1.4 hardening (upstream-sync Task 2, 2a0357a): FitLambda gained a private
 // CanFitLambda pre-check (< 2 points / non-finite / non-positive / degenerate-constant
@@ -20,9 +24,7 @@
 // so this always evaluates brent.best_parameter() against the post-fit guards below rather
 // than checking brent.Status first.
 //
-// Deviation from the plan/task text: the task list mentions a `Derivative` method, but
-// BoxCox.cs @ 2a0357a still does NOT define one (unlike YeoJohnson.cs, which does). The C#
-// source governs, so no `derivative` is ported here.
+// v2.3.0 added BoxCox.Derivative and BoxCox.TryFitLambda; both are ported below.
 #pragma once
 #include <cmath>
 #include <limits>
@@ -59,6 +61,13 @@ class BoxCox {
             return std::numeric_limits<double>::quiet_NaN();
 
         return candidate;
+    }
+
+    // Fits the transformation exponent by maximum likelihood and reports whether the fit
+    // succeeded. Sets `lambda` to the fitted exponent in [-5, 5], or NaN on failure.
+    static bool try_fit_lambda(const std::vector<double>& values, double& lambda) {
+        lambda = fit_lambda(values);
+        return !std::isnan(lambda);
     }
 
     // The log-likelihood function. The transformed observations are assumed to come from a
@@ -100,7 +109,7 @@ class BoxCox {
         if (!corehydro::numerics::is_finite(sigma) || sigma <= 0.0)
             return -std::numeric_limits<double>::infinity();
 
-        double ll = -n / 2.0 * kLogSqrt2PI - n / 2.0 * std::log(sigma * sigma) -
+        double ll = -n * kLogSqrt2PI - n / 2.0 * std::log(sigma * sigma) -
                     1.0 / (2.0 * sigma * sigma) * sse + (lambda1 - 1.0) * sum_x;
         return corehydro::numerics::is_finite(ll) ? ll : -std::numeric_limits<double>::infinity();
     }
@@ -126,6 +135,15 @@ class BoxCox {
         if (std::fabs(lambda) > 5.0) return std::numeric_limits<double>::quiet_NaN();
         if (std::fabs(lambda) < 1e-8) return std::log(value);
         return (std::pow(value, lambda) - 1.0) / lambda;
+    }
+
+    // Returns the derivative of the Box-Cox transformation with respect to the original
+    // value: x^(lambda - 1), or 1 / x where |lambda| < 1e-8; NaN if value <= 0 or |lambda| > 5.
+    static double derivative(double value, double lambda) {
+        if (value <= 0.0) return std::numeric_limits<double>::quiet_NaN();
+        if (std::fabs(lambda) > 5.0) return std::numeric_limits<double>::quiet_NaN();
+        if (std::fabs(lambda) < 1e-8) return 1.0 / value;
+        return std::pow(value, lambda - 1.0);
     }
 
     // Returns the Box-Cox transformation of each value in the list.

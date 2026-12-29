@@ -160,7 +160,9 @@ void test_kge_mod() {
 void test_pbias() {
     std::vector<double> obs = {2.5, 0.0, 2.1, 1.4, 3.2, 2.8, 1.9, 0.5};
     std::vector<double> mod = {3.0, -0.5, 2.0, 1.5, 3.0, 2.9, 2.1, 0.8};
-    CHECK_NEAR(GoodnessOfFit::pbias(obs, mod), 2.777778, 1e-5);
+    // v2.3.0 uses Moriasi et al. (2007): PBIAS = 100 * sum(obs - mod) / sum(obs) (negative on
+    // overestimation; Test_GoodnessOfFit.cs @ f97fb00).
+    CHECK_NEAR(GoodnessOfFit::pbias(obs, mod), -2.777778, 1e-5);
 }
 
 void test_rsr() {

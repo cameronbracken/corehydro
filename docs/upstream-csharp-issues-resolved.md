@@ -1,11 +1,12 @@
 # Upstream C# issues: resolved log
 
 Archive of the entries from `docs/upstream-csharp-issues.md` whose resolution is **confirmed** --
-either fixed upstream (in `Numerics` v2.1.4 / `2a0357a` or `RMC.BestFit` v2.0.0 / `c2e6192`) and
-ported, or fixed on the port side with the fix validated by the fixture suite and the dotnet
-oracle gate. Entries are preserved verbatim as they stood in the open log, in their original
-order; each carries a **Status:** bullet recording what resolved it and where the regression
-coverage lives. The July 2026 reconciliation-pass summary is kept at the end of this file.
+either fixed upstream (in `Numerics` v2.1.4 / `2a0357a`, v2.2.0 / `7e8e8d1`, or v2.3.0 /
+`f97fb00`; or `RMC.BestFit` v2.0.0 / `c2e6192` or v2.0.1 / `0d478ef`) and ported, or fixed on the
+port side with the fix validated by the fixture suite and the dotnet oracle gate. Entries are
+preserved verbatim as they stood in the open log, in their original order; each carries a
+**Status:** bullet recording what resolved it and where the regression coverage lives. The July
+2026 reconciliation-pass summary is kept near the end of this file.
 
 Open findings live in `docs/upstream-csharp-issues.md`. Code comments that reference that file for
 one of the findings below predate this split; the entry they mean is here.
@@ -2252,3 +2253,134 @@ of each entry is retained verbatim as the pre-resolution record.
 
 - **Where:** `RMC-BestFit/src/RMC.BestFit/Models/UnivariateDistribution/PointProcessModel.cs`,
   `SetAMSData()`.
+
+
+## ROBUSTNESS — NoncentralT moments use AdaptiveGaussKronrod (heavy) with no analytic fallback
+- **Status (Numerics v2.3.0 @ f97fb00, corehydro v0.16.0): RESOLVED UPSTREAM AND PORTED.** `NoncentralT.cs` (L135–236) now computes `Mean`, `StandardDeviation`, `Skewness` (for `nu > 3`), and `Kurtosis` (for `nu > 4`) in closed form via `Gamma.RatioHalf((v - 1) / 2)`, removing `CentralMoments` / `AdaptiveGaussKronrod` integration from all moment getters. Ported in `core/include/corehydro/numerics/distributions/noncentral_t.hpp`; regression coverage in `fixtures/distributions/univariate/noncentral_t_v230.json` and `core/tests/test_numerics_v230_univariate_b.cpp`.
+
+- **Where:** `Numerics/Distributions/Univariate/NoncentralT.cs`, `Skewness`/`Kurtosis` via
+  `CentralMoments`.
+- **What:** not a bug, but the moments are pure numerical integration; for large `|λ|` with small
+  `ν` the tails are heavy and integration is delicate.
+- **Port handling:** the C++ uses a composite Gauss-Legendre quadrature (documented as accurate only
+  near-symmetric until it is switched to the now-ported AGK). Only a limitation on the C++ side.
+- **Suggested action:** none for C#; noted for context.
+
+
+## COSMETIC — `Interpolater.cs` `deltaStart = Math.Min(1, ...)`
+- **Status (Numerics v2.3.0 @ f97fb00, corehydro v0.16.0): RESOLVED UPSTREAM AND PORTED.** `Numerics/Data/Interpolation/Support/Interpolater.cs` (L49) changed `Math.Min(1, ...)` to `deltaStart = Math.Max(1, (int)Math.Pow((double)Count, 0.25));`. Ported in `core/include/corehydro/numerics/data/interpolation/interpolater.hpp:54`; regression coverage in `core/tests/test_numerics_v230_timeseries_paired.cpp`.
+
+(Split out of `COSMETIC — dead variables / heritage artifacts (remaining open items)`; the harmless
+member-field-initializer bullet remains in the open log.)
+
+- `Numerics/Data/Interpolation/Support/Interpolater.cs`: `deltaStart = Math.Min(1,
+  (int)Math.Pow(Count, 0.25))` always evaluates to `1` for any `Count >= 2` (`Math.Pow(2, 0.25)`
+  already truncates to `>= 1`, and `Math.Min` caps at `1`), so the "correlated" hunt-vs-bisection
+  search heuristic's tolerance is effectively a hardcoded `1`, not scaled with the table size as
+  the formula suggests. Ported verbatim (see `core/include/corehydro/numerics/data/interpolation/interpolater.hpp`).
+  **Still open** at `7e8e8d1` (line unchanged across the v2.2.0 range).
+
+
+## PARTIALLY RESOLVED — SNIS sorts resampling by `Fitness`, not `Weight`; v2.2.0 makes tied fitness stable
+- **Status (Numerics v2.3.0 @ f97fb00, corehydro v0.16.0): RESOLVED UPSTREAM AND PORTED.** `Numerics/Sampling/MCMC/SNIS.cs` (L159–232) now sorts by normalized posterior weight (`OrderBy(x => x.Weight)`), adds the `-logPrior` importance correction for non-uniform priors without an importance distribution, tracks `MAP` on finite `Fitness`, validates finite weight normalization, and replaces unclamped `Search.Sequential` with a forward monotonic scan clamped to `Iterations - 1`. Ported in `core/include/corehydro/numerics/sampling/mcmc/snis.hpp`; regression coverage in `fixtures/callback/mcmc_v230.json`, `fixtures/sampling/mcmc/snis_v230.json`, and `core/tests/test_numerics_v230_sampling.cpp`.
+
+- **Where:** `Numerics/Sampling/MCMC/SNIS.cs`, `Sample()`:
+  `MarkovChains[0] = MarkovChains[0].OrderBy(x => x.Fitness).ToList();` and the CDF construction
+  loop immediately below it. Before v2.2.0 this was the unstable `List<T>.Sort` equivalent.
+- **What:** two related issues at the same call site.
+  1. **Sort key mismatch.** The line directly above the sort reads `// Sort list in ascending
+     order of posterior weights`, and the very next lines build a CDF by accumulating
+     `Math.Max(0.0, MarkovChains[0][i].Weight)` -- i.e. the algorithm's intent, and its
+     correctness, depend on the list being sorted by `Weight` (the just-computed normalized
+     posterior weight). The comparator actually sorts by `Fitness` (the raw, un-normalized
+     log-likelihood/importance weight computed earlier in `Sample()`). For **naive Monte Carlo**
+     (no importance distribution supplied), `Weight` and `Fitness` are numerically identical at
+     the point of the sort (`weight = logLH` with no `mvn.LogPDF` correction), so this is
+     unobservable. **With** an importance distribution (`Weight = Fitness -
+     mvn.LogPDF(parameters)`), the two orderings genuinely differ -- the CDF is still
+     mathematically valid either way (both `Sort` and the CDF loop iterate the SAME sorted list,
+     so `Search.Sequential`'s binary-search precondition -- an ascending CDF -- still holds
+     regardless of which key produced the ordering), but the specific `Output[0][i]` a given
+     `rndOut[i]` plotting position resolves to differs from what sorting by `Weight` would
+     produce.
+  2. **Sort-tie instability (resolved in v2.2.0).** Before v2.2.0, `List<T>.Sort` was an
+     unstable introspective sort. Any model
+     with a non-trivial fraction of `-Infinity`-fitness draws (common for a naive/wide-prior SNIS
+     configuration, since `LogLikelihood` easily underflows for implausible parameter draws) has
+     MANY tied elements at the bottom of the sort. An unstable sort is free to place those tied
+     elements in ANY relative order -- which specific `-Infinity` draw lands at output index 0 vs.
+     1 vs. ... is not determined by the algorithm's contract, only by the sort implementation's
+     internal pivot/partition choices.
+- **Historical evidence (reproduced against the pre-v2.2.0 C# library):** the `fixtures/sampling/mcmc/snis.json`
+  fixture's first authoring attempt anchored `chain_value` digest assertions to
+  `MarkovChains[0]` indices `[0, 1, 2, 3, 4]` (the natural "first few" choice, matching every
+  other MCMC fixture's convention). Every one of those `chain_value` assertions FAILED to
+  reproduce against this port's `std::stable_sort`-based C++ (`ctest`'s `test_fixtures`), while
+  the corresponding `chain_fitness` assertions (`-Infinity == -Infinity`, order-insensitive by
+  construction) PASSED. The `normal_short_exact` case (100 naive-Monte-Carlo draws, wide Uniform
+  priors from `Normal().GetParameterConstraints`) has 12 of 100 draws at exactly `-Infinity`
+  fitness; the `normal_rstan` case (100000 draws, `Initialize = MAP` concentrating the importance
+  distribution near the posterior mode) has only 3 of 100000. Re-anchoring the digest to the
+  UNTIED, strictly-monotonic-fitness tail (the top 5 indices of each sorted list) reproduces
+  cleanly (`normal_rstan` chain companions to ~1e-8 relative via the MAP/DE/Hessian path, per the
+  usual P3.5 tolerance policy; `normal_short_exact`'s naive-Monte-Carlo companions to ~1e-15
+  relative).
+- **Port handling:** the remaining sort-key mismatch is mirrored faithfully: `snis.hpp`'s
+  `sample()` sorts
+  by `.fitness` (not `.weight`), exactly matching the C# comparator's actual (not commented)
+  behavior, using `std::stable_sort`. Numerics v2.2.0 replaced `List<T>.Sort` with stable
+  `OrderBy(x => x.Fitness)`, so both languages now preserve original draw order within tied
+  fitness runs. The prior cross-runtime draw-index hazard is closed.
+- **Suggested C# fix:** for the remaining sort-key mismatch, either fix the comment to describe
+  what the code does (sort by
+  `Fitness`) or change the comparator to `x.Weight.CompareTo(y.Weight)` to match the comment and
+  the CDF loop's own variable name -- these are NOT equivalent when an importance distribution is
+  supplied, so this is a real behavioral choice, not just a comment fix, and should be resolved
+  with the library's intent for how the resampled `Output` list should be ordered and weighted.
+
+
+## CONSISTENCY — `UncertainOrdinate.OrdinateValid` probes the mean while `OrdinateErrors` probes the median, so a curve can be reported invalid with no matching error message
+- **Status (Numerics v2.3.0 @ f97fb00, corehydro v0.16.0): RESOLVED UPSTREAM AND PORTED.** `Numerics/Data/Paired Data/UncertainOrdinate.cs` (L202–205, L239) switched `OrdinateErrors` to probe the mean (`GetOrdinate()`) instead of the median (`GetOrdinate(0.5d)`), matching `OrdinateValid` so every invalid pair reports a corresponding diagnostic message. Ported in `core/include/corehydro/numerics/data/paired_data/uncertain_ordinate.hpp`; regression coverage in `core/tests/test_numerics_v230_timeseries_paired.cpp`.
+
+- **v2.2.0 status:** still open. The release aligns X equality and documents this probe asymmetry but retains mean in validation and median in diagnostics.
+- **Where:** `Numerics/Data/Paired Data/UncertainOrdinate.cs` @ 2a0357a, `OrdinateValid` (line 153)
+  vs. `OrdinateErrors` (line 193).
+- **What:** both methods probe the same three points along each ordinate's Y distribution --
+  `minPercentile`, a central-tendency point, and `1 - minPercentile` -- to decide whether one ordinate
+  is a valid monotonic successor/predecessor of another. `OrdinateValid`'s central probe is the MEAN
+  (`GetOrdinate()`, no argument, line 173); `OrdinateErrors`'s is the MEDIAN (`GetOrdinate(0.5d)`,
+  line 226). For a skewed Y distribution the mean and median differ, so a pair of ordinates can fail
+  `OrdinateValid`'s mean probe (making the collection's `IsValid` false) while `OrdinateErrors`'s
+  median probe passes cleanly -- the diagnostic method silently omits the very error that made the
+  collection invalid.
+- **Evidence:** direct inspection of both methods; `minPercentile` is `0.05` when the distribution
+  type is `PertPercentile`/`PertPercentileZ`, `1e-5` otherwise, identically in both methods, so the
+  mismatch is specifically the mean-vs-median choice, not the tail percentiles.
+- **Port handling:** both probe sets are transcribed exactly as written --
+  `UncertainOrdinate::ordinate_valid` (in
+  `core/include/corehydro/numerics/data/paired_data/uncertain_ordinate.hpp`) calls `get_ordinate()`
+  (mean) at the central probe; `ordinate_errors` calls `get_ordinate(0.5)` (median) at the same
+  position. Documented in the file header as "a real, upstream mismatch, not a transcription slip."
+- **Suggested C# fix:** use the same central-tendency probe (mean or median, whichever is intended) in
+  both methods, so `GetErrors()` always explains every case where `IsValid` is false.
+
+
+## Audit pass sync candidates — `Numerics v2.3.0` (`f97fb00`) batch resolution
+- **Status (Numerics v2.3.0 @ f97fb00, corehydro v0.16.0): RESOLVED UPSTREAM AND PORTED.** All upstream bugs present at `Numerics v2.2.0` (`7e8e8d1`) and listed under `"Already fixed upstream in Numerics v2.3.0 (sync candidates)"` in `docs/upstream-csharp-issues.md` landed in corehydro `v0.16.0`, with regression coverage across `core/tests/test_numerics_v230_*.cpp` and the 20 new `v2.3.0` cross-language fixtures validated by `tools/verify_oracles.py`.
+
+- **Retired batch summary:** `HypothesisTests.FtestModels` (wrong df & doubled 1-sided p-value) &
+  `EqualVarianceTtest` (`N1 == 1` / `N2 == 1`); `SNIS` (unclamped `Search`, `MAP` maximizing
+  `Weight` instead of `Fitness`, sort key); `SingularValueDecomposition.Solve(Matrix)` & 0x0 guard;
+  `LUDecomposition.Solve(Matrix)` & square check; `Bisection` bracket reset; `GradientDescent` &
+  `ADAM` analytic gradient scaling in `Maximize()`; `AugmentedLagrange` PHR penalty & feasible best
+  tracking; `MLSL` (`rk` formula) & `MultiStart` budget/cancel handling; `Gamma.Incomplete` Hill
+  series; `Fourier.Autocorrelation` zero-padding; `MCMCDiagnostics.EffectiveSampleSize` lag column;
+  `MCMCSampler` `_mapSuccessful` reset; `AMHCopula` `theta = 0/1`; `Normal.ConditionalMoments`
+  infinite bounds; `TimeSeries.CustomYearSeries(startMonth)` & `ConvertTimeInterval` trailing
+  bucket; `GaussianMixtureModel.MStep` mean/covariance ordering; `NUTS` gradient-length guard;
+  `BoxCox`/`YeoJohnson` `LogSqrt2PI`; `LinearRegression.PredictionIntervals` leverage;
+  `Histogram.Median` odd-`n`; `RungeKutta` step-growth & tableaux; `TrapezoidalRule`/`SimpsonsRule`/
+  `MonteCarloIntegration`/`Miser` status & budget; `Matrix.IsSymmetric` `NaN`; and boundary/overflow
+  fixes across `StudentT`, `NoncentralT`, `Poisson`, `ChiSquared`, `Rayleigh`, `InverseChiSquared`,
+  `InverseGamma`, `Binomial`, `Uniform`, `TruncatedNormal`, `VonMises.MLE`, `GEV` L-moments,
+  `Geometric`, `UniformDiscrete`, `Clayton(0 / -0.5)`, and `Frank(0)`.

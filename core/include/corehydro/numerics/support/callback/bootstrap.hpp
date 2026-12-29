@@ -55,6 +55,8 @@
 //     statistic_valid[i]        -- BootstrapResults.StatisticResults[i]
 //   parameter[j], parameter_lower[j], ... parameter_valid[j]
 //                               -- BootstrapResults.ParameterResults[j]
+//   failed_attempts             -- Bootstrap.FailedAttempts (v2.3.0; appended at the end so every
+//                                  earlier index is unchanged)
 //
 // `statistic[i]` is the PopulationEstimate: the statistic of the original parameter set, not a
 // bootstrap average. `statistic_mean[i]` is the mean of the valid replicates, so the two together
@@ -497,6 +499,7 @@ inline CallbackResult run_bootstrap_pivotal(const JsonValue& o, const CallbackSe
         bootstrap_push(r, "invalid_pivotal_replicates", diagnostics->invalid_pivotal_replicates);
         bootstrap_push(r, "retained_pivotal_replicates", diagnostics->retained_pivotal_replicates);
     }
+    bootstrap_push(r, "failed_attempts", static_cast<double>(boot.failed_attempts()));
     return r;
 }
 
@@ -626,15 +629,12 @@ inline CallbackResult run_bootstrap(const std::string& method, const JsonValue& 
                                          chboot::MersenneTwister& prng) {
         return resample(d, p.values, prng);
     };
-    // `kNaN` is captured EXPLICITLY, and it has to be spelled out even though no capture is
-    // required here by the standard: `ParameterSet(std::vector<double>, double)` takes its
-    // fitness BY VALUE, so the lvalue-to-rvalue conversion on a constexpr double yields a
-    // constant expression and does not odr-use it. MSVC does not implement that exemption for
-    // non-integral constexpr variables and rejects the lambda outright (C3493), which broke
-    // every Windows target that includes this header. Capturing it by copy is well-formed
-    // everywhere and costs nothing.
-    boot.fit_function = [&fit, kNaN](const std::vector<double>& d) {
-        return chopt::ParameterSet(fit(d), kNaN);
+    // Uses `std::numeric_limits<double>::quiet_NaN()` directly rather than capturing or
+    // referencing the local `constexpr double kNaN`: Clang warns `-Wunused-lambda-capture` when a
+    // non-odr-used local constexpr is captured, while MSVC C3493 rejects referencing it without a
+    // capture. Calling the static constexpr member directly satisfies every compiler cleanly.
+    boot.fit_function = [&fit](const std::vector<double>& d) {
+        return chopt::ParameterSet(fit(d), std::numeric_limits<double>::quiet_NaN());
     };
     boot.statistic_function = [&statistic](const chopt::ParameterSet& p) {
         return statistic(p.values);
@@ -670,7 +670,9 @@ inline CallbackResult run_bootstrap(const std::string& method, const JsonValue& 
     }
     rethrow_if_aborted(abort);
 
-    return bootstrap_flatten(results, boot.replicates);
+    CallbackResult r = bootstrap_flatten(results, boot.replicates);
+    bootstrap_push(r, "failed_attempts", static_cast<double>(boot.failed_attempts()));
+    return r;
 }
 
 }  // namespace corehydro::numerics::support::detail

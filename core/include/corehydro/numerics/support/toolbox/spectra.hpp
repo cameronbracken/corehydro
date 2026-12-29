@@ -1,9 +1,9 @@
 // corehydro ADDITION -- toolbox group header, no upstream C# counterpart.
 //
 // Holds the `spectra` group's dispatch arm: autocorrelation (correlation/covariance/partial,
-// with the confidence-interval companion), cross-correlation, and the DFT/real-DFT pair.
-// Includes toolbox/common.hpp, which defines the shared ToolboxResult/data_at/scalar helpers
-// used here.
+// centered or uncentered, with the confidence-interval companion), cross-correlation,
+// convolution, and the DFT/real-DFT/Bluestein-FFT family. Includes toolbox/common.hpp, which
+// defines the shared ToolboxResult/data_at/scalar helpers used here.
 #pragma once
 
 #include <stdexcept>
@@ -27,6 +27,7 @@ inline ToolboxResult run_spectra(const std::string& method,
         const std::vector<double>& x = data_at(data, 0, "spectra", method);
         int lag_max = options.value_or("lag_max", -1);
         std::string type_name = options.value_or("type", "correlation");
+        bool centered = options.value_or("centered", true);
         nd::Autocorrelation::Type type;
         if (type_name == "correlation") type = nd::Autocorrelation::Type::Correlation;
         else if (type_name == "covariance") type = nd::Autocorrelation::Type::Covariance;
@@ -45,10 +46,13 @@ inline ToolboxResult run_spectra(const std::string& method,
         if (lag_max == 0)
             throw std::runtime_error("spectra.autocorrelation: max_lag must be at least 1");
 
-        auto acf = nd::Autocorrelation::function(x, lag_max, type);
+        auto acf = nd::Autocorrelation::function(x, lag_max, type, centered);
         if (!acf)
-            throw std::runtime_error("spectra.autocorrelation: series has zero variance; "
-                                     "correlation is undefined for a constant series");
+            throw std::runtime_error(
+                centered ? "spectra.autocorrelation: series has zero variance; "
+                           "correlation is undefined for a constant series"
+                         : "spectra.autocorrelation: series is identically zero; "
+                           "uncentered correlation is undefined");
         ToolboxResult r;
         r.dims = {static_cast<int>(acf->size()), 2};
         r.values.reserve(acf->size() * 2);
@@ -73,14 +77,23 @@ inline ToolboxResult run_spectra(const std::string& method,
         r.values = nf::correlation(x, y);
         return r;
     }
-    if (method == "dft" || method == "dft_real") {
+    if (method == "convolve") {
+        const std::vector<double>& x = data_at(data, 0, "spectra", method);
+        const std::vector<double>& y = data_at(data, 1, "spectra", method);
+        ToolboxResult r;
+        r.values = nf::convolve(x, y);
+        return r;
+    }
+    if (method == "dft" || method == "dft_real" || method == "bluestein_fft") {
         const std::vector<double>& x = data_at(data, 0, "spectra", method);
         bool inverse = options.value_or("inverse", false);
-        std::vector<double> copy = x;  // fft()/real_fft() mutate their argument in place
+        std::vector<double> copy = x;  // fft()/real_fft()/bluestein_fft() mutate in place
         if (method == "dft")
             nf::fft(copy, inverse);
-        else
+        else if (method == "dft_real")
             nf::real_fft(copy, inverse);
+        else
+            nf::bluestein_fft(copy, inverse);
         ToolboxResult r;
         r.values = std::move(copy);
         return r;

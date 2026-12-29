@@ -1,21 +1,15 @@
-// ported from: Numerics/Mathematics/Fourier Methods/Fourier.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Fourier Methods/Fourier.cs @ f97fb00
 //
-// FFT-based autocorrelation, ported for the closure Autocorrelation actually needs: FFT
-// (in-place complex FFT, Numerical Recipes style, "data" packed as [re0, im0, re1, im1,
-// ...]), RealFFT (real-input FFT built on FFT), Correlation (cross-correlation via
-// RealFFT), and Autocorrelation (the normalized autocorrelation function feeding MCMC's
-// effective-sample-size diagnostics). All four members of Fourier.cs are ported -- the
-// class has no other public members to omit.
+// FFT, RealFFT, BluesteinFFT (arbitrary length via chirp-z convolution), Convolve (full
+// linear convolution of two real sequences via RealFFT), Correlation, and Autocorrelation
+// (zero-padded to a power of 2 of at least 2*n).
 //
-// FFT/RealFFT mutate `data` in place, mirroring the C# `double[]` in/out parameter
-// (Numerical Recipes' classic style); this port keeps that shape (mutable `vector<double>&`)
-// rather than returning a new vector, since Correlation calls RealFFT twice in place on its
-// own scratch copies and a copying API would just add an extra allocation per call with no
-// behavioral difference.
+// FFT/RealFFT/BluesteinFFT mutate `data` in place, mirroring the C# `double[]` in/out parameter.
 #pragma once
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -27,9 +21,13 @@ namespace corehydro::numerics::math::fourier {
 
 // Performs the fast Fourier transform (FFT) on a complex data array in place. `data` is a
 // complex array of length n stored as a real array of length 2*n ([re, im, re, im, ...]); n
-// must be a power of two. If `inverse` is true, replaces `data` by n times its inverse DFT
+// must be a power of two >= 2. If `inverse` is true, replaces `data` by n times its inverse DFT
 // (matching the C# doc comment -- the caller must divide by n to get the true inverse).
 inline void fft(std::vector<double>& data, bool inverse = false) {
+    if (data.size() % 2 != 0)
+        throw std::out_of_range(
+            "The data array must hold interleaved real and imaginary parts, so its length must be "
+            "even.");
     int n = static_cast<int>(data.size() / 2);
     if (n < 2 || !corehydro::numerics::is_power_of_two(n))
         throw std::out_of_range("The data array length must be a power of 2.");
@@ -132,6 +130,102 @@ inline void real_fft(std::vector<double>& data, bool inverse = false) {
     }
 }
 
+// Performs the discrete Fourier transform of a complex array of any positive length n (stored
+// as 2*n interleaved real/imaginary doubles), using Bluestein's algorithm when n is not a power
+// of 2. Same conventions as fft().
+inline void bluestein_fft(std::vector<double>& data, bool inverse = false) {
+    if (data.empty() || data.size() % 2 != 0)
+        throw std::out_of_range(
+            "The data array must hold n >= 1 interleaved complex values, so its length must be "
+            "even and positive.");
+    int n = static_cast<int>(data.size() / 2);
+    if (n == 1) return;
+    if (corehydro::numerics::is_power_of_two(n)) {
+        fft(data, inverse);
+        return;
+    }
+
+    // Chirp c(j) = exp(sign * i * pi * j^2 / n), with the sign of the transform kernel.
+    double sign = inverse ? -1.0 : 1.0;
+    std::vector<double> chirp_re(static_cast<std::size_t>(n));
+    std::vector<double> chirp_im(static_cast<std::size_t>(n));
+    std::int64_t two_n = 2LL * n;
+    for (int j = 0; j < n; ++j) {
+        std::int64_t phase = (static_cast<std::int64_t>(j) * j) % two_n;
+        double angle = corehydro::numerics::kPi * static_cast<double>(phase) / n;
+        chirp_re[static_cast<std::size_t>(j)] = std::cos(angle);
+        chirp_im[static_cast<std::size_t>(j)] = sign * std::sin(angle);
+    }
+
+    int m = 1;
+    while (m < 2 * n - 1) m <<= 1;
+    // a(j) = h(j) * c(j), zero-padded to m.
+    std::vector<double> a(static_cast<std::size_t>(2 * m), 0.0);
+    for (int j = 0; j < n; ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        double hr = data[2 * uj], hi = data[2 * uj + 1];
+        a[2 * uj] = hr * chirp_re[uj] - hi * chirp_im[uj];
+        a[2 * uj + 1] = hr * chirp_im[uj] + hi * chirp_re[uj];
+    }
+    // b(k) = conj(c(k)) for k = -(n - 1)..(n - 1), stored circularly.
+    std::vector<double> b(static_cast<std::size_t>(2 * m), 0.0);
+    b[0] = chirp_re[0];
+    b[1] = -chirp_im[0];
+    for (int k = 1; k < n; ++k) {
+        const auto uk = static_cast<std::size_t>(k);
+        const auto umk = static_cast<std::size_t>(m - k);
+        b[2 * uk] = b[2 * umk] = chirp_re[uk];
+        b[2 * uk + 1] = b[2 * umk + 1] = -chirp_im[uk];
+    }
+
+    // Circular convolution of a and b by power-of-2 FFTs; the unnormalized inverse is divided by m.
+    fft(a);
+    fft(b);
+    for (int k = 0; k < m; ++k) {
+        const auto uk = static_cast<std::size_t>(k);
+        double ar = a[2 * uk], ai = a[2 * uk + 1], br = b[2 * uk], bi = b[2 * uk + 1];
+        a[2 * uk] = ar * br - ai * bi;
+        a[2 * uk + 1] = ar * bi + ai * br;
+    }
+    fft(a, true);
+
+    // H(k) = c(k) * (a * b)(k).
+    for (int k = 0; k < n; ++k) {
+        const auto uk = static_cast<std::size_t>(k);
+        double cr = a[2 * uk] / m, ci = a[2 * uk + 1] / m;
+        data[2 * uk] = cr * chirp_re[uk] - ci * chirp_im[uk];
+        data[2 * uk + 1] = cr * chirp_im[uk] + ci * chirp_re[uk];
+    }
+}
+
+// Computes the full linear convolution of two non-empty real sequences by FFT
+// (length data1.size() + data2.size() - 1), matching numpy.convolve(..., mode="full").
+inline std::vector<double> convolve(const std::vector<double>& data1,
+                                    const std::vector<double>& data2) {
+    if (data1.empty() || data2.empty())
+        throw std::invalid_argument("Both sequences must contain at least one value.");
+    std::size_t length = data1.size() + data2.size() - 1;
+    // RealFFT needs at least two complex points, that is four real values.
+    std::size_t n = 4;
+    while (n < length) n <<= 1;
+    std::vector<double> x(n, 0.0);
+    std::vector<double> y(n, 0.0);
+    for (std::size_t i = 0; i < data1.size(); ++i) x[i] = data1[i];
+    for (std::size_t i = 0; i < data2.size(); ++i) y[i] = data2[i];
+    real_fft(x);
+    real_fft(y);
+    double scale = 2.0 / static_cast<double>(n);
+    x[0] *= y[0] * scale;
+    x[1] *= y[1] * scale;
+    for (std::size_t i = 2; i < n; i += 2) {
+        double xr = x[i], xi = x[i + 1], yr = y[i], yi = y[i + 1];
+        x[i] = (xr * yr - xi * yi) * scale;
+        x[i + 1] = (xr * yi + xi * yr) * scale;
+    }
+    real_fft(x, true);
+    return std::vector<double>(x.begin(), x.begin() + static_cast<std::ptrdiff_t>(length));
+}
+
 // Computes the correlation of two equal-length real datasets (length a power of two). NOT
 // a normalized correlation coefficient. The answer is returned in wraparound order:
 // correlations at increasing negative lags are in [n-1] down to [n/2], while correlations
@@ -181,9 +275,10 @@ inline std::optional<std::vector<std::array<double, 2>>> autocorrelation(const s
     }
     if (lag_max < 1 || n < 2) return std::nullopt;
 
-    // Pad the length to a power of 2 to facilitate FFT speed.
-    int new_length = static_cast<int>(
-        std::lround(std::pow(2.0, std::ceil(std::log2(static_cast<double>(n))))));
+    // Zero-pad to a power of 2 of at least 2n, so the FFT's circular correlation equals the linear
+    // correlation at every lag and no wraparound reaches the reported lags.
+    int new_length = 1;
+    while (new_length < 2 * n) new_length <<= 1;
     std::vector<double> normalized_series(static_cast<std::size_t>(new_length), 0.0);
     double m = corehydro::numerics::data::mean(series);
     for (int i = 0; i < new_length; ++i) {

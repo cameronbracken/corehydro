@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Optimization/Global/MLSL.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Global/MLSL.cs @ f97fb00
 //
 // The Multi-Level Single Linkage (MLSL) global optimization method (Kan, Boender &
 // Timmer 1985). Each iteration draws N uniform sample points over the bounded search
@@ -63,10 +63,11 @@
 
 #include "corehydro/numerics/distributions/uniform.hpp"
 #include "corehydro/numerics/math/optimization/bfgs.hpp"
+#include "corehydro/numerics/math/optimization/lbfgsb.hpp"
 #include "corehydro/numerics/math/optimization/nelder_mead.hpp"
-#include "corehydro/numerics/math/optimization/support/nelder_mead_solver.hpp"
 #include "corehydro/numerics/math/optimization/powell.hpp"
 #include "corehydro/numerics/math/optimization/support/local_method.hpp"
+#include "corehydro/numerics/math/optimization/support/nelder_mead_solver.hpp"
 #include "corehydro/numerics/math/optimization/support/optimizer.hpp"
 #include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
 #include "corehydro/numerics/math/special/gamma.hpp"
@@ -220,10 +221,11 @@ class MLSL : public Optimizer {
         for (int i = 0; i < D; i++)
             uniform_dists.emplace_back(lower_bounds_[i], upper_bounds_[i]);
 
-        // Critical distance
-        double rkfactor = std::sqrt(kPi) * std::pow(special::function(D) * sigma, 1.0 / D);
-        for (int i = 0; i < D; i++)
-            rkfactor *= std::pow(upper_bounds_[i] - lower_bounds_[i], 1.0 / D);
+        // Critical distance (Rinnooy Kan and Timmer 1987, Part II):
+        // r_k = pi^(-1/2) * (Gamma(1 + D/2) * m(S) * sigma * ln(kN) / kN)^(1/D).
+        // Distances are measured after scaling the box to the unit cube, so m(S) = 1.
+        double rkfactor =
+            std::pow(special::function(1.0 + D / 2.0) * sigma, 1.0 / D) / std::sqrt(kPi);
 
         // Create lists for sample points
         sampled_points_.clear();
@@ -246,7 +248,8 @@ class MLSL : public Optimizer {
                 solver = get_local_optimizer(initial, local_relative_tolerance,
                                              local_absolute_tolerance, cancel);
                 solver->minimize();
-                if (cancel) return;
+                // The local search stops on this optimizer's evaluation budget; so does this loop.
+                if (cancel || function_evaluations_ >= max_function_evaluations) return;
 
                 local_minimums_.push_back(std::make_shared<SamplePoint>(
                     solver->best_parameter_set().clone(), true));
@@ -337,7 +340,7 @@ class MLSL : public Optimizer {
                                                  local_relative_tolerance,
                                                  local_absolute_tolerance, cancel);
                     solver->minimize();
-                    if (cancel) return;
+                    if (cancel || function_evaluations_ >= max_function_evaluations) return;
 
                     point->minimized = true;
                     local_minimums_.push_back(std::make_shared<SamplePoint>(
@@ -369,6 +372,7 @@ class MLSL : public Optimizer {
                     solver = get_local_optimizer(best_parameter_set_.values, relative_tolerance,
                                                  absolute_tolerance, cancel);
                     solver->minimize();
+                    if (cancel || function_evaluations_ >= max_function_evaluations) return;
                     update_status(solver->status());
                     return;
                 }
@@ -427,18 +431,36 @@ class MLSL : public Optimizer {
             repaired[static_cast<std::size_t>(i)] =
                 repair_parameter(initial_values[i], lower_bounds_[i], upper_bounds_[i]);
 
+        // A local solver needs at least 10 evaluations. With fewer left, this optimizer's own
+        // cap in evaluate() still stops the search, ending with MaximumFunctionEvaluationsReached.
+        const long long remaining = static_cast<long long>(max_function_evaluations) -
+                                    static_cast<long long>(function_evaluations_);
+        int local_budget = static_cast<int>(std::max<long long>(10, remaining));
+        // evaluate() throws at the cap only when report_failure is true; otherwise it sets
+        // local_cancel. Every later call then stops the local search so no evaluation exceeds cap.
+        Objective objective = [this, local_cancel](std::vector<double>& x) {
+            if (*local_cancel) {
+                throw ArgumentException(
+                    "The maximum number of function evaluations has been reached.",
+                    ArgumentErrorKind::MaxFunctionEvaluations);
+            }
+            return evaluate(x, *local_cancel);
+        };
+
+        // The local solver keeps no trace and computes no Hessian of its own: every evaluation
+        // already reaches this optimizer's trace through evaluate().
         if (method == LocalMethod::BFGS) {
-            solver = std::make_unique<BFGS>(
-                [this, local_cancel](std::vector<double>& x) { return evaluate(x, *local_cancel); },
-                number_of_parameters_, repaired, lower_bounds_, upper_bounds_);
+            solver = std::make_unique<BFGS>(objective, number_of_parameters_, repaired,
+                                            lower_bounds_, upper_bounds_);
         } else if (method == LocalMethod::NelderMead) {
-            solver = std::make_unique<NelderMeadLocalSolver>(
-                [this, local_cancel](std::vector<double>& x) { return evaluate(x, *local_cancel); },
-                number_of_parameters_, repaired, lower_bounds_, upper_bounds_);
+            solver = std::make_unique<NelderMeadLocalSolver>(objective, number_of_parameters_,
+                                                             repaired, lower_bounds_, upper_bounds_);
         } else if (method == LocalMethod::Powell) {
-            solver = std::make_unique<Powell>(
-                [this, local_cancel](std::vector<double>& x) { return evaluate(x, *local_cancel); },
-                number_of_parameters_, repaired, lower_bounds_, upper_bounds_);
+            solver = std::make_unique<Powell>(objective, number_of_parameters_, repaired,
+                                              lower_bounds_, upper_bounds_);
+        } else if (method == LocalMethod::LBFGSB) {
+            solver = std::make_unique<LBFGSB>(objective, number_of_parameters_, repaired,
+                                              lower_bounds_, upper_bounds_);
         } else {
             // C# NotSupportedException; a plain std::runtime_error routes through the
             // base minimize()/maximize() catch-all to Failure, exactly like the C#
@@ -447,7 +469,9 @@ class MLSL : public Optimizer {
         }
         solver->relative_tolerance = relative_tolerance;
         solver->absolute_tolerance = absolute_tolerance;
-        solver->max_function_evaluations = max_function_evaluations - function_evaluations_;
+        solver->max_function_evaluations = local_budget;
+        solver->record_traces = false;
+        solver->compute_hessian = false;
         cancel = cancel || *local_cancel;
         return solver;
     }

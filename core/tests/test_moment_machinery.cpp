@@ -125,13 +125,22 @@ void gamma_quantile_gradient_fd() {
     }
 }
 
-// FrequencyFactorKp: near-zero skew returns the standard normal Z variate exactly
-// (the C# |C| < 1e-4 branch).
+// FrequencyFactorKp: v2.3.0 returns the exact standard normal Z variate at zero skew and
+// evaluates the Cornish-Fisher polynomial continuously through zero with no |C| < 1e-4 switch
+// (Test_GammaDistribution.cs @ f97fb00).
 void frequency_factor_kp_small_skew() {
     for (double p : {0.1, 0.5, 0.9, 0.999}) {
-        CHECK_EQ(GammaDistribution::frequency_factor_kp(0.0, p), Normal::standard_z(p));
-        CHECK_EQ(GammaDistribution::frequency_factor_kp(5e-5, p), Normal::standard_z(p));
+        double z = Normal::standard_z(p);
+        CHECK_EQ(GammaDistribution::frequency_factor_kp(0.0, p), z);
+        for (double c : {1e-12, -1e-12, 1e-8, -1e-8}) {
+            CHECK_NEAR(GammaDistribution::frequency_factor_kp(c, p),
+                       z + c * (z * z - 1.0) / 6.0, 1e-15 * (1.0 + std::fabs(z)));
+        }
+        CHECK_NEAR(GammaDistribution::frequency_factor_kp(5e-5, p),
+                   z + 5e-5 * (z * z - 1.0) / 6.0, 1e-9 * (1.0 + std::fabs(z)));
     }
+    CHECK_NEAR(GammaDistribution::frequency_factor_kp(9.9e-5, 0.9), 1.281562164255128, 1e-15);
+    CHECK_NEAR(GammaDistribution::frequency_factor_kp(-9.9e-5, 0.9), 1.2815409658994292, 1e-15);
 }
 
 // FrequencyFactorKp vs the exact standardized Gamma quantile K = (Q(p) - mean)/sd.

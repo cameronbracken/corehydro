@@ -1,11 +1,14 @@
-// ported from: Numerics/Mathematics/Optimization/Global/ParticleSwarm.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Global/ParticleSwarm.cs @ f97fb00
 //
 // The Particle Swarm (PSO) global optimizer (Kochenderfer & Wheeler, "Algorithms for
 // Optimization", 2019): a population of particles moves through the search space, each pulled
-// toward its own personal best and the swarm's global best. No gradient needed. Structurally
-// this is DifferentialEvolution's sibling -- same two-independently-seeded-stream population
-// initialization, same RunningStatistics convergence test, same MaximumIterationsReached exit
-// -- so differential_evolution.hpp is the style model here.
+// toward its own personal best and the swarm's global best. No gradient needed.
+//
+// v2.3.0 sync (@ f97fb00):
+// - Adds `polish` (default `false`) and `polish_method` (default `NelderMead`). Default
+//   sequential run stays bit-identical.
+// - C#'s `UseParallel` / `MaxDegreeOfParallelism` synchronous parallel mode is severed to serial
+//   in this single-threaded C++ core.
 //
 // Transcription hazards:
 //
@@ -30,6 +33,12 @@
 //    `constexpr` per this repo's MSVC C3493 rule (a `const` function-local used implicitly
 //    inside a capture-less lambda is an error there, and file-scope constants sidestep the whole
 //    class of problem). Values and use sites are unchanged.
+//
+// 5. Explicit RNG sequencing in the velocity update. C# evaluates binary `+` operands strictly
+//    left-to-right, so `c1 * prng.NextDouble() * (...) + c2 * prng.NextDouble() * (...)` always
+//    draws the cognitive factor before the social factor. C++ leaves binary `+` operand order
+//    unspecified (and MSVC can evaluate the right operand first), so the two `prng.next_double()`
+//    calls are hoisted into `r1`, `r2` statements to preserve C#'s exact draw order everywhere.
 #pragma once
 #include <cmath>
 #include <cstdint>
@@ -37,7 +46,9 @@
 #include <vector>
 
 #include "corehydro/numerics/data/running_statistics.hpp"
+#include "corehydro/numerics/math/optimization/support/local_method.hpp"
 #include "corehydro/numerics/math/optimization/support/optimizer.hpp"
+#include "corehydro/numerics/math/optimization/support/optimizer_polish.hpp"
 #include "corehydro/numerics/sampling/latin_hypercube.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
 
@@ -80,6 +91,13 @@ class ParticleSwarm : public Optimizer {
     // The total population size. Default = 30.
     int population_size = 30;
 
+    // Determines whether the best point is refined by a local search when the global search ends.
+    // Default = false.
+    bool polish = false;
+
+    // The local method used to polish: BFGS, NelderMead, or Powell. Default = NelderMead.
+    LocalMethod polish_method = LocalMethod::NelderMead;
+
     // The pseudo random number generator (PRNG) seed.
     int prng_seed = 12345;
 
@@ -89,6 +107,7 @@ class ParticleSwarm : public Optimizer {
 
     void optimize() override {
         if (population_size < 1) throw ArgumentException("The population size must be greater than 0.");
+        if (polish) validate_polish_method(polish_method);
 
         int D = number_of_parameters_;
         bool cancel = false;
@@ -136,13 +155,16 @@ class ParticleSwarm : public Optimizer {
                 for (int j = 0; j < D; ++j) {
                     std::size_t jj = static_cast<std::size_t>(j);
                     // New velocity (the weight is recomputed per dimension -- hazard 3; the
-                    // arithmetic order is the C# one -- hazard 2).
+                    // arithmetic order is the C# one -- hazard 2; the two PRNG draws are
+                    // explicitly sequenced -- hazard 5).
                     double w = kParticleSwarmWMax -
                                (kParticleSwarmWMax - kParticleSwarmWMin) * iterations_ / max_iterations;
+                    double r1 = prng.next_double();
+                    double r2 = prng.next_double();
                     v[jj] = w * Xp[ii].velocity[jj] +
-                            kParticleSwarmC1 * prng.next_double() *
+                            kParticleSwarmC1 * r1 *
                                 (Xp[ii].best_parameter_set.values[jj] - Xp[ii].parameter_set.values[jj]) +
-                            kParticleSwarmC2 * prng.next_double() *
+                            kParticleSwarmC2 * r2 *
                                 (best_parameter_set_.values[jj] - Xp[ii].parameter_set.values[jj]);
                     // New position
                     u[jj] = Xp[ii].parameter_set.values[jj] + v[jj];
@@ -169,6 +191,7 @@ class ParticleSwarm : public Optimizer {
             if (iterations_ >= 10 &&
                 statistics.standard_deviation() <
                     absolute_tolerance + relative_tolerance * std::fabs(statistics.mean())) {
+                if (polish && !polish_best_parameter_set(polish_method)) return;
                 update_status(OptimizationStatus::Success);
                 return;
             }
@@ -176,7 +199,8 @@ class ParticleSwarm : public Optimizer {
             iterations_ += 1;
         }
 
-        // If we made it to here, the maximum iterations were reached.
+        // Reaching this point means the maximum iterations were reached.
+        if (polish && !polish_best_parameter_set(polish_method)) return;
         update_status(OptimizationStatus::MaximumIterationsReached);
     }
 

@@ -1,0 +1,686 @@
+{
+  "kind": "optimizer",
+  "source": "Numerics/Mathematics/Optimization/{Local/LBFGSB,Local/BFGS,Local/BrentSearch,Global/CMAES,Global/DynamicallyDimensionedSearch,Global/DifferentialEvolution,Global/MLSL}.cs; curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "cases": [
+    {
+      "name": "lbfgsb_booth_bounded_numeric_grad",
+      "construct": {
+        "method": "lbfgsb",
+        "objective": "Booth",
+        "initial": [
+          5.0,
+          -5.0
+        ],
+        "lower": [
+          -10.0,
+          -10.0
+        ],
+        "upper": [
+          10.0,
+          10.0
+        ],
+        "control": {
+          "memory_size": 7
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "parameter",
+          "expected": 1.000000000318403,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-07
+        },
+        {
+          "method": "parameter",
+          "expected": 2.999999999587367,
+          "mode": "abs",
+          "args": [
+            1
+          ],
+          "tol": 1e-07
+        },
+        {
+          "method": "value",
+          "expected": 3.071634873796425e-19,
+          "mode": "abs",
+          "tol": 1e-10
+        }
+      ]
+    },
+    {
+      "name": "lbfgsb_booth_unbounded_analytic_grad",
+      "construct": {
+        "method": "lbfgsb",
+        "objective": "Booth",
+        "gradient": "Grad_Booth",
+        "initial": [
+          -6.0,
+          8.0
+        ],
+        "lower": [
+          "-inf",
+          "-inf"
+        ],
+        "upper": [
+          "inf",
+          "inf"
+        ],
+        "control": {
+          "memory_size": 10,
+          "max_line_search_steps": 20
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "parameter",
+          "expected": 0.9999999962433395,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-09
+        },
+        {
+          "method": "parameter",
+          "expected": 3.00000000048209,
+          "mode": "abs",
+          "args": [
+            1
+          ],
+          "tol": 1e-09
+        },
+        {
+          "method": "value",
+          "expected": 5.723615493046509e-17,
+          "mode": "abs",
+          "tol": 1e-12
+        }
+      ]
+    },
+    {
+      "name": "lbfgsb_active_box_bound",
+      "construct": {
+        "method": "lbfgsb",
+        "objective": "DeJong",
+        "gradient": "Grad_DeJong",
+        "initial": [
+          4.0,
+          3.0
+        ],
+        "lower": [
+          1.5,
+          "-inf"
+        ],
+        "upper": [
+          "inf",
+          -0.5
+        ]
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "parameter",
+          "expected": 1.5,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-09
+        },
+        {
+          "method": "parameter",
+          "expected": -0.5,
+          "mode": "abs",
+          "args": [
+            1
+          ],
+          "tol": 1e-09
+        },
+        {
+          "method": "value",
+          "expected": 2.5,
+          "mode": "abs",
+          "tol": 1e-11
+        }
+      ]
+    },
+    {
+      "name": "cmaes_booth_seeded",
+      "construct": {
+        "method": "cmaes",
+        "objective": "Booth",
+        "lower": [
+          -10.0,
+          -10.0
+        ],
+        "upper": [
+          10.0,
+          10.0
+        ],
+        "seed": 12345,
+        "control": {
+          "restarts": 0,
+          "initial_step_size": 0.3,
+          "polish": false
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "parameter",
+          "expected": 0.9999999268407755,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-05
+        },
+        {
+          "method": "parameter",
+          "expected": 2.999999998845862,
+          "mode": "abs",
+          "args": [
+            1
+          ],
+          "tol": 1e-05
+        },
+        {
+          "method": "value",
+          "expected": 2.744350758646655e-14,
+          "mode": "abs",
+          "tol": 1e-08
+        }
+      ]
+    },
+    {
+      "name": "dds_fxyz_seeded",
+      "construct": {
+        "method": "dds",
+        "objective": "FXYZ",
+        "initial": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "lower": [
+          -2.0,
+          -2.0,
+          -2.0
+        ],
+        "upper": [
+          2.0,
+          2.0,
+          2.0
+        ],
+        "seed": 12345,
+        "control": {
+          "evaluation_budget": 400,
+          "perturbation_size": 0.2,
+          "polish": true,
+          "polish_method": "nelder_mead"
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "parameter",
+          "expected": 0.12500000074257026,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-05
+        },
+        {
+          "method": "parameter",
+          "expected": 0.19999999960671844,
+          "mode": "abs",
+          "args": [
+            1
+          ],
+          "tol": 1e-05
+        },
+        {
+          "method": "parameter",
+          "expected": 0.34999999998358816,
+          "mode": "abs",
+          "args": [
+            2
+          ],
+          "tol": 1e-05
+        },
+        {
+          "method": "value",
+          "expected": 1.0215680172275596e-17,
+          "mode": "abs",
+          "tol": 1e-08
+        }
+      ]
+    },
+    {
+      "name": "mlsl_lbfgsb_booth_seeded",
+      "construct": {
+        "method": "mlsl",
+        "objective": "Booth",
+        "initial": [
+          0.0,
+          0.0
+        ],
+        "lower": [
+          -10.0,
+          -10.0
+        ],
+        "upper": [
+          10.0,
+          10.0
+        ],
+        "seed": 12345,
+        "control": {
+          "local_method": "lbfgsb",
+          "max_iterations": 200
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "parameter",
+          "expected": 1.0000000000594897,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-06
+        },
+        {
+          "method": "parameter",
+          "expected": 2.9999999999260707,
+          "mode": "abs",
+          "args": [
+            1
+          ],
+          "tol": 1e-06
+        },
+        {
+          "method": "value",
+          "expected": 9.838497546370085e-21,
+          "mode": "abs",
+          "tol": 1e-09
+        }
+      ]
+    },
+    {
+      "name": "bfgs_scaled_initial_inverse_hessian",
+      "construct": {
+        "method": "bfgs",
+        "objective": "Rosenbrock",
+        "initial": [
+          -1.2,
+          1.0
+        ],
+        "lower": [
+          -5.0,
+          -5.0
+        ],
+        "upper": [
+          5.0,
+          5.0
+        ],
+        "control": {
+          "scale_initial_inverse_hessian": true
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "parameter",
+          "expected": 0.9999999200018815,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-06
+        },
+        {
+          "method": "parameter",
+          "expected": 0.999999840005067,
+          "mode": "abs",
+          "args": [
+            1
+          ],
+          "tol": 1e-06
+        },
+        {
+          "method": "value",
+          "expected": 6.399699125964459e-15,
+          "mode": "abs",
+          "tol": 1e-09
+        }
+      ]
+    },
+    {
+      "name": "de_polish_nelder_mead",
+      "construct": {
+        "method": "de",
+        "objective": "Booth",
+        "lower": [
+          -10.0,
+          -10.0
+        ],
+        "upper": [
+          10.0,
+          10.0
+        ],
+        "seed": 12345,
+        "control": {
+          "population_size": 20,
+          "max_iterations": 150,
+          "polish": true,
+          "polish_method": "nelder_mead"
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "parameter",
+          "expected": 0.99999999782528,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-07
+        },
+        {
+          "method": "parameter",
+          "expected": 3.000000000831338,
+          "mode": "abs",
+          "args": [
+            1
+          ],
+          "tol": 1e-07
+        },
+        {
+          "method": "value",
+          "expected": 1.2639226012369147e-17,
+          "mode": "abs",
+          "tol": 1e-11
+        }
+      ]
+    },
+    {
+      "name": "de_integer_parameters_and_initial_population",
+      "construct": {
+        "method": "de",
+        "objective": "FXYZ",
+        "lower": [
+          -2.0,
+          -2.0,
+          -2.0
+        ],
+        "upper": [
+          2.0,
+          2.0,
+          2.0
+        ],
+        "seed": 12345,
+        "control": {
+          "population_size": 20,
+          "max_iterations": 150,
+          "integer_parameters": [
+            true,
+            false,
+            true
+          ],
+          "initial_population": [
+            [
+              0.0,
+              0.2,
+              0.0
+            ],
+            [
+              1.0,
+              0.5,
+              1.0
+            ],
+            [
+              -1.0,
+              0.0,
+              0.0
+            ]
+          ]
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "parameter",
+          "expected": 0,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-12
+        },
+        {
+          "method": "parameter",
+          "expected": 0.2,
+          "mode": "abs",
+          "args": [
+            1
+          ],
+          "tol": 1e-07
+        },
+        {
+          "method": "parameter",
+          "expected": 0,
+          "mode": "abs",
+          "args": [
+            2
+          ],
+          "tol": 1e-12
+        },
+        {
+          "method": "value",
+          "expected": 0.74,
+          "mode": "abs",
+          "tol": 1e-10
+        }
+      ]
+    },
+    {
+      "name": "de_integer_parameters_indices",
+      "construct": {
+        "method": "de",
+        "objective": "FXYZ",
+        "lower": [
+          -2.0,
+          -2.0,
+          -2.0
+        ],
+        "upper": [
+          2.0,
+          2.0,
+          2.0
+        ],
+        "seed": 12345,
+        "control": {
+          "population_size": 20,
+          "max_iterations": 100,
+          "integer_parameters": [
+            0,
+            2
+          ]
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "parameter",
+          "expected": 0,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-12
+        },
+        {
+          "method": "parameter",
+          "expected": 0.20000319116575277,
+          "mode": "abs",
+          "args": [
+            1
+          ],
+          "tol": 1e-07
+        },
+        {
+          "method": "parameter",
+          "expected": 0,
+          "mode": "abs",
+          "args": [
+            2
+          ],
+          "tol": 1e-12
+        },
+        {
+          "method": "value",
+          "expected": 0.7400000000916518,
+          "mode": "abs",
+          "tol": 1e-10
+        }
+      ]
+    },
+    {
+      "name": "dds_polish_bfgs_booth",
+      "construct": {
+        "method": "dds",
+        "objective": "Booth",
+        "lower": [
+          -10.0,
+          -10.0
+        ],
+        "upper": [
+          10.0,
+          10.0
+        ],
+        "seed": 12345,
+        "control": {
+          "evaluation_budget": 150,
+          "polish": true,
+          "polish_method": "bfgs"
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "parameter",
+          "expected": 1.0000000000000002,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-07
+        },
+        {
+          "method": "parameter",
+          "expected": 2.9999999999999996,
+          "mode": "abs",
+          "args": [
+            1
+          ],
+          "tol": 1e-07
+        },
+        {
+          "method": "value",
+          "expected": 7.888609052210118e-31,
+          "mode": "abs",
+          "tol": 1e-11
+        }
+      ]
+    },
+    {
+      "name": "brent_optimizer_base_fields",
+      "construct": {
+        "method": "brent",
+        "objective": "FX",
+        "lower": [
+          0.0
+        ],
+        "upper": [
+          3.0
+        ],
+        "control": {
+          "absolute_tolerance": 1e-10,
+          "relative_tolerance": 1e-10
+        }
+      },
+      "assertions": [
+        {
+          "method": "status",
+          "expected": "Success"
+        },
+        {
+          "method": "parameter",
+          "expected": 1.0000000000003961,
+          "mode": "abs",
+          "args": [
+            0
+          ],
+          "tol": 1e-09
+        },
+        {
+          "method": "value",
+          "expected": 6.276682232918333e-25,
+          "mode": "abs",
+          "tol": 1e-12
+        },
+        {
+          "method": "iterations",
+          "expected": 11,
+          "mode": "equal"
+        },
+        {
+          "method": "function_evaluations",
+          "expected": 12,
+          "mode": "equal"
+        }
+      ]
+    }
+  ]
+}

@@ -1,4 +1,7 @@
-// ported from: Numerics/Data/Statistics/RunningCovarianceMatrix.cs @ 2a0357a
+// ported from: Numerics/Data/Statistics/RunningCovarianceMatrix.cs @ f97fb00
+//
+// v2.3.0 sync (@ f97fb00): Push writes the Welford update element-by-element with an explicit
+// length check after `n_ += 1`, matching RunningCovarianceMatrix.cs:112-141 bit-for-bit.
 //
 // Welford's online algorithm generalized to a running mean vector and covariance matrix.
 // push() updates `mean_` using the OLD mean (captured before the update) in the
@@ -27,6 +30,8 @@
 // `sample_covariance()`, `population_covariance()`, `sample_correlation()`,
 // `population_correlation()`, `push()`.
 #pragma once
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "corehydro/numerics/math/linalg/lu_decomposition.hpp"  // Matrix::inverse() definition (C# `!D`)
@@ -99,22 +104,35 @@ class RunningCovarianceMatrix {
         return (inv_sqrt_d * pc) * inv_sqrt_d;
     }
 
-    // Add a new vector to the running statistics. The length of `values` must be the
-    // same as the number of rows (enforced implicitly by the Matrix subtraction below,
-    // mirroring the C# source, which has no explicit length check either).
+    // Add a new vector to the running statistics. Increments n_ then validates length,
+    // matching RunningCovarianceMatrix.cs:112-141 element-by-element.
     void push(const std::vector<double>& values) {
         n_ += 1;
-        math::linalg::Matrix x(static_cast<int>(values.size()), 1, values);
-        // Update mean. C# writes `Mean += N == 1 ? x : (x - Mean) * (1d / N);` (an addition
-        // in BOTH branches); this line instead assigns `x` directly on N==1 rather than
-        // `mean_ + x`. The two are equivalent, not merely similar: N==1 only ever occurs on
-        // the very first push, at which point `mean_` is still the zero matrix from the
-        // ctor, so `mean_ + x == x` and the direct assignment reproduces the C# result
-        // exactly -- it is a value-preserving simplification, not a verbatim transcription.
-        math::linalg::Matrix old_mean = mean_;
-        mean_ = n_ == 1 ? x : mean_ + (x - mean_) * (1.0 / static_cast<double>(n_));
-        // Update covariance
-        covariance_ = covariance_ + (x - old_mean) * (x - mean_).transpose();
+        const int size = mean_.number_of_rows();
+        if (static_cast<int>(values.size()) != size)
+            throw std::invalid_argument("The matrix must have the same number of rows.");
+
+        math::linalg::Matrix new_mean(size, 1);
+        const double scale = 1.0 / static_cast<double>(n_);
+        for (int i = 0; i < size; ++i) {
+            const double xi = values[static_cast<std::size_t>(i)];
+            const double m = mean_(i, 0);
+            new_mean(i, 0) = m + (n_ == 1 ? xi : (xi - m) * scale);
+        }
+
+        math::linalg::Matrix new_covariance(size, size);
+        std::vector<double> after(static_cast<std::size_t>(size));
+        for (int j = 0; j < size; ++j)
+            after[static_cast<std::size_t>(j)] =
+                values[static_cast<std::size_t>(j)] - new_mean(j, 0);
+        for (int i = 0; i < size; ++i) {
+            const double before = values[static_cast<std::size_t>(i)] - mean_(i, 0);
+            for (int j = 0; j < size; ++j)
+                new_covariance(i, j) =
+                    covariance_(i, j) + (0.0 + before * after[static_cast<std::size_t>(j)]);
+        }
+        mean_ = std::move(new_mean);
+        covariance_ = std::move(new_covariance);
     }
 
    private:

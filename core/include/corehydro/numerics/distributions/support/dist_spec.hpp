@@ -6,6 +6,10 @@
 // and a user's dist_mixture() call build the identical object:
 //
 //   {"family": "Normal", "parameters": [0, 1]}
+//   {"family": "GeneralizedPareto", "fit": {"data": [...], "method": "mle",
+//    "fixed_location": 100.0}}
+//   {"family": "GeneralizedPareto", "fit": {"data": [...], "method": "mle",
+//    "fixed_parameters": [100.0, null, null]}}
 //   {"family": "TruncatedDistribution", "base": <spec>, "bounds": [lo, hi]}
 //   {"family": "Mixture", "components": [<spec>...], "weights": [...],
 //    "zero_inflated": false, "zero_weight": 0.0}
@@ -16,10 +20,11 @@
 //   {"family": "KernelDensity", "data": [...], "kernel": "Gaussian", "bandwidth": h,
 //    "bounded_by_data": true}
 //
-// A MultivariateNormal spec accepts four optional integrator settings beside its mean and
-// covariance -- "seed", "max_evaluations", "abs_error" and "rel_error". They configure the Genz
-// quasi-Monte-Carlo integrator behind the CDF for dimension >= 3. The v2.2.0 default seed is
-// 12345; an explicit seed lets callers decorrelate numerical errors across instances.
+// MultivariateNormal and MultivariateStudentT specs accept four optional integrator settings
+// beside their location/dispersion parameters -- "seed", "max_evaluations", "abs_error" and
+// "rel_error". They configure the Genz/Genz-Bretz quasi-Monte-Carlo integrator behind the CDF
+// (MVNDST for MultivariateNormal dim >= 3, MVTDST for MultivariateStudentT dim >= 2). The default
+// seed is 12345; an explicit seed lets callers decorrelate numerical errors across instances.
 //
 // `target`/`params` are accepted as aliases of `family`/`parameters` because every fixture file
 // spells them that way; renaming keys across the pinned corpus would buy nothing.
@@ -28,6 +33,7 @@
 // that assert a value after a SetParameters round trip.
 #pragma once
 
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -36,6 +42,7 @@
 #include "corehydro/models/json_lite.hpp"
 #include "corehydro/numerics/data/statistics.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_fixed_parameter_estimation.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_factory.hpp"
@@ -70,8 +77,10 @@ inline std::string spec_family(const JsonValue& s) {
 
 // "parameters" with "params" accepted as an alias; empty when neither is present.
 inline std::vector<double> spec_parameters(const JsonValue& s) {
-    if (s.contains("parameters")) return s.at("parameters").as_double_vector();
-    if (s.contains("params")) return s.at("params").as_double_vector();
+    if (s.contains("parameters") && !s.at("parameters").is_null())
+        return s.at("parameters").as_double_vector();
+    if (s.contains("params") && !s.at("params").is_null())
+        return s.at("params").as_double_vector();
     return {};
 }
 
@@ -105,6 +114,42 @@ inline KernelType parse_kernel_type(const std::string& k) {
                              "'; expected Gaussian, Epanechnikov, Triangular or Uniform");
 }
 
+inline ParameterEstimationMethod parse_estimation_method(const std::string& m) {
+    if (m == "mle" || m == "MaximumLikelihood")
+        return ParameterEstimationMethod::MaximumLikelihood;
+    if (m == "lmom" || m == "lmoments" || m == "MethodOfLinearMoments")
+        return ParameterEstimationMethod::MethodOfLinearMoments;
+    if (m == "mom" || m == "moments" || m == "MethodOfMoments")
+        return ParameterEstimationMethod::MethodOfMoments;
+    throw std::runtime_error("unknown estimation method '" + m +
+                             "'; expected mle, lmom or mom");
+}
+
+inline std::vector<double> parse_fixed_parameters(const JsonValue& arr) {
+    const auto& items = arr.items();
+    std::vector<double> out;
+    out.reserve(items.size());
+    for (const JsonValue& v : items) {
+        if (v.is_null()) {
+            out.push_back(std::numeric_limits<double>::quiet_NaN());
+        } else if (v.type() == JsonValue::Type::String) {
+            const std::string& s = v.as_string();
+            if (s == "nan" || s == "NaN")
+                out.push_back(std::numeric_limits<double>::quiet_NaN());
+            else if (s == "inf" || s == "+inf" || s == "Infinity")
+                out.push_back(std::numeric_limits<double>::infinity());
+            else if (s == "-inf" || s == "-Infinity")
+                out.push_back(-std::numeric_limits<double>::infinity());
+            else
+                throw std::invalid_argument("invalid fixed_parameters entry '" + s +
+                                            "'; expected a number or null");
+        } else {
+            out.push_back(v.as_double());
+        }
+    }
+    return out;
+}
+
 inline std::unique_ptr<UnivariateDistributionBase> build_flat(const std::string& family,
                                                               const JsonValue& spec) {
     std::unique_ptr<UnivariateDistributionBase> d;
@@ -114,6 +159,55 @@ inline std::unique_ptr<UnivariateDistributionBase> build_flat(const std::string&
         throw std::runtime_error("unknown distribution family '" + family + "'");
     }
     std::vector<double> p = spec_parameters(spec);
+    const bool has_fit = spec.contains("fit") && !spec.at("fit").is_null();
+    if (has_fit && !p.empty())
+        throw std::invalid_argument("distribution '" + family +
+                                    "' spec cannot carry both 'parameters' and 'fit'");
+    if (has_fit) {
+        const JsonValue& fit = spec.at("fit");
+        std::vector<double> data = fit.at("data").as_double_vector();
+        ParameterEstimationMethod pe_method =
+            parse_estimation_method(fit.value_or("method", "mle"));
+        const bool fit_has_fp =
+            fit.contains("fixed_parameters") && !fit.at("fixed_parameters").is_null();
+        const bool top_has_fp =
+            spec.contains("fixed_parameters") && !spec.at("fixed_parameters").is_null();
+        const bool fit_has_fl =
+            fit.contains("fixed_location") && !fit.at("fixed_location").is_null();
+        const bool top_has_fl =
+            spec.contains("fixed_location") && !spec.at("fixed_location").is_null();
+        const bool has_fp = fit_has_fp || top_has_fp;
+        const bool has_fl = fit_has_fl || top_has_fl;
+        if (has_fp && has_fl)
+            throw std::invalid_argument(
+                "distribution fit: specify either 'fixed_parameters' or 'fixed_location', not "
+                "both");
+        if (has_fp || has_fl) {
+            auto* fest = dynamic_cast<IFixedParameterEstimation*>(d.get());
+            if (fest == nullptr)
+                throw std::runtime_error("distribution '" + family +
+                                         "' does not implement IFixedParameterEstimation");
+            std::vector<double> fixed;
+            if (has_fp) {
+                fixed = parse_fixed_parameters(fit_has_fp ? fit.at("fixed_parameters")
+                                                          : spec.at("fixed_parameters"));
+            } else {
+                double loc = (fit_has_fl ? fit.at("fixed_location") : spec.at("fixed_location"))
+                                 .as_double();
+                fixed.assign(static_cast<std::size_t>(d->number_of_parameters()),
+                             std::numeric_limits<double>::quiet_NaN());
+                if (!fixed.empty()) fixed[0] = loc;
+            }
+            fest->estimate(data, pe_method, fixed);
+        } else {
+            auto* est = dynamic_cast<IEstimation*>(d.get());
+            if (est == nullptr)
+                throw std::runtime_error("distribution '" + family +
+                                         "' does not implement IEstimation");
+            est->estimate(data, pe_method);
+        }
+        return d;
+    }
     if (!p.empty()) {
         if (static_cast<int>(p.size()) != d->number_of_parameters())
             throw std::invalid_argument(
@@ -299,8 +393,10 @@ inline bool is_composite_family(const std::string& family) {
 inline void prefit_marginal(UnivariateDistributionBase* marginal, const JsonValue& margin_spec,
                             const std::vector<double>& sample, const char* which) {
     if (marginal == nullptr) return;
-    if (!spec_parameters(margin_spec).empty() || is_composite_family(spec_family(margin_spec)))
-        return;  // already parameterized (flat parameters or composite spec); used as given
+    if (!spec_parameters(margin_spec).empty() ||
+        (margin_spec.contains("fit") && !margin_spec.at("fit").is_null()) ||
+        is_composite_family(spec_family(margin_spec)))
+        return;  // already parameterized (flat parameters, fit spec, or composite); used as given
     auto* est = dynamic_cast<IEstimation*>(marginal);
     if (est == nullptr)
         throw std::runtime_error(std::string("copula fit: ") + which + " names '" +
@@ -415,21 +511,33 @@ inline std::unique_ptr<MultivariateDistribution> build_multivariate(const JsonVa
         // leaves the ported default untouched. `seed` is what makes a dimension >= 3 CDF
         // reproducible at all: MVNDST draws from the instance's own Mersenne Twister, which
         // clock-seeds otherwise.
-        if (spec.contains("seed")) m->set_mvnuni_seed(spec.at("seed").as_int());
-        if (spec.contains("max_evaluations"))
+        if (spec.contains("seed") && !spec.at("seed").is_null())
+            m->set_mvnuni_seed(spec.at("seed").as_int());
+        if (spec.contains("max_evaluations") && !spec.at("max_evaluations").is_null())
             m->set_max_evaluations(spec.at("max_evaluations").as_int());
-        if (spec.contains("abs_error")) m->set_absolute_error(spec.at("abs_error").as_double());
-        if (spec.contains("rel_error")) m->set_relative_error(spec.at("rel_error").as_double());
+        if (spec.contains("abs_error") && !spec.at("abs_error").is_null())
+            m->set_absolute_error(spec.at("abs_error").as_double());
+        if (spec.contains("rel_error") && !spec.at("rel_error").is_null())
+            m->set_relative_error(spec.at("rel_error").as_double());
         return m;
     }
     if (family == "MultivariateStudentT") {
         double df = spec.at("df").as_double();
         std::vector<double> loc = spec.at("location").as_double_vector();
         std::unique_ptr<MultivariateStudentT> m =
-            !spec.contains("scale")
+            (!spec.contains("scale") || spec.at("scale").is_null())
                 ? std::make_unique<MultivariateStudentT>(df, std::move(loc))
                 : std::make_unique<MultivariateStudentT>(df, std::move(loc), rows(spec.at("scale")));
-        if (spec.contains("seed")) m->set_mvnuni_seed(spec.at("seed").as_int());
+        // The four Genz-Bretz MVTDST integrator settings, applied after construction to mirror
+        // MultivariateNormal above. Absent keys leave the ported defaults untouched.
+        if (spec.contains("seed") && !spec.at("seed").is_null())
+            m->set_mvnuni_seed(spec.at("seed").as_int());
+        if (spec.contains("max_evaluations") && !spec.at("max_evaluations").is_null())
+            m->set_max_evaluations(spec.at("max_evaluations").as_int());
+        if (spec.contains("abs_error") && !spec.at("abs_error").is_null())
+            m->set_absolute_error(spec.at("abs_error").as_double());
+        if (spec.contains("rel_error") && !spec.at("rel_error").is_null())
+            m->set_relative_error(spec.at("rel_error").as_double());
         return m;
     }
     if (family == "Dirichlet") return std::make_unique<Dirichlet>(spec.at("alpha").as_double_vector());

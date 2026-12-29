@@ -140,7 +140,12 @@ def test_the_density_verbs_evaluate_a_whole_vector_of_pairs():
     np.testing.assert_array_equal(
         cop.cdf(u, v), np.array([cop.cdf(u[i], v[i]) for i in range(len(u))])
     )
-    np.testing.assert_array_equal(cop.log_pdf(u, v), np.log(cop.pdf(u, v)))
+    np.testing.assert_array_equal(
+        cop.log_pdf(u, v), np.array([cop.log_pdf(u[i], v[i]) for i in range(len(u))])
+    )
+    # Numerics v2.3.0 computes Clayton log_pdf directly in log-space and pdf = exp(log_pdf),
+    # so log(pdf) may differ by 1 ULP from log_pdf.
+    np.testing.assert_allclose(cop.log_pdf(u, v), np.log(cop.pdf(u, v)), rtol=1e-14, atol=1e-15)
     # A scalar recycles against a vector, one value per pair.
     np.testing.assert_array_equal(cop.pdf(0.3, v), np.array([cop.pdf(0.3, vi) for vi in v]))
     assert cop.pdf(u, 0.5).shape == (3,)

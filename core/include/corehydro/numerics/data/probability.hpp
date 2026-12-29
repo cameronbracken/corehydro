@@ -1,4 +1,5 @@
-// ported from: Numerics/Data/Statistics/Probability.cs @ 7e8e8d1
+// ported from: Numerics/Data/Statistics/Probability.cs @ f97fb00
+// (v2.3.0 @ f97fb00 contains XML doc-comment updates only; no behavioral changes.)
 //
 // Selective port. `Probability` is a large static utility class (basic two-event rules,
 // joint-probability dispatch, unions, exclusive-combination enumeration, and three

@@ -1,36 +1,38 @@
-// ported from: Numerics/Distributions/Univariate/NoncentralT.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/NoncentralT.cs @ f97fb00
 //
-// Re-audited against v2.1.4's "Harden distribution parameter validation" wave: (1)
-// ValidateParameters now rejects NaN/Infinity in `v` explicitly -- the old `v < 1.0d` check
-// is false for both NaN and +Infinity, so a non-finite degrees-of-freedom could silently
-// read as valid; validate() below adds the missing isnan/isinf short-circuit (a genuine
-// behavior fix, not just a header/provenance bump). (2) SetParameters' assign-then-validate
-// ordering was already correct in this port (nu_/lambda_ assigned directly, single validate
-// call at the end) -- no change there. (3) C# also renamed NCT_CDF/NCTDist/NCT_INV to
-// EvaluateCdfWithFallback/EvaluateCdfSeries/InverseCdf and de-gotoed NCTDist's internal
-// control flow (dead labels/variables renamed for readability) -- per the task brief this
-// refactor is behavior-preserving and is deliberately NOT mirrored cosmetically here; only
-// the validation fix above is ported. Confirmed the existing oracle fixture values are
-// unchanged (same AS 243 math, just renamed locals/goto-free control flow in C#).
-//
-// The Noncentral t probability distribution with parameters ν (degrees of freedom) and
-// μ (noncentrality). CDF via the twin-series algorithm AS 243 (Guenther 1978 / Lenth 1989).
-// PDF computed from the CDF recurrence: for x != 0, PDF(x) = (v/x)*(NCT_CDF(x*sqrt(1+2/v), v+2, mu) - CDF(x));
-// for x == 0, PDF(0) = Gamma((v+1)/2) / (sqrt(pi*v)*Gamma(v/2)) * exp(-mu^2/2).
-// InverseCDF via bracket-and-Brent root-finding with a Jennett-Welch initial guess.
-// Mode via golden-section / parabolic Brent minimization of -PDF on [Q(0.001), Q(0.999)].
-// Skewness and Kurtosis via numerical CentralMoments (mirrors C# CentralMoments(1e-8)).
-// No IEstimation or ILinearMomentEstimation – C# implements neither.
-// Logic mirrors the C# source method-for-method.
+// The Noncentral t probability distribution with parameters nu (degrees of freedom >= 1) and
+// mu (noncentrality).
+// v2.3.0 sync (@ f97fb00):
+// - mean/standard_deviation via math::special::ratio_half; closed-form skewness (NaN for nu <= 3)
+//   and kurtosis (NaN for nu <= 4) replacing central_moments(1e-8).
+// - log_pdf & pdf via log-concave AGK integral (log_density, pdf(0) via ratio_half).
+// - cdf & ccdf via modal-started Benton-Krishnamoorthy poisson_mixture_series +
+//   negative_tail_integral (x < 0, mu > 0).
+// - inverse_cdf rejects NaN, tightens Brent solve to 1e-300, solves upper tail for p > 0.5.
+// - Implements IEstimation (MLE), IMaximumLikelihoodEstimation, IBootstrappable, and base vector
+//   overloads.
 #pragma once
-#include <string>
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
+#include "corehydro/numerics/data/statistics.hpp"
+#include "corehydro/numerics/distributions/base/distribution_numerics.hpp"
+#include "corehydro/numerics/distributions/base/gamma_distribution_numerics.hpp"
+#include "corehydro/numerics/distributions/base/i_bootstrappable.hpp"
+#include "corehydro/numerics/distributions/base/i_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
+#include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
+#include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/distributions/student_t.hpp"
+#include "corehydro/numerics/math/integration/adaptive_gauss_kronrod.hpp"
+#include "corehydro/numerics/math/optimization/brent_search.hpp"
+#include "corehydro/numerics/math/optimization/nelder_mead.hpp"
 #include "corehydro/numerics/math/rootfinding/brent.hpp"
 #include "corehydro/numerics/math/special/beta.hpp"
 #include "corehydro/numerics/math/special/gamma.hpp"
@@ -40,8 +42,20 @@ namespace corehydro::numerics::distributions {
 
 namespace sf_nct = corehydro::numerics::math::special;
 
-class NoncentralT : public UnivariateDistributionBase {
+class NoncentralT : public UnivariateDistributionBase,
+                    public IEstimation,
+                    public IMaximumLikelihoodEstimation,
+                    public IBootstrappable {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     // Default: 10 degrees of freedom, noncentrality = 0.
     NoncentralT() { set_parameters(10.0, 0.0); }
 
@@ -65,89 +79,160 @@ class NoncentralT : public UnivariateDistributionBase {
         lambda_ = mu;
         parameters_valid_ = validate(v, mu);
     }
-    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p); set_parameters(p[0], p[1]); }
+    void set_parameters(const std::vector<double>& p) override {
+        require_parameter_count(p);
+        set_parameters(p[0], p[1]);
+    }
 
     // --- Moments / support ---
-
-    // Mean = lambda * sqrt(v/2) * Gamma((v-1)/2) / Gamma(v/2)  when v > 1; else NaN.
     double mean() const override {
         if (nu_ > 1.0) {
-            return lambda_ * std::sqrt(nu_ / 2.0) *
-                   sf_nct::function((nu_ - 1.0) / 2.0) / sf_nct::function(nu_ / 2.0);
+            return lambda_ * std::sqrt(nu_ / 2.0) * sf_nct::ratio_half((nu_ - 1.0) / 2.0);
         }
         return kNaN;
     }
 
     double median() const override { return inverse_cdf(0.5); }
 
-    // Mode: maximize PDF on [Q(0.001), Q(0.999)] via Brent's parabolic/golden-section optimizer.
     double mode() const override {
-        double lo = inverse_cdf(0.001);
-        double hi = inverse_cdf(0.999);
-        return brent_maximize([this](double x) { return pdf(x); }, lo, hi);
+        math::optimization::BrentSearch brent(
+            [this](double x) { return pdf(x); }, inverse_cdf(0.001), inverse_cdf(0.999));
+        brent.compute_hessian = false;
+        brent.record_traces = false;
+        brent.maximize();
+        return brent.best_parameter_set().values[0];
     }
 
-    // SD = sqrt(v*(1+lambda^2)/(v-2) - lambda^2/2*(Gamma((v-1)/2)/Gamma(v/2))^2) for v > 2.
     double standard_deviation() const override {
         if (nu_ > 2.0) {
             double a = nu_ * (1.0 + lambda_ * lambda_) / (nu_ - 2.0);
             double b = nu_ * lambda_ * lambda_ / 2.0;
-            double c = sf_nct::function((nu_ - 1.0) / 2.0) / sf_nct::function(nu_ / 2.0);
+            double c = sf_nct::ratio_half((nu_ - 1.0) / 2.0);
             return std::sqrt(a - b * c * c);
         }
         return kNaN;
     }
 
-    // Skewness and Kurtosis via numerical CentralMoments (mirrors C# CentralMoments(1e-8)),
-    // but with a composite Gauss-Legendre quadrature in place of C#'s AdaptiveGaussKronrod
-    // (not yet ported). Accurate for near-symmetric cases (small |lambda|); for large |lambda|
-    // with small df these can diverge from the C# value and are NOT oracle-verified there.
-    // Revisit once the adaptive integrator (planned foundation task A7) is ported.
-    // (B9 additive: re-expose the base trapezoidal central_moments(int steps) overload,
-    // which the local central_moments(double) helper below would otherwise name-hide.)
-    using UnivariateDistributionBase::central_moments;
-    double skewness() const override { return central_moments(1e-8)[2]; }
-    double kurtosis() const override { return central_moments(1e-8)[3]; }
+    double skewness() const override {
+        double v = nu_;
+        if (!(v > 3.0)) return kNaN;
+        double d2 = lambda_ * lambda_;
+        double mu = lambda_ * std::sqrt(v / 2.0) * sf_nct::ratio_half((v - 1.0) / 2.0);
+        double variance = v * (1.0 + d2) / (v - 2.0) - mu * mu;
+        double m3 = mu * (v * (2.0 * v - 3.0 + d2) / ((v - 2.0) * (v - 3.0)) - 2.0 * variance);
+        return m3 / std::pow(variance, 1.5);
+    }
+
+    double kurtosis() const override {
+        double v = nu_;
+        if (!(v > 4.0)) return kNaN;
+        double d2 = lambda_ * lambda_;
+        double mu = lambda_ * std::sqrt(v / 2.0) * sf_nct::ratio_half((v - 1.0) / 2.0);
+        double variance = v * (1.0 + d2) / (v - 2.0) - mu * mu;
+        double e4 = v * v * (d2 * d2 + 6.0 * d2 + 3.0) / ((v - 2.0) * (v - 4.0));
+        double m4 = e4 - mu * mu *
+                             (v * ((v + 1.0) * d2 + 3.0 * (3.0 * v - 5.0)) /
+                                  ((v - 2.0) * (v - 3.0)) -
+                              3.0 * variance);
+        return m4 / (variance * variance);
+    }
 
     double minimum() const override { return -kInf; }
     double maximum() const override { return kInf; }
 
-    // --- Distribution functions ---
-
-    // PDF: for x != 0 uses the CDF recurrence from the C# source:
-    //   PDF(x) = (v/x) * (NCT_CDF(x*sqrt(1+2/v), v+2, mu) - CDF(x,v,mu))
-    // For x == 0: PDF(0) = Gamma((v+1)/2) / (sqrt(pi*v)*Gamma(v/2)) * exp(-mu^2/2).
-    double pdf(double x) const override {
-        if (!parameters_valid_) throw std::invalid_argument("NoncentralT: invalid parameters");
-        double v = nu_;
-        double u = lambda_;
-        if (x != 0.0) {
-            double A = nct_cdf(x * std::sqrt(1.0 + 2.0 / v), v + 2.0, u);
-            double B = nct_cdf(x, v, u);
-            double C = v / x;
-            return C * (A - B);
+    // --- Estimation ---
+    void estimate(const std::vector<double>& sample, ParameterEstimationMethod method) override {
+        distribution_numerics::validate_sample(sample, 4);
+        if (method == ParameterEstimationMethod::MaximumLikelihood) {
+            set_parameters(mle(sample));
         } else {
-            double A = sf_nct::function((v + 1.0) / 2.0);
-            double B = std::sqrt(kPi * v) * sf_nct::function(v / 2.0);
-            double C = std::exp(-(u * u) / 2.0);
-            return (A / B) * C;
+            throw std::logic_error(
+                "NoncentralT: only MaximumLikelihood estimation is implemented");
         }
     }
 
-    // CDF delegates to nct_dist — the AS 243 twin-series algorithm.
-    double cdf(double x) const override {
-        if (!parameters_valid_) throw std::invalid_argument("NoncentralT: invalid parameters");
-        return nct_dist(x, nu_, lambda_);
+    std::unique_ptr<UnivariateDistributionBase> bootstrap(ParameterEstimationMethod method,
+                                                          int sample_size,
+                                                          int seed = -1) const override {
+        auto new_distribution = std::make_unique<NoncentralT>(nu_, lambda_);
+        auto sample = new_distribution->generate_random_values(sample_size, seed);
+        new_distribution->estimate(sample, method);
+        if (!new_distribution->parameters_valid())
+            throw std::runtime_error("Bootstrapped distribution parameters are invalid.");
+        return new_distribution;
     }
 
-    // InverseCDF via bracket-then-Brent root-finding with Jennett-Welch initial guess.
+    void get_parameter_constraints(const std::vector<double>& sample,
+                                   std::vector<double>& initials, std::vector<double>& lowers,
+                                   std::vector<double>& uppers) const override {
+        distribution_numerics::validate_sample(sample, 4);
+        auto moments = data::product_moments(sample);
+        double mean_val = moments[0];
+        double second_moment = moments[1] * moments[1] + mean_val * mean_val;
+        if (!is_finite(mean_val) || !is_finite(second_moment))
+            throw std::invalid_argument("Sample moments must be finite.");
+        double v = 30.0;
+        double noncentrality = mean_val;
+        for (int i = 0; i < 20; ++i) {
+            noncentrality = mean_val / (std::sqrt(v / 2.0) * sf_nct::ratio_half((v - 1.0) / 2.0));
+            double denominator = second_moment - 1.0 - noncentrality * noncentrality;
+            v = denominator > 0.0 ? clamp(2.0 * second_moment / denominator, 2.5, 1000.0) : 1000.0;
+        }
+        noncentrality = mean_val / (std::sqrt(v / 2.0) * sf_nct::ratio_half((v - 1.0) / 2.0));
+        double noncentrality_bound =
+            std::pow(10.0, std::ceil(std::log10(std::max(std::fabs(noncentrality), 1.0)) + 1.0));
+        initials = {v, noncentrality};
+        lowers = {1.0, -noncentrality_bound};
+        uppers = {1000.0, noncentrality_bound};
+    }
+
+    std::vector<double> mle(const std::vector<double>& sample) const {
+        std::vector<double> initials, lowers, uppers;
+        get_parameter_constraints(sample, initials, lowers, uppers);
+        auto log_lh = [&sample](const std::vector<double>& x) {
+            NoncentralT t;
+            t.set_parameters(x);
+            return t.log_likelihood(sample);
+        };
+        math::optimization::NelderMead solver(log_lh, 2, initials, lowers, uppers);
+        solver.maximize();
+        return solver.best_parameters();
+    }
+
+    // --- Distribution functions ---
+    double pdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("NoncentralT: invalid parameters");
+        if (x != 0.0) {
+            return std::exp(log_density(x, nu_, lambda_));
+        } else {
+            return std::exp(-(lambda_ * lambda_) / 2.0) /
+                   (sf_nct::ratio_half(nu_ / 2.0) * std::sqrt(kPi * nu_));
+        }
+    }
+
+    double log_pdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("NoncentralT: invalid parameters");
+        if (x == 0.0) return std::log(pdf(0.0));
+        return log_density(x, nu_, lambda_);
+    }
+
+    double cdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("NoncentralT: invalid parameters");
+        return lower_tail(x, nu_, lambda_);
+    }
+
+    double ccdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("NoncentralT: invalid parameters");
+        return lower_tail(-x, nu_, -lambda_);
+    }
+
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
-        if (!parameters_valid_) throw std::invalid_argument("NoncentralT: invalid parameters");
-        return nct_inv(probability, nu_, lambda_);
+        if (!parameters_valid_) throw std::out_of_range("NoncentralT: invalid parameters");
+        return inverse_cdf_impl(probability, nu_, lambda_);
     }
 
     // --- Parameter display names (X1; C# NoncentralT.cs ParametersToString col0 +
@@ -164,362 +249,284 @@ class NoncentralT : public UnivariateDistributionBase {
     }
 
    private:
-    // --- Validate parameters: nu >= 1 (and finite) and mu finite ---
     static bool validate(double v, double mu) {
-        // `v < 1.0` alone is false for both NaN and +Infinity, so the explicit isnan/isinf
-        // check is required -- this is the v2.1.4 fix (see file header).
         if (std::isnan(v) || std::isinf(v) || v < 1.0) return false;
         if (std::isnan(mu) || std::isinf(mu)) return false;
         return true;
     }
 
-    // Standard normal CDF using erfc: mirrors Normal.StandardCDF -> MultivariateNormal.MVNPHI.
-    // Both evaluate erf-based CDFs; results match to well within 1e-10.
-    static double standard_normal_cdf(double z) {
-        return 0.5 * (1.0 + std::erf(z / kSqrt2));
-    }
+    static double log_density(double t, double df, double delta) {
+        if (std::isnan(t)) return kNaN;
+        if (std::isinf(t)) return -kInf;
+        double abs_t = std::fabs(t);
+        double sign = t > 0.0 ? 1.0 : -1.0;
 
-    // --- NCT_CDF: wrapper around nct_dist that catches non-convergence (ArgumentException)
-    //     and falls back to the normal approximation from the C# source.
-    double nct_cdf(double t, double df, double delta) const {
-        double ans;
-        bool failed = false;
-        try {
-            ans = nct_dist_checked(t, df, delta, failed);
-        } catch (...) {
-            failed = true;
-        }
-        if (failed) {
-            // Normal approximation fallback (mirrors C# catch block in NCT_CDF)
-            double Z = (t * (1.0 - 1.0 / (4.0 * df)) - delta) /
-                       std::sqrt(1.0 + t * t / (2.0 * df));
-            ans = standard_normal_cdf(Z);
-            if (ans < 0.0) ans = 0.0;
-            if (ans > 1.0) ans = 1.0;
-        }
-        return ans;
-    }
-
-    // --- NCTDist: AS 243 twin-series CDF.  Throws std::invalid_argument on non-convergence
-    //     (maps to C# ArgumentException).
-    static double nct_dist(double t, double df, double delta) {
-        bool failed = false;
-        double result = nct_dist_checked(t, df, delta, failed);
-        if (failed)
-            throw std::invalid_argument("NoncentralT: AS243 series failed to converge");
-        return result;
-    }
-
-    // Core AS 243 algorithm. On non-convergence sets failed=true; caller decides how to handle.
-    static double nct_dist_checked(double t, double df, double delta, bool& failed) {
-        // ALGORITHM AS 243  APPL. STATIST. (1989), VOL.38, NO. 1
-        // Translated from William A. Huber's C# port, which itself follows the FORTRAN.
-        //
-        // Constants matching the C# source exactly:
-        constexpr int ITRMAX = 10000;
-        constexpr double Errmax = 0.000000001;
-        constexpr double zero = 0.0;
-        constexpr double half = 0.5;
-        constexpr double one = 1.0;
-        constexpr double two = 2.0;
-        // R2PI = 1/{Gamma(1.5)*sqrt(2)} = sqrt(2/pi)
-        constexpr double r2pi = 0.797884560802865;
-        // ALNRPI = ln(sqrt(pi))
-        constexpr double alnrpi = 0.5723649429247;
-
-        failed = false;
-        double TNC = zero;
-        double TT = t;
-        double DEL = delta;
-        bool NEGDEL = false;
-
-        if (t < zero) {
-            NEGDEL = true;
-            TT = -TT;
-            DEL = -DEL;
-        }
-
-        // Compute x = t^2 / (t^2 + df); handles x <= 0 (t == 0) branch
-        double x = t * t / (t * t + df);
-        int N = 0;
-
-        if (x > zero) {
-            double LAMBDA = DEL * DEL;
-            double P = half * std::exp(-half * LAMBDA);
-            double q = r2pi * P * DEL;
-            double s = half - P;
-            double a = half;
-            double b = half * df;
-            double RXB = std::pow(one - x, b);
-            // ALBETA = ln(B(a,b)) = ln(sqrt(pi)) + log_gamma(b) - log_gamma(a+b)
-            double ALBETA = alnrpi + sf_nct::log_gamma(b) - sf_nct::log_gamma(a + b);
-            // IncompleteRatio(x, a, b, ALBETA) = I_x(a,b) the regularized incomplete beta
-            double XODD = sf_nct::beta::incomplete(a, b, x);
-            double GODD = two * RXB * std::exp(a * std::log(x) - ALBETA);
-            double XEVEN = one - RXB;
-            double GEVEN = b * x * RXB;
-            TNC = P * XODD + q * XEVEN;
-            double ERRBD;
-            N = 1;
-            do {
-                a = a + one;
-                XODD = XODD - GODD;
-                XEVEN = XEVEN - GEVEN;
-                GODD = GODD * x * (a + b - one) / a;
-                GEVEN = GEVEN * x * (a + b - half) / (a + half);
-                P = P * LAMBDA / (two * N);
-                q = q * LAMBDA / (two * N + one);
-                s = s - P;
-                N = N + 1;
-                TNC = TNC + P * XODD + q * XEVEN;
-                ERRBD = two * s * (XODD - GODD);
-            } while (ERRBD > Errmax && N <= ITRMAX);
-        }
-        // Twenty: label — check iteration count (only relevant when x > 0)
-        if (x > zero && N > ITRMAX) {
-            failed = true;
-            return 0.0;
-        }
-
-        if (NEGDEL) {
-            // TNC = Normal.StandardCDF(DEL) - TNC
-            TNC = standard_normal_cdf(DEL) - TNC;
+        double s_star = 0.0;
+        double sqrt_curvature_term = 0.0;
+        if (abs_t >= 1.0) {
+            double ratio = df / (abs_t * abs_t);
+            double root = std::sqrt(delta * delta + 4.0 * df * (1.0 + ratio));
+            s_star = sign * delta >= 0.0
+                         ? (sign * delta + root) / (2.0 * abs_t * (1.0 + ratio))
+                         : 2.0 * df / (abs_t * (root - sign * delta));
+            sqrt_curvature_term = abs_t * std::sqrt(1.0 + ratio);
         } else {
-            TNC = TNC + (1.0 - standard_normal_cdf(DEL));
+            double sum = t * t + df;
+            double root = std::sqrt(t * t * delta * delta + 4.0 * df * sum);
+            s_star = t * delta >= 0.0 ? (t * delta + root) / (2.0 * sum)
+                                      : 2.0 * df / (root - t * delta);
+            sqrt_curvature_term = std::sqrt(sum);
         }
-        return TNC;
+
+        double c = std::sqrt(df) / s_star;
+        double m = std::max(sqrt_curvature_term, c);
+        double sigma = 1.0 / (m * std::sqrt((sqrt_curvature_term / m) * (sqrt_curvature_term / m) +
+                                            (c / m) * (c / m)));
+
+        double a = df / 2.0;
+        double w = a * s_star * s_star;
+        double log_kernel =
+            w >= 1E-300 ? distribution_numerics::gamma_log_density(a, w) + std::log(w)
+                        : a * (std::log(a) + 2.0 * std::log(s_star)) - w - sf_nct::log_gamma(a);
+        double residual = t * s_star - delta;
+        double g_star = log_kernel - 0.5 * residual * residual;
+
+        double lower = std::max(-s_star / sigma, -std::sqrt(90.0));
+        double upper = std::sqrt(90.0) / (sigma * sqrt_curvature_term);
+        auto integrand = [df, t, delta, s_star, sigma](double d) {
+            double step = sigma * d;
+            double g = df * (corehydro::numerics::log1p(step / s_star) -
+                             0.5 * step * (2.0 * s_star + step)) -
+                       0.5 * t * step * (t * (2.0 * s_star + step) - 2.0 * delta);
+            return std::exp(g);
+        };
+        double integral = integrate_agk(integrand, lower, upper);
+        return std::log(2.0) - kLogSqrt2PI + g_star + std::log(sigma) + std::log(integral);
     }
 
-    // --- NCT_INV: inverse via bracket + Brent root-finding.
-    //     Mirrors C# NCT_INV method-for-method.
-    double nct_inv(double p, double df, double delta) const {
-        constexpr double ytol = 0.0000001;
-        constexpr double xtol = 0.0000001;
-        constexpr int iterMax = 50;
+    static double integrate_agk(const std::function<double(double)>& function, double min_val,
+                                double max_val) {
+        if (!(max_val > min_val)) return 0.0;
+        math::integration::AdaptiveGaussKronrod quadrature(function, min_val, max_val);
+        quadrature.relative_tolerance = 1E-14;
+        quadrature.absolute_tolerance = 1E-15;
+        quadrature.report_failure = false;
+        quadrature.integrate();
+        return quadrature.result();
+    }
 
-        double t0 = nct_inv0(p, df, delta);
-        double y0 = nct_dist(t0, df, delta) - p;
-        double tInc;
-        if (y0 > ytol) {
-            tInc = -1.0;
-        } else if (y0 < -ytol) {
-            tInc = 1.0;
+    static double lower_tail(double t, double df, double delta) {
+        if (std::isnan(t)) return kNaN;
+        if (std::isinf(t)) return t > 0.0 ? 1.0 : 0.0;
+        if (t == 0.0) return Normal::standard_cdf(-delta);
+        if (t > 0.0) {
+            double normal_part = Normal::standard_cdf(-delta);
+            return std::min(1.0,
+                            normal_part + poisson_mixture_series(t, df, delta, false, normal_part));
+        }
+        if (delta <= 0.0) return poisson_mixture_series(-t, df, -delta, true, 0.0);
+        return negative_tail_integral(t, df, delta);
+    }
+
+    static double poisson_mixture_series(double t, double df, double delta, bool upper,
+                                         double offset) {
+        double y = 0.0, yc = 0.0;
+        if (t * t > df) {
+            double ratio = df / (t * t);
+            y = 1.0 / (1.0 + ratio);
+            yc = ratio / (1.0 + ratio);
         } else {
-            return t0;
+            double ratio = t * t / df;
+            y = ratio / (1.0 + ratio);
+            yc = 1.0 / (1.0 + ratio);
         }
+        double b = df / 2.0;
+        double lambda = delta * delta / 2.0;
+        if (y == 0.0 || yc == 0.0) {
+            bool full = (y == 0.0) == upper;
+            return full ? Normal::standard_cdf(delta) : 0.0;
+        }
+        constexpr double kEpsilon = 1E-16;
+        double log_lambda = std::log(lambda);
+        double log_y = std::log(y);
+        double log_yc = std::log(yc);
+        double log_gamma_b = sf_nct::log_gamma(b);
+        double sign = delta < 0.0 ? -1.0 : 1.0;
+        double log_abs_delta = std::log(std::fabs(delta));
 
-        // Find a bracket through overshooting (secant method).
-        double t1 = t0 + tInc;
-        double y1 = nct_dist(t1, df, delta) - p;
-        int iter = 0;
-        while ((y0 < 0.0) != (y1 > 0.0) &&
-               std::fabs(t1 - t0) > xtol &&
-               iter < iterMax) {
-            double Slope = (y1 - y0) / (t1 - t0);
-            if (Slope == 0.0) {
-                return (t1 + t0) / 2.0;
+        auto log_recurrence_term = [b, log_gamma_b, log_y, log_yc](double a) {
+            return sf_nct::log_gamma(a + b) - sf_nct::log_gamma(a + 1.0) - log_gamma_b +
+                   a * log_y + b * log_yc;
+        };
+
+        auto incomplete_beta = [b, y, yc, upper](double a) {
+            bool lower_is_small = y <= a / (a + b);
+            if (upper)
+                return lower_is_small ? 1.0 - sf_nct::beta::incomplete(a, b, y)
+                                      : sf_nct::beta::incomplete(b, a, yc);
+            return lower_is_small ? sf_nct::beta::incomplete(a, b, y)
+                                  : 1.0 - sf_nct::beta::incomplete(b, a, yc);
+        };
+
+        auto recurrence_step = [&incomplete_beta](double current, double change, double a) {
+            if (change < 0.0 && -change > 0.5 * current) return incomplete_beta(a);
+            return current + change;
+        };
+
+        if (lambda == 0.0) return 0.5 * incomplete_beta(0.5);
+
+        int k = static_cast<int>(
+            std::min(std::floor(lambda), static_cast<double>(std::numeric_limits<int>::max() - 1)));
+        if (!upper && incomplete_beta(k + 0.5) < 1E-280) {
+            int low = 0, high = k;
+            while (high - low > 1) {
+                int middle = low + (high - low) / 2;
+                if (log_recurrence_term(middle + 0.5) >= -600.0)
+                    low = middle;
+                else
+                    high = middle;
             }
-            double t2 = t0 - 2.0 * y0 / Slope;
-            t0 = t1;
-            t1 = t2;
-            y0 = y1;
-            y1 = nct_dist(t1, df, delta) - p;
-            iter = iter + 1;
+            k = low;
+        }
+        int max_terms = 1000 + static_cast<int>(std::min(100.0 * std::sqrt(lambda), 1E8));
+
+        double p0 = std::exp(-lambda + k * log_lambda - sf_nct::log_gamma(k + 1.0));
+        double q0 = sign * std::exp(-lambda + k * log_lambda + log_abs_delta -
+                                    0.5 * std::log(2.0) - sf_nct::log_gamma(k + 1.5));
+        double a_p = k + 0.5, a_q = k + 1.0;
+        double i_p0 = incomplete_beta(a_p);
+        double i_q0 = incomplete_beta(a_q);
+        double g_p0 = std::exp(log_recurrence_term(a_p));
+        double g_q0 = std::exp(log_recurrence_term(a_q));
+        double direction = upper ? 1.0 : -1.0;
+        double sum = p0 * i_p0 + q0 * i_q0;
+
+        // Forward from the starting index.
+        double p = p0, q = q0, i_p = i_p0, i_q = i_q0, g_p = g_p0, g_q = g_q0;
+        for (int j = k;; ++j) {
+            if (j - k > max_terms)
+                throw std::runtime_error("The noncentral t series did not converge.");
+            double next_p = p * lambda / (j + 1.0);
+            double next_q = q * lambda / (j + 1.5);
+            i_p = recurrence_step(i_p, direction * g_p, j + 1.5);
+            i_q = recurrence_step(i_q, direction * g_q, j + 2.0);
+            g_p *= y * (j + 0.5 + b) / (j + 1.5);
+            g_q *= y * (j + 1.0 + b) / (j + 2.0);
+            p = next_p;
+            q = next_q;
+            double term = p * i_p + q * i_q;
+            sum += term;
+            double rate = lambda / (j + 2.0);
+            double bound = upper ? kInf : i_p + i_q;
+            if (rate < 1.0)
+                bound = std::min(bound, (p + std::fabs(q)) * (upper ? 1.0 : std::max(i_p, i_q)) *
+                                            rate / (1.0 - rate));
+            if (bound <= kEpsilon * (std::fabs(sum) + offset)) break;
         }
 
-        // Solve for T using Brent root-finding.
-        double lo = std::min(t0, t1);
-        double hi = std::max(t0, t1);
-        double ANS = math::rootfinding::solve(
-            [&](double x) { return nct_dist(x, df, delta) - p; },
-            lo, hi, xtol, 1000, /*report_failure=*/false);
-        return ANS;
+        // Backward from the starting index.
+        p = p0;
+        q = q0;
+        i_p = i_p0;
+        i_q = i_q0;
+        g_p = g_p0 * a_p / ((a_p - 1.0 + b) * y);
+        g_q = g_q0 * a_q / ((a_q - 1.0 + b) * y);
+        for (int j = k - 1; j >= 0; --j) {
+            if (k - j > max_terms)
+                throw std::runtime_error("The noncentral t series did not converge.");
+            p *= (j + 1.0) / lambda;
+            q *= (j + 1.5) / lambda;
+            i_p = recurrence_step(i_p, -direction * g_p, j + 0.5);
+            i_q = recurrence_step(i_q, -direction * g_q, j + 1.0);
+            g_p *= (j + 0.5) / ((j - 0.5 + b) * y);
+            g_q *= (j + 1.0) / ((j + b) * y);
+            double term = p * i_p + q * i_q;
+            sum += term;
+            double rate = j / lambda;
+            double bound =
+                (p + std::fabs(q)) * (upper ? std::max(i_p, i_q) : 1.0) * rate / (1.0 - rate);
+            if (bound <= kEpsilon * (std::fabs(sum) + offset)) break;
+        }
+        return 0.5 * sum;
     }
 
-    // --- NCTInv0: initial estimate using the Jennett-Welch approximation.
-    //     Mirrors C# NCTInv0 method-for-method.
-    double nct_inv0(double P, double N, double D) const {
-        // Jennett & Welch approximation, formula (14.1), Johnson & Kotz Vol. 2.
-        double z = sf_nct::detail::normal_standard_z(P);
-        double b = std::exp(sf_nct::log_gamma((N + 1.0) / 2.0) - sf_nct::log_gamma(N / 2.0)) *
-                   std::sqrt(2.0 / N);
-        double u2 = z * z;
-        double b2 = b * b;
-        double denom = b2 - u2 * (1.0 - b2);
-        double disc = b2 + (1.0 - b2) * (D * D - u2);
-        if (disc > 0.0 && std::fabs(denom) > 1e-12) {
-            return (D * b + z * std::sqrt(disc)) / denom;
+    static double negative_tail_integral(double t, double df, double delta) {
+        double a = df / 2.0;
+        double scale = df / (2.0 * t * t);
+        if (std::isinf(scale) && scale > 0.0) return Normal::standard_cdf(-delta);
+
+        auto log_integrand = [a, scale, delta](double u) {
+            double value = -0.5 * (delta + u) * (delta + u) +
+                           distribution_numerics::gamma_log_cdf(a, scale * u * u);
+            return std::max(value, -1E300);
+        };
+
+        double upper_bound = 2.0 * df / (delta + std::sqrt(delta * delta + 4.0 * df));
+        math::optimization::BrentSearch search(log_integrand, 0.0, upper_bound);
+        search.report_failure = false;
+        search.compute_hessian = false;
+        search.record_traces = false;
+        search.maximize();
+        double u_hat = search.best_parameter_set().values[0];
+        double h_hat = log_integrand(u_hat);
+        if (h_hat <= -1E300) return 0.0;
+
+        double lower = std::max(0.0, u_hat - 10.0);
+        double upper = u_hat + 10.0;
+        double split = clamp(std::fabs(t) * (1.0 + 12.0 / std::sqrt(df)), lower, upper);
+        auto shifted = [&log_integrand, h_hat](double u) {
+            return std::exp(log_integrand(u) - h_hat);
+        };
+        double integral = integrate_agk(shifted, lower, split) + integrate_agk(shifted, split, upper);
+        return std::exp(h_hat - kLogSqrt2PI + std::log(integral));
+    }
+
+    static double inverse_cdf_impl(double p, double df, double delta) {
+        double guess = initial_inverse_cdf_estimate(p, df, delta);
+        if (!is_finite(guess)) guess = delta;
+        double lower = guess, upper = guess;
+        double step = std::max(1.0, 0.1 * std::fabs(guess));
+        if (lower_tail(guess, df, delta) < p) {
+            upper = guess + step;
+            while (lower_tail(upper, df, delta) < p && !std::isinf(upper)) {
+                lower = upper;
+                step *= 2.0;
+                upper += step;
+            }
         } else {
-            // Fallback: offset central-t quantile by noncentrality
-            // Mirror C#: new StudentT(N).InverseCDF(P) + D
-            // Central t quantile via incomplete beta inverse (same as StudentT::inverse_cdf
-            // with mu=0, sigma=1) — use the mid-range path.
-            return student_t_quantile(P, N) + D;
+            lower = guess - step;
+            while (lower_tail(lower, df, delta) > p && !std::isinf(lower)) {
+                upper = lower;
+                step *= 2.0;
+                lower -= step;
+            }
         }
+        if (std::isinf(lower) || std::isinf(upper)) return std::isinf(lower) ? lower : upper;
+        if (p > 0.5)
+            return math::rootfinding::solve(
+                [p, df, delta](double x) { return (1.0 - p) - lower_tail(-x, df, -delta); }, lower,
+                upper, 1E-300, 1000, false);
+        return math::rootfinding::solve(
+            [p, df, delta](double x) { return lower_tail(x, df, delta) - p; }, lower, upper, 1E-300,
+            1000, false);
     }
 
-    // Central t quantile (mu=0, sigma=1, nu=N) — mirrors StudentT::inverse_cdf.
-    static double student_t_quantile(double probability, double nu) {
-        if (probability > 0.25 && probability < 0.75) {
-            if (probability == 0.5) return 0.0;
-            double z = sf_nct::beta::incomplete_inverse(
-                0.5, 0.5 * nu, std::fabs(1.0 - 2.0 * probability));
-            double t = std::sqrt(nu * z / (1.0 - z));
-            if (probability < 0.5) t = -t;
-            return t;
-        } else {
-            int rflg = -1;
-            double p = probability;
-            if (p >= 0.5) {
-                p = 1.0 - p;
-                rflg = 1;
-            }
-            double z = sf_nct::beta::incomplete_inverse(0.5 * nu, 0.5, 2.0 * p);
-            if (std::numeric_limits<double>::max() * z < nu) {
-                return static_cast<double>(rflg) * std::numeric_limits<double>::max();
-            }
-            double t = std::sqrt(nu / z - nu);
-            return static_cast<double>(rflg) * t;
+    static double initial_inverse_cdf_estimate(double probability, double degrees_of_freedom,
+                                               double noncentrality) {
+        double z = Normal::standard_z(probability);
+        double gamma_ratio =
+            std::sqrt(2.0 / degrees_of_freedom) / sf_nct::ratio_half(degrees_of_freedom / 2.0);
+        double z_squared = z * z;
+        double gamma_ratio_squared = gamma_ratio * gamma_ratio;
+        double denominator = gamma_ratio_squared - z_squared * (1.0 - gamma_ratio_squared);
+        double discriminant =
+            gamma_ratio_squared +
+            (1.0 - gamma_ratio_squared) * (noncentrality * noncentrality - z_squared);
+        if (discriminant > 0.0 && std::fabs(denominator) > 1e-12) {
+            return (noncentrality * gamma_ratio + z * std::sqrt(discriminant)) / denominator;
         }
-    }
-
-    // --- Brent's parabolic + golden-section maximizer.
-    //     Mirrors BrentSearch.Optimize() with sign-flip for maximization.
-    //     Used only for Mode computation.
-    static double brent_maximize(const std::function<double(double)>& f, double ax, double cx) {
-        constexpr double CGOLD = 0.381966;
-        constexpr double ZEPS = corehydro::numerics::kDoubleMachineEpsilon * 1.0e-3;
-        constexpr int max_iter = 500;
-        constexpr double tol = 1e-8;
-
-        double bx = 0.5 * (ax + cx);
-        double a = (ax < cx ? ax : cx);
-        double b = (ax > cx ? ax : cx);
-        double x = bx, w = bx, v = bx;
-        // Maximize f = minimize -f
-        double fx = -f(x), fw = fx, fv = fx;
-        double e = 0.0, d = 0.0;
-
-        for (int i = 0; i < max_iter; ++i) {
-            double xm = 0.5 * (a + b);
-            double tol2 = 2.0 * (tol * std::fabs(x) + ZEPS);
-            if (std::fabs(x - xm) <= tol2 - 0.5 * (b - a)) break;
-
-            double p = 0.0, q = 0.0, r = 0.0, u = 0.0;
-            if (std::fabs(e) > tol * std::fabs(x) + ZEPS) {
-                r = (x - w) * (fx - fv);
-                q = (x - v) * (fx - fw);
-                p = (x - v) * q - (x - w) * r;
-                q = 2.0 * (q - r);
-                if (q > 0.0) p = -p;
-                q = std::fabs(q);
-                double etemp = e;
-                e = d;
-                if (std::fabs(p) >= std::fabs(0.5 * q * etemp) ||
-                    p <= q * (a - x) || p >= q * (b - x)) {
-                    e = (x >= xm) ? (a - x) : (b - x);
-                    d = CGOLD * e;
-                } else {
-                    d = p / q;
-                    u = x + d;
-                    if ((u - a) < tol2 || (b - u) < tol2)
-                        d = (xm >= x) ? std::fabs(tol * std::fabs(x) + ZEPS)
-                                      : -(std::fabs(tol * std::fabs(x) + ZEPS));
-                }
-            } else {
-                e = (x >= xm) ? (a - x) : (b - x);
-                d = CGOLD * e;
-            }
-            double tol1 = tol * std::fabs(x) + ZEPS;
-            u = (std::fabs(d) >= tol1) ? (x + d) : (x + (d >= 0 ? tol1 : -tol1));
-            double fu = -f(u);
-
-            if (fu <= fx) {
-                if (u < x) b = x; else a = x;
-                v = w; fv = fw;
-                w = x; fw = fx;
-                x = u; fx = fu;
-            } else {
-                if (u < x) a = u; else b = u;
-                if (fu <= fw || w == x) {
-                    v = w; fv = fw;
-                    w = u; fw = fu;
-                } else if (fu <= fv || v == x || v == w) {
-                    v = u; fv = fu;
-                }
-            }
-        }
-        return x;
-    }
-
-    // --- Numerical central moments mirroring C# CentralMoments(1e-8).
-    //     C# uses AdaptiveGaussKronrod on [InverseCDF(1e-16), InverseCDF(1-1e-16)].
-    //     We mirror using composite Gauss-Legendre (7-point rule) on the same interval
-    //     via x = Q(p) variable change: E[f(X)] = integral_0^1 f(Q(p)) dp.
-    //     Partition [1e-16, 1-1e-16] into sub-intervals to resolve the tails.
-    //     Returns {u1, u2, u3, u4} matching C# CentralMoments indices:
-    //       [0]=mean, [1]=sd, [2]=skewness, [3]=kurtosis.
-    std::vector<double> central_moments(double /*eps*/) const {
-        // 7-point Gauss-Legendre nodes and weights on [-1,1]
-        static constexpr double gl_nodes[7] = {
-            -0.9491079123427585, -0.7415311855993945, -0.4058451513773972,
-             0.0,
-             0.4058451513773972,  0.7415311855993945,  0.9491079123427585};
-        static constexpr double gl_weights[7] = {
-             0.1294849661688697,  0.2797053914892767,  0.3818300505051189,
-             0.4179591836734694,
-             0.3818300505051189,  0.2797053914892767,  0.1294849661688697};
-
-        // Break the probability interval into sub-segments to resolve the tails.
-        // Fine-grained near 0 and 1 to capture the heavy-tailed 4th moment accurately.
-        static const double breakpoints[] = {
-            1e-16, 1e-12, 1e-10, 1e-8, 1e-6, 1e-5, 1e-4, 5e-4, 1e-3, 5e-3,
-            0.01, 0.02, 0.05, 0.10, 0.20, 0.30, 0.5,
-            0.70, 0.80, 0.90, 0.95, 0.98, 0.99,
-            1.0-5e-3, 1.0-1e-3, 1.0-5e-4, 1.0-1e-4, 1.0-1e-5, 1.0-1e-6,
-            1.0-1e-8, 1.0-1e-10, 1.0-1e-12, 1.0-1e-16};
-        constexpr int n_breaks = 33;
-
-        // First pass: compute mean via E[X] = integral x*pdf(x) dx = integral Q(p) dp
-        double u1 = 0.0;
-        for (int seg = 0; seg + 1 < n_breaks; ++seg) {
-            double pa = breakpoints[seg], pb = breakpoints[seg + 1];
-            double mid = 0.5 * (pa + pb), half_len = 0.5 * (pb - pa);
-            for (int k = 0; k < 7; ++k) {
-                double p = mid + half_len * gl_nodes[k];
-                double x = inverse_cdf(p);
-                u1 += half_len * gl_weights[k] * x;
-            }
-        }
-
-        // Second pass: compute variance = E[(X-u1)^2]
-        double u2_sq = 0.0;
-        for (int seg = 0; seg + 1 < n_breaks; ++seg) {
-            double pa = breakpoints[seg], pb = breakpoints[seg + 1];
-            double mid = 0.5 * (pa + pb), half_len = 0.5 * (pb - pa);
-            for (int k = 0; k < 7; ++k) {
-                double p = mid + half_len * gl_nodes[k];
-                double x = inverse_cdf(p) - u1;
-                u2_sq += half_len * gl_weights[k] * x * x;
-            }
-        }
-        double u2 = std::sqrt(u2_sq);
-
-        // Third pass: compute standardised skewness and kurtosis
-        double sum3 = 0.0, sum4 = 0.0;
-        for (int seg = 0; seg + 1 < n_breaks; ++seg) {
-            double pa = breakpoints[seg], pb = breakpoints[seg + 1];
-            double mid = 0.5 * (pa + pb), half_len = 0.5 * (pb - pa);
-            for (int k = 0; k < 7; ++k) {
-                double p = mid + half_len * gl_nodes[k];
-                double z = (u2 > 0.0) ? (inverse_cdf(p) - u1) / u2 : 0.0;
-                double z2 = z * z;
-                sum3 += half_len * gl_weights[k] * z * z2;
-                sum4 += half_len * gl_weights[k] * z2 * z2;
-            }
-        }
-
-        return {u1, u2, sum3, sum4};
+        StudentT student_t(degrees_of_freedom);
+        return student_t.inverse_cdf(probability) + noncentrality;
     }
 
     double nu_ = 10.0;

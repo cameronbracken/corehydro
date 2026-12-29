@@ -18,7 +18,7 @@
         { "method": "pdf",      "args": [2.0],  "expected": 0.0,  "mode": "abs", "tol": 1e-12 },
         { "method": "cdf",      "args": [0.0],  "expected": 0.5,  "mode": "abs", "tol": 1e-12 },
         { "method": "cdf",      "args": [1.0],  "expected": 1.0,  "mode": "abs", "tol": 1e-12 },
-        { "method": "cdf",      "args": [0.5],  "expected": 0.75, "mode": "abs", "tol": 1e-12 },
+        { "method": "cdf",      "args": [0.5],  "expected": 0.5,  "mode": "abs", "tol": 1e-12 },
         { "method": "quantile", "args": [0.0],  "expected": 0.0,  "mode": "abs", "tol": 1e-9 },
         { "method": "quantile", "args": [1.0],  "expected": 1.0,  "mode": "abs", "tol": 1e-9 },
         { "method": "quantile", "args": [0.3],  "expected": 0.0,  "mode": "abs", "tol": 1e-9 },

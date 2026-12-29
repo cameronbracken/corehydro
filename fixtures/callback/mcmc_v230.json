@@ -1,0 +1,166 @@
+{
+  "kind": "callback",
+  "source": "Numerics/Sampling/MCMC/SNIS.cs (zero-census-failure risk coverage: non-uniform Normal/Triangular priors via callback/mcmc directly discriminating the v2.3.0 -logPrior importance weight correction and MAP MVN importance proposal); curated via oracle_emitter against Numerics v2.3.0.",
+  "cases": [
+    {
+      "name": "snis_nonuniform_normal_prior_randomize",
+      "construct": {
+        "group": "mcmc",
+        "method": "sample",
+        "callback": "Mcmc_GaussianKernel",
+        "options": {
+          "sampler": "SNIS",
+          "priors": [
+            {
+              "family": "Normal",
+              "parameters": [
+                3.0,
+                1.5
+              ]
+            }
+          ],
+          "iterations": 3000,
+          "warmup": 0,
+          "chains": 1,
+          "thinning": 1,
+          "initial_iterations": 1,
+          "output_length": 500,
+          "seed": 12345,
+          "initialize": "Randomize"
+        }
+      },
+      "assertions": [
+        {
+          "method": "named",
+          "expected": 4.978470819624909,
+          "mode": "abs",
+          "name": "posterior_mean[0]",
+          "tol": 1e-10
+        },
+        {
+          "method": "named",
+          "expected": 0.45254701322251606,
+          "mode": "abs",
+          "name": "posterior_sd[0]",
+          "tol": 1e-10
+        },
+        {
+          "method": "named",
+          "expected": 4.961046010254047,
+          "mode": "abs",
+          "name": "posterior_median[0]",
+          "tol": 1e-10
+        },
+        {
+          "method": "named",
+          "expected": 4.235251530538719,
+          "mode": "abs",
+          "name": "posterior_lower_ci[0]",
+          "tol": 1e-10
+        },
+        {
+          "method": "named",
+          "expected": 5.73640504172163,
+          "mode": "abs",
+          "name": "posterior_upper_ci[0]",
+          "tol": 1e-10
+        },
+        {
+          "method": "named",
+          "expected": 5.004187435122483,
+          "mode": "abs",
+          "name": "map[0]",
+          "tol": 1e-10
+        },
+        {
+          "method": "named",
+          "expected": 4.057175554596861,
+          "mode": "abs",
+          "name": "ess[0]",
+          "tol": 1e-10
+        }
+      ]
+    },
+    {
+      "name": "snis_nonuniform_linear_map",
+      "construct": {
+        "group": "mcmc",
+        "method": "sample",
+        "callback": "Mcmc_LinearKernel",
+        "options": {
+          "sampler": "SNIS",
+          "priors": [
+            {
+              "family": "Triangular",
+              "parameters": [
+                -4.0,
+                0.0,
+                4.0
+              ]
+            },
+            {
+              "family": "Triangular",
+              "parameters": [
+                0.0,
+                2.0,
+                4.0
+              ]
+            }
+          ],
+          "iterations": 3000,
+          "warmup": 0,
+          "chains": 1,
+          "thinning": 1,
+          "initial_iterations": 1,
+          "output_length": 500,
+          "seed": 12345,
+          "initialize": "MAP"
+        }
+      },
+      "assertions": [
+        {
+          "method": "named",
+          "expected": 0.048879638717264751,
+          "mode": "abs",
+          "name": "posterior_mean[0]",
+          "tol": 1e-07
+        },
+        {
+          "method": "named",
+          "expected": 0.79714597517509234,
+          "mode": "abs",
+          "name": "posterior_sd[0]",
+          "tol": 1e-07
+        },
+        {
+          "method": "named",
+          "expected": 1.9924644427592835,
+          "mode": "abs",
+          "name": "posterior_mean[1]",
+          "tol": 1e-07
+        },
+        {
+          "method": "named",
+          "expected": 0.15879724009388194,
+          "mode": "abs",
+          "name": "posterior_sd[1]",
+          "tol": 1e-07
+        },
+        {
+          "method": "named",
+          "expected": 13.134770211784403,
+          "mode": "abs",
+          "name": "ess[0]",
+          "tol": 1e-06
+        },
+        {
+          "method": "named",
+          "expected": 13.993489756495828,
+          "mode": "abs",
+          "name": "ess[1]",
+          "tol": 1e-06
+        }
+      ]
+    }
+  ]
+}

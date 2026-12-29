@@ -375,8 +375,10 @@ void test_nuts_gradient_reuse_counts() {
         sampler.sample();
         return calls;
     };
-    CHECK_EQ(count_calls(true), 4611);
-    CHECK_EQ(count_calls(false), 11809);
+    // v2.3.0 Test_NUTS_GradientReuse.cs @ f97fb00: step size fixed at exp(log_eps_bar) before the
+    // first sampling transition (warmup + 1).
+    CHECK_EQ(count_calls(true), 4599);
+    CHECK_EQ(count_calls(false), 12041);
 }
 
 void test_nuts_target_controls_step_size_and_reports_diagnostics() {

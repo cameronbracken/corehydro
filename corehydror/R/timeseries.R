@@ -272,6 +272,9 @@ ts_moving_sum <- function(ts, period, min_valid_count = NULL) {
 #' @param ts a `corehydro_ts`.
 #' @param lag the gap between the elements being subtracted. Default 1.
 #' @param differences how many times to difference. Default 1.
+#' @param label_at_later_date logical; when `FALSE` (the default), each differenced ordinate
+#'   keeps the earlier date (anchored to the source start date); when `TRUE`, each differenced
+#'   ordinate carries the later date of the pair being differenced.
 #' @return a `corehydro_ts`.
 #' @examples
 #' ts <- time_series(as.Date("2000-01-01") + 0:5, c(3, 1, 4, 1, 5, 9))
@@ -284,10 +287,13 @@ ts_cumulative_sum <- function(ts) {
 
 #' @rdname ts_cumulative_sum
 #' @export
-ts_difference <- function(ts, lag = 1, differences = 1) {
+ts_difference <- function(ts, lag = 1, differences = 1, label_at_later_date = FALSE) {
   ts_check(ts)
-  ts_run_series(ts, "difference",
-                list(lag = as.integer(lag), differences = as.integer(differences)))
+  ts_run_series(ts, "difference", list(
+    lag = as.integer(lag),
+    differences = as.integer(differences),
+    label_at_later_date = isTRUE(label_at_later_date)
+  ))
 }
 
 #' Smooth a time series for threshold diagnostics
@@ -474,6 +480,72 @@ ts_convert_interval <- function(ts, to, average = TRUE) {
   to <- ts_match_token(to, ts_interval_names_vec, "to")
   ts_run_series(ts, "convert_interval",
                 list(to_interval = to, average = isTRUE(average)), interval = to)
+}
+
+#' Generate anchored regular dates
+#'
+#' Mirrors the C# `TimeSeries.AnchoredDates`: generates `count` regular UTC timestamps anchored
+#' to `start_date` at the calendar interval `time_interval` (preserving end-of-month/anchor day
+#' rules for monthly, quarterly, and annual intervals rather than drifting across short months).
+#'
+#' @param start_date a single date (`POSIXct`, `Date`, ISO 8601 string, or epoch seconds).
+#' @param count non-negative integer number of timestamps to generate.
+#' @param time_interval one of [ts_interval_names()]. Default `"one_day"`.
+#' @return a UTC `POSIXct` vector of length `count`.
+#' @examples
+#' ts_anchored_dates(as.Date("2024-01-31"), count = 4L, time_interval = "one_month")
+#' @export
+ts_anchored_dates <- function(start_date, count, time_interval = "one_day") {
+  start_epoch <- ts_epoch(start_date, "start_date")
+  if (length(start_epoch) != 1L) {
+    stop("`start_date` must be a single date", call. = FALSE)
+  }
+  if (!is.numeric(count) || length(count) != 1L || !is.finite(count) || count < 0 ||
+      count != trunc(count)) {
+    stop("`count` must be a single non-negative whole number", call. = FALSE)
+  }
+  time_interval <- ts_match_token(time_interval, ts_interval_names_vec, "time_interval")
+  r <- toolbox_run("timeseries", "anchored_dates", list(start_epoch), list(
+    count = as.integer(count),
+    time_interval = time_interval
+  ))
+  ts_posix(r$values)
+}
+
+#' Aggregate a time series onto a coarser regular interval
+#'
+#' Mirrors the C# `TimeSeries.AggregateByInterval`: groups ordinates into calendar/regular
+#' intervals of `to_interval` (supporting fixed-hour intervals as well as `"one_month"`,
+#' `"one_quarter"`, and `"one_year"`) and reduces each bucket using `block_function`, requiring
+#' at least `min_valid_count` finite observations per bucket.
+#'
+#' @param ts a `corehydro_ts`.
+#' @param to_interval target regular interval, one of [ts_interval_names()] except
+#'   `"irregular"`.
+#' @param block_function reduction function applied within each bucket: `"average"` (default),
+#'   `"minimum"`, `"maximum"`, or `"sum"`.
+#' @param min_valid_count minimum number of finite observations required in a bucket to emit a
+#'   value. Default `1L`.
+#' @return a `corehydro_ts` on `to_interval`.
+#' @examples
+#' daily <- time_series(as.Date("2024-01-01") + 0:59, seq_len(60), "one_day")
+#' ts_aggregate_by_interval(daily, "one_month", block_function = "average")
+#' @export
+ts_aggregate_by_interval <- function(ts, to_interval,
+                                     block_function = c("average", "minimum", "maximum", "sum"),
+                                     min_valid_count = 1L) {
+  ts_check(ts)
+  to_interval <- ts_match_token(to_interval, ts_interval_names_vec, "to_interval")
+  block_function <- ts_match_token(
+    match.arg(block_function),
+    c("average", "minimum", "maximum", "sum"),
+    "block_function"
+  )
+  ts_run_series(ts, "aggregate_by_interval", list(
+    to_interval = to_interval,
+    block_function = block_function,
+    min_valid_count = as.integer(min_valid_count)
+  ), interval = to_interval)
 }
 
 #' Summary statistics of a time series

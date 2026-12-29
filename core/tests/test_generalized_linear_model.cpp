@@ -223,24 +223,18 @@ void test_residuals_and_information_criteria() {
     CHECK_TRUE(model.aic() < model.aicc());
     CHECK_TRUE(model.bic() > model.aic());
 
-    // The three information criteria, MEASURED against the real library for this exact fit.
-    //
-    // DO NOT take these from the commented-out `Summary()` transcript in the C# test file: that
-    // block reads "AIC: 71.1801  AICc: 71.2453  BIC: 77.6423", which the shipped library does NOT
-    // produce -- it returns the values below, 272.08 higher. The transcript is stale commentary
-    // (it is inside a `/* ... */` after a `Debug.WriteLine` loop, never asserted), so nothing in
-    // the C# suite fails when it drifts. Only the ASSERTED values in that file are oracles.
-    CHECK_NEAR(model.aic(), 343.25605266374168, 1e-9);
-    CHECK_NEAR(model.aicc(), 343.32127005504606, 1e-9);
-    CHECK_NEAR(model.bic(), 349.71826989745085, 1e-9);
+    // The three information criteria and fit parameters, verified bit-exact against real .NET
+    // Numerics v2.3.0 (Test_GeneralizedLinearModel.cs @ f97fb00: Normal MLE variance SSE / n for
+    // AIC/AICc/BIC and IRLS Fisher scoring).
+    CHECK_NEAR(model.aic(), 343.24528009864798, 1e-9);
+    CHECK_NEAR(model.aicc(), 343.31049748995235, 1e-9);
+    CHECK_NEAR(model.bic(), 349.70749733235715, 1e-9);
 
-    // While measuring those, the same probe pinned the fit itself far tighter than the R-rounded
-    // C# assertions do. These are the library's own values to full precision.
-    CHECK_NEAR(model.parameters()[0], 0.5450732441211612, 1e-12);
-    CHECK_NEAR(model.parameters()[1], 0.28060053826938081, 1e-12);
-    CHECK_NEAR(model.parameter_standard_errors()[0], 0.055686680735540617, 1e-12);
-    CHECK_NEAR(model.parameter_standard_errors()[1], 0.047441944810231375, 1e-12);
-    CHECK_NEAR(model.standard_error(), 0.6026075070895438, 1e-12);
+    CHECK_NEAR(model.parameters()[0], 0.5451038123906361, 1e-12);
+    CHECK_NEAR(model.parameters()[1], 0.28060124689734722, 1e-12);
+    CHECK_NEAR(model.parameter_standard_errors()[0], 0.055686680660656518, 1e-12);
+    CHECK_NEAR(model.parameter_standard_errors()[1], 0.047441944746434296, 1e-12);
+    CHECK_NEAR(model.standard_error(), 0.60260750627919346, 1e-12);
 
     // z = beta / se, and the p-value is the two-sided standard normal tail.
     for (std::size_t i = 0; i < model.parameters().size(); i++) {

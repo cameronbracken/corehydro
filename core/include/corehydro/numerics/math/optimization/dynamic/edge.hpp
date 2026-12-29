@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Optimization/Dynamic/Dijkstra.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Dynamic/Dijkstra.cs @ f97fb00
 #pragma once
 
 namespace corehydro::numerics::math::optimization {
