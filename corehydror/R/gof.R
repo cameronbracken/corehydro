@@ -67,21 +67,62 @@ classification_metrics <- function(observed, modeled) {
 
 #' Goodness-of-fit test statistic for a fitted distribution
 #'
-#' @param x numeric vector of observations. Sorted internally, as the C# methods require.
+#' @param x numeric vector of observations. Sorted internally unless `data_is_sorted = TRUE`.
 #' @param d a `corehydro_dist` object.
 #' @param test one of `"ks"` (Kolmogorov-Smirnov D), `"ad"` (Anderson-Darling A squared), or
 #'   `"chi_squared"`.
+#' @param data_is_sorted logical; set `TRUE` when `x` is already sorted ascending to skip the
+#'   internal sort for `"ks"` and `"ad"`. Default `FALSE`.
 #' @return a single numeric test statistic.
 #' @examples
 #' x <- c(2.1, 3.4, 1.8, 4.9, 3.3, 2.7, 5.1, 3.9)
 #' gof_test(x, distribution("Normal", c(3.4, 1.1)))
 #' @export
-gof_test <- function(x, d, test = c("ks", "ad", "chi_squared")) {
+gof_test <- function(x, d, test = c("ks", "ad", "chi_squared"), data_is_sorted = FALSE) {
   test <- match.arg(test)
   if (!inherits(d, "corehydro_dist")) {
     stop("`d` must be a corehydro_dist object; create one with distribution()", call. = FALSE)
   }
-  toolbox_run("gof", test, list(x), list(model = d))$values[[1]]
+  opts <- list(model = d)
+  if (test %in% c("ks", "ad")) {
+    opts$data_is_sorted <- isTRUE(data_is_sorted)
+  }
+  toolbox_run("gof", test, list(x), opts)$values[[1]]
+}
+
+#' Column-wise Uniform(0, 1) goodness-of-fit statistics
+#'
+#' Mirrors the C# `GoodnessOfFit.ColumnKolmogorovSmirnovUniform` and
+#' `GoodnessOfFit.ColumnAndersonDarlingUniform`: computes KS (\eqn{D}) or Anderson-Darling
+#' (\eqn{A^2}) test statistics against \eqn{\mathrm{Uniform}(0, 1)} for each column of a numeric
+#' matrix whose columns are already sorted ascending in `[0, 1]`.
+#'
+#' @param x numeric matrix or data frame with ascending columns in `[0, 1]`.
+#' @param test `"ks"` (default) or `"ad"`.
+#' @return a numeric vector of length `ncol(x)`, one test statistic per column (named from
+#'   `colnames(x)` when present).
+#' @examples
+#' u <- cbind(a = c(0.1, 0.3, 0.5, 0.7, 0.9), b = c(0.05, 0.2, 0.4, 0.8, 0.95))
+#' column_gof_uniform(u, test = "ks")
+#' column_gof_uniform(u, test = "ad")
+#' @export
+column_gof_uniform <- function(x, test = c("ks", "ad")) {
+  test <- match.arg(test)
+  if (is.data.frame(x)) x <- as.matrix(x)
+  if (!is.numeric(x)) {
+    stop("`x` must be a numeric matrix or data frame", call. = FALSE)
+  }
+  if (!is.matrix(x)) x <- matrix(as.double(x), ncol = 1L)
+  storage.mode(x) <- "double"
+  method <- if (identical(test, "ks")) "column_ks_uniform" else "column_ad_uniform"
+  r <- toolbox_run(
+    "gof", method,
+    list(as.double(t(x))),
+    list(rows = as.integer(nrow(x)), cols = as.integer(ncol(x)))
+  )
+  out <- r$values
+  if (!is.null(colnames(x))) names(out) <- colnames(x)
+  out
 }
 
 #' Root mean squared error of a fitted distribution

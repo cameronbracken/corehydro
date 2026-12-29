@@ -1,0 +1,480 @@
+{
+  "kind": "toolbox",
+  "group": "special",
+  "source": "Numerics/Mathematics/Special Functions/{Bessel,Beta,Evaluate}.cs and Numerics/Utilities/Tools.cs (v2.3.0 additions); curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "cases": [
+    {
+      "name": "bessel_i0e_and_i1e_wide_range",
+      "data": [
+        [
+          0.0,
+          0.5,
+          3.75,
+          10.0,
+          100.0,
+          700.0
+        ]
+      ],
+      "options": {},
+      "assertions": [
+        {
+          "method": "bessel_i0e",
+          "expected": 1,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "bessel_i0e",
+          "expected": 0.2144570512300487,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "bessel_i0e",
+          "expected": 0.03994437929909668,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 4
+        },
+        {
+          "method": "bessel_i0e",
+          "expected": 0.015081295651531355,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 5
+        },
+        {
+          "method": "bessel_i1e",
+          "expected": 0,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "bessel_i1e",
+          "expected": 0.1829684209308909,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "bessel_i1e",
+          "expected": 0.03974415302513025,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 4
+        },
+        {
+          "method": "bessel_i1e",
+          "expected": 0.015070519444716846,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 5
+        }
+      ]
+    },
+    {
+      "name": "beta_log_values",
+      "data": [
+        [
+          0.5,
+          2.5,
+          100.0,
+          500.0
+        ],
+        [
+          0.5,
+          3.5,
+          150.0,
+          500.0
+        ]
+      ],
+      "options": {},
+      "assertions": [
+        {
+          "method": "beta_log",
+          "expected": 1.1447298858494,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "beta_log",
+          "expected": -3.301835269962053,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "beta_log",
+          "expected": -169.3800949480879,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 2
+        },
+        {
+          "method": "beta_log",
+          "expected": -694.9887224857134,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "name": "chebyshev_full_and_truncated",
+      "data": [
+        [
+          1.5,
+          -0.4,
+          0.25,
+          -0.1,
+          0.05
+        ],
+        [
+          -1.0,
+          -0.3,
+          0.0,
+          0.6,
+          1.0
+        ]
+      ],
+      "options": {},
+      "assertions": [
+        {
+          "method": "chebyshev",
+          "expected": 0.7,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "chebyshev",
+          "expected": 0.5688025,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "chebyshev",
+          "expected": 0.52144,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 3
+        },
+        {
+          "method": "chebyshev",
+          "expected": 0.49999999999999994,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 4
+        }
+      ]
+    },
+    {
+      "name": "chebyshev_terms_3",
+      "data": [
+        [
+          1.5,
+          -0.4,
+          0.25,
+          -0.1,
+          0.05
+        ],
+        [
+          -0.3,
+          0.6
+        ]
+      ],
+      "options": {
+        "terms": 3
+      },
+      "assertions": [
+        {
+          "method": "chebyshev",
+          "expected": 0.57125,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "chebyshev",
+          "expected": 0.42500000000000004,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        }
+      ]
+    },
+    {
+      "name": "compensated_sum_neumaier_canceling",
+      "data": [
+        [
+          1.0,
+          1e+16,
+          1.0,
+          -1e+16
+        ]
+      ],
+      "options": {
+        "kahan": false
+      },
+      "assertions": [
+        {
+          "method": "compensated_sum",
+          "expected": 2,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "compensated_sum_kahan",
+      "data": [
+        [
+          1e-08,
+          1.0,
+          1e-08,
+          1e-08,
+          1e-08,
+          -1.0
+        ]
+      ],
+      "options": {
+        "kahan": true
+      },
+      "assertions": [
+        {
+          "method": "compensated_sum",
+          "expected": 4.000000008996807e-08,
+          "mode": "abs",
+          "tol": 1e-15,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "log_sum_exp_extreme",
+      "data": [
+        [
+          -1000.0,
+          -1001.0,
+          -1002.0
+        ]
+      ],
+      "options": {},
+      "assertions": [
+        {
+          "method": "log_sum_exp",
+          "expected": -999.5923940355556,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "log_sum_exp_axis_0_and_1",
+      "data": [
+        [
+          -10.0,
+          -11.0,
+          -12.0,
+          -9.0,
+          -10.5,
+          -10.2,
+          -11.8,
+          -9.5,
+          -9.8,
+          -11.5,
+          -10.0,
+          -10.1
+        ]
+      ],
+      "options": {
+        "rows": 3,
+        "cols": 4,
+        "axis": 0
+      },
+      "assertions": [
+        {
+          "method": "log_sum_exp_axis",
+          "expected": 4,
+          "mode": "equal",
+          "select": "length"
+        },
+        {
+          "method": "log_sum_exp_axis",
+          "expected": -8.960453796135056,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "log_sum_exp_axis",
+          "expected": -8.337620454168755,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "name": "log_sum_exp_axis_1",
+      "data": [
+        [
+          -10.0,
+          -11.0,
+          -12.0,
+          -9.0,
+          -10.5,
+          -10.2,
+          -11.8,
+          -9.5,
+          -9.8,
+          -11.5,
+          -10.0,
+          -10.1
+        ]
+      ],
+      "options": {
+        "rows": 3,
+        "cols": 4,
+        "axis": 1
+      },
+      "assertions": [
+        {
+          "method": "log_sum_exp_axis",
+          "expected": 3,
+          "mode": "equal",
+          "select": "length"
+        },
+        {
+          "method": "log_sum_exp_axis",
+          "expected": -8.559810301438805,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "log_sum_exp_axis",
+          "expected": -8.79122763112972,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        }
+      ]
+    },
+    {
+      "name": "hypot_scaling",
+      "data": [
+        [
+          3.0,
+          3e+200,
+          3e-200
+        ],
+        [
+          4.0,
+          4e+200,
+          4e-200
+        ]
+      ],
+      "options": {},
+      "assertions": [
+        {
+          "method": "hypot",
+          "expected": 5,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "hypot",
+          "expected": 4.9999999999999995e+200,
+          "mode": "rel",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "hypot",
+          "expected": 5e-200,
+          "mode": "rel",
+          "tol": 1e-12,
+          "index": 2
+        }
+      ]
+    },
+    {
+      "name": "log1p_and_expm1",
+      "data": [
+        [
+          -1e-12,
+          0.0,
+          1e-12,
+          1e-06,
+          0.5
+        ]
+      ],
+      "options": {},
+      "assertions": [
+        {
+          "method": "log1p",
+          "expected": -1.0000000000005e-12,
+          "mode": "rel",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "log1p",
+          "expected": 0,
+          "mode": "equal",
+          "index": 1
+        },
+        {
+          "method": "log1p",
+          "expected": 9.999999999995e-13,
+          "mode": "rel",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "log1p",
+          "expected": 0.4054651081081644,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 4
+        },
+        {
+          "method": "expm1",
+          "expected": -9.999999999995e-13,
+          "mode": "rel",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "expm1",
+          "expected": 0,
+          "mode": "equal",
+          "index": 1
+        },
+        {
+          "method": "expm1",
+          "expected": 1.0000000000005e-12,
+          "mode": "rel",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "expm1",
+          "expected": 0.6487212707001282,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 4
+        }
+      ]
+    }
+  ]
+}

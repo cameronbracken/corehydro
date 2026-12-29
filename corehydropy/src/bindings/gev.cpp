@@ -30,9 +30,13 @@ PYBIND11_MODULE(_core, m) {
         .def_property_readonly("shape", &dist::GeneralizedExtremeValue::kappa)
         .def_property_readonly("parameters_valid",
                                &dist::GeneralizedExtremeValue::parameters_valid)
-        .def("pdf", &dist::GeneralizedExtremeValue::pdf, py::arg("x"))
-        .def("cdf", &dist::GeneralizedExtremeValue::cdf, py::arg("x"))
-        .def("quantile", &dist::GeneralizedExtremeValue::inverse_cdf, py::arg("p"))
+        .def("pdf", py::overload_cast<double>(&dist::GeneralizedExtremeValue::pdf, py::const_),
+             py::arg("x"))
+        .def("cdf", py::overload_cast<double>(&dist::GeneralizedExtremeValue::cdf, py::const_),
+             py::arg("x"))
+        .def("quantile",
+             py::overload_cast<double>(&dist::GeneralizedExtremeValue::inverse_cdf, py::const_),
+             py::arg("p"))
         .def("mean", &dist::GeneralizedExtremeValue::mean)
         .def("median", &dist::GeneralizedExtremeValue::median)
         .def("mode", &dist::GeneralizedExtremeValue::mode)

@@ -125,8 +125,9 @@ test_that("quadrature supports the deterministic method variants (P2 math extras
   # Absent `method` still reaches the AdaptiveGaussKronrod path, byte-identical to before.
   expect_equal(attr(quadrature(function(x) x^2, lower = 0, upper = 3), "status"), "Success")
 
-  # `min_depth`/`max_depth` only apply to method = "adaptive_simpsons".
-  expect_error(quadrature(function(x) x, lower = 0, upper = 1, min_depth = 1), "adaptive_simpsons")
+  # `min_depth`/`max_depth` only apply to method = "gauss_kronrod" or "adaptive_simpsons".
+  expect_error(quadrature(function(x) x, lower = 0, upper = 1, method = "simpsons", min_depth = 1),
+               "adaptive_simpsons")
   # `steps` only applies to the fixed-step statics and midpoint.
   expect_error(quadrature(function(x) x, lower = 0, upper = 1, method = "gauss_lobatto",
                           steps = 10), "steps")

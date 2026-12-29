@@ -60,6 +60,10 @@ def _dispatch_gev(g, method, args):
         return simple[method]()
     if method in ("pdf", "cdf", "quantile"):
         return getattr(g, method)(args[0])
+    if method == "inverse_ccdf":
+        spec = _json({"family": "GeneralizedExtremeValue",
+                      "parameters": [float(g.location), float(g.scale), float(g.shape)]})
+        return _core.dist_spec_eval(spec, "inverse_ccdf", [float(args[0])])["values"][0]
     if method == "parameters_valid":
         return g.parameters_valid
     if method == "param":
@@ -246,18 +250,43 @@ def _build_params(target, construct, datasets):
     if "params" in construct:
         return [_num(v) for v in construct["params"]]
     fit = construct["fit"]
+    fit_has_fp = fit.get("fixed_parameters") is not None
+    top_has_fp = construct.get("fixed_parameters") is not None
+    fit_has_fl = fit.get("fixed_location") is not None
+    top_has_fl = construct.get("fixed_location") is not None
+    if fit_has_fp or top_has_fp or fit_has_fl or top_has_fl:
+        spec = {
+            "family": target,
+            "fit": {"data": list(datasets[fit["dataset"]]), "method": fit["method"]},
+        }
+        if fit_has_fp or top_has_fp:
+            spec["fit"]["fixed_parameters"] = (
+                fit["fixed_parameters"] if fit_has_fp else construct["fixed_parameters"]
+            )
+        else:
+            spec["fit"]["fixed_location"] = (
+                fit["fixed_location"] if fit_has_fl else construct["fixed_location"]
+            )
+        return list(_core.dist_spec_run(_json(spec), "parameters", "[]")["values"])
     return list(_core.dist_fit(target, datasets[fit["dataset"]], fit["method"]))
 
 
 def _dispatch_generic(target, params, method, args):
     if method in _MOMENTS:
-        return _core.dist_moments(target, params)[method]
+        spec = _json({"family": target, "parameters": [float(v) for v in params]})
+        return _core.dist_spec_run(spec, method, "[]")["values"][0]
     if method == "pdf":
         return _core.dist_pdf(target, params, args[0])
+    if method == "log_pdf":
+        spec = _json({"family": target, "parameters": [float(v) for v in params]})
+        return _core.dist_spec_eval(spec, "log_pdf", [float(args[0])])["values"][0]
     if method == "cdf":
         return _core.dist_cdf(target, params, args[0])
     if method == "quantile":
         return _core.dist_quantile(target, params, args[0])
+    if method == "inverse_ccdf":
+        spec = _json({"family": target, "parameters": [float(v) for v in params]})
+        return _core.dist_spec_eval(spec, "inverse_ccdf", [float(args[0])])["values"][0]
     if method == "parameters_valid":
         return _core.dist_valid(target, params)
     if method == "param":
@@ -335,9 +364,9 @@ def _mvn_consumes_stream(method: str) -> bool:
 _MV_DELEGATED_METHODS = frozenset({
     "dimension", "decomposition", "pdf", "log_pdf", "cdf", "mahalanobis", "mean", "variance", "sd",
     "covariance", "median", "mode", "inverse_cdf", "interval", "degrees_of_freedom", "alpha",
-    "alpha_sum", "number_of_trials", "random_value", "lhs_value", "marginal_dimension",
-    "marginal_mean", "marginal_covariance", "marginal_log_pdf", "conditional_dimension",
-    "conditional_mean", "conditional_covariance",
+    "alpha_sum", "number_of_trials", "categorical_indices", "random_value", "lhs_value",
+    "marginal_dimension", "marginal_mean", "marginal_covariance", "marginal_log_pdf",
+    "conditional_dimension", "conditional_mean", "conditional_covariance",
 })
 
 
@@ -385,6 +414,8 @@ def _dispatch_multivariate_delegated(spec_json: str, method: str, args: list):
     if method in ("pdf", "log_pdf", "cdf", "mahalanobis"):
         return run(spec_json, method, args[0])["values"][0]
     if method == "inverse_cdf":
+        return run(spec_json, method, args[0])["values"][int(args[1])]
+    if method == "categorical_indices":
         return run(spec_json, method, args[0])["values"][int(args[1])]
     if method == "interval":
         return run(spec_json, "interval", list(args[0]) + list(args[1]))["values"][0]

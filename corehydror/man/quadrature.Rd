@@ -16,7 +16,8 @@ quadrature(
   max_function_evaluations = NULL,
   steps = NULL,
   min_depth = NULL,
-  max_depth = NULL
+  max_depth = NULL,
+  agk_method = NULL
 )
 }
 \arguments{
@@ -45,8 +46,14 @@ one of the five fixed-rule methods raises an error.}
 \code{"trapezoidal_fixed"}, or \code{"midpoint"} alone. \code{NULL}, the default, leaves the ported static's
 own default (2) in force.}
 
-\item{min_depth, max_depth}{the recursion-depth bounds for \code{method = "adaptive_simpsons"} alone.
-\code{NULL}, the default, leaves the ported class's own defaults (0 and 100) in force.}
+\item{min_depth, max_depth}{the recursion-depth bounds for \code{method = "gauss_kronrod"} and
+\code{method = "adaptive_simpsons"} alone. \code{NULL}, the default, leaves the ported class's own
+defaults (0 and 100) in force.}
+
+\item{agk_method}{the subdivision algorithm for \code{method = "gauss_kronrod"} alone:
+\code{"local_bisection"} (or \code{"recursive"}) or \code{"qags"} (global adaptive subdivision with
+Wynn's epsilon extrapolation). \code{NULL}, the default, leaves the ported class's default in
+force.}
 }
 \value{
 the integral, a single number, carrying three attributes: \code{status}, one of \code{"Success"},

@@ -1125,9 +1125,36 @@ static std::unique_ptr<dist::UnivariateDistributionBase> build_generic(const std
     const auto& fit = construct["fit"];
     std::vector<double> data;
     for (const auto& v : datasets[fit["dataset"].get<std::string>()]) data.push_back(v.get<double>());
+    auto method = parse_pe_method(fit["method"].get<std::string>());
+    const bool fit_has_fp = fit.contains("fixed_parameters") && !fit["fixed_parameters"].is_null();
+    const bool top_has_fp =
+        construct.contains("fixed_parameters") && !construct["fixed_parameters"].is_null();
+    const bool fit_has_fl = fit.contains("fixed_location") && !fit["fixed_location"].is_null();
+    const bool top_has_fl =
+        construct.contains("fixed_location") && !construct["fixed_location"].is_null();
+    if (fit_has_fp || top_has_fp || fit_has_fl || top_has_fl) {
+        auto* fest = dynamic_cast<dist::IFixedParameterEstimation*>(d.get());
+        if (fest == nullptr)
+            throw std::runtime_error(target + " does not support fixed-parameter estimation");
+        std::vector<double> fixed;
+        if (fit_has_fp || top_has_fp) {
+            const json& arr = fit_has_fp ? fit["fixed_parameters"] : construct["fixed_parameters"];
+            for (const auto& v : arr)
+                fixed.push_back(v.is_null() ? std::numeric_limits<double>::quiet_NaN()
+                                            : parse_num(v));
+        } else {
+            double loc =
+                parse_num(fit_has_fl ? fit["fixed_location"] : construct["fixed_location"]);
+            fixed.assign(static_cast<std::size_t>(d->number_of_parameters()),
+                         std::numeric_limits<double>::quiet_NaN());
+            if (!fixed.empty()) fixed[0] = loc;
+        }
+        fest->estimate(data, method, fixed);
+        return d;
+    }
     auto* est = dynamic_cast<dist::IEstimation*>(d.get());
     if (est == nullptr) throw std::runtime_error(target + " does not support estimation");
-    est->estimate(data, parse_pe_method(fit["method"].get<std::string>()));
+    est->estimate(data, method);
     return d;
 }
 
@@ -1323,6 +1350,7 @@ static double dispatch_generic(dist::UnivariateDistributionBase& d, const std::s
     if (m == "log_pdf") return d.log_pdf(a[0].get<double>());
     if (m == "cdf") return d.cdf(a[0].get<double>());
     if (m == "quantile") return d.inverse_cdf(a[0].get<double>());
+    if (m == "inverse_ccdf") return d.inverse_ccdf(a[0].get<double>());
     if (m == "param") return d.get_parameters()[a[0].get<int>()];
     if (m == "random_value") {
         // args: [sample_size, seed, index] -- one draw from the seeded MT stream.
@@ -2172,7 +2200,7 @@ static bool mv_delegated(const std::string& target, const std::string& m,
            m == "mean" || m == "variance" || m == "sd" || m == "covariance" ||
            m == "median" || m == "mode" || m == "inverse_cdf" || m == "interval" ||
            m == "degrees_of_freedom" || m == "alpha" || m == "alpha_sum" ||
-           m == "number_of_trials" ||
+           m == "number_of_trials" || m == "categorical_indices" ||
            m == "random_value" || m == "lhs_value" || m == "marginal_dimension" ||
            m == "marginal_mean" || m == "marginal_covariance" || m == "marginal_log_pdf" ||
            m == "conditional_dimension" || m == "conditional_mean" ||
@@ -2204,6 +2232,8 @@ static double dispatch_multivariate_delegated(const std::string& spec, const std
     if (m == "pdf" || m == "log_pdf" || m == "cdf" || m == "mahalanobis")
         return run(spec, m, a[0]).values.at(0);
     if (m == "inverse_cdf")
+        return run(spec, m, a[0]).values.at(static_cast<std::size_t>(a[1].get<int>()));
+    if (m == "categorical_indices")
         return run(spec, m, a[0]).values.at(static_cast<std::size_t>(a[1].get<int>()));
     if (m == "interval") {
         json bounds = a[0];

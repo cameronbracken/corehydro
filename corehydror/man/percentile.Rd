@@ -4,7 +4,7 @@
 \alias{percentile}
 \title{Percentiles of a sample}
 \usage{
-percentile(x, probs, sorted = FALSE)
+percentile(x, probs, sorted = FALSE, plotting_position = NULL, weights = NULL)
 }
 \arguments{
 \item{x}{numeric vector.}
@@ -12,14 +12,23 @@ percentile(x, probs, sorted = FALSE)
 \item{probs}{numeric vector of probabilities in \verb{[0, 1]}.}
 
 \item{sorted}{set \code{TRUE} when \code{x} is already sorted ascending, to skip re-sorting it.}
+
+\item{plotting_position}{optional plotting-position formula name (\code{"weibull"}, \code{"median"},
+\code{"blom"}, \code{"cunnane"}, \code{"gringorten"}, \code{"hazen"}, or \code{"kaplan_meier"}). \code{NULL} (default)
+uses Type 7 percentiles.}
+
+\item{weights}{optional non-negative observation weights (same length as \code{x}). Requires
+\code{plotting_position} to be specified.}
 }
 \value{
 a numeric vector, one percentile per entry of \code{probs}.
 }
 \description{
 Mirrors the C# \code{Statistics.Percentile}: zero-based linear interpolation (R \code{quantile()}
-Type 7).
+Type 7) by default, or linear interpolation between order statistics placed at named
+plotting positions (optionally weighted) when \code{plotting_position} is supplied.
 }
 \examples{
 percentile(c(1, 2, 3, 4, 5), probs = c(0.25, 0.5, 0.75))
+percentile(c(1, 2, 3, 4, 5), probs = c(0.25, 0.5, 0.75), plotting_position = "weibull")
 }

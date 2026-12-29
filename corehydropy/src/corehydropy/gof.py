@@ -16,6 +16,7 @@ __all__ = [
     "goodness_of_fit",
     "classification_metrics",
     "gof_test",
+    "column_gof_uniform",
     "gof_rmse",
     "aic",
     "aicc",
@@ -108,18 +109,22 @@ def classification_metrics(observed, modeled) -> dict:
     return dict(zip(r["names"], r["values"]))
 
 
-def gof_test(x, d, test: str = "ks") -> float:
+def gof_test(x, d, test: str = "ks", data_is_sorted: bool = False) -> float:
     """Goodness-of-fit test statistic for a fitted distribution.
 
     Parameters
     ----------
     x : array_like
-        Numeric vector of observations. Sorted internally, as the C# methods require.
+        Numeric vector of observations. Sorted internally unless ``data_is_sorted=True`` (for
+        ``"ks"`` and ``"ad"``).
     d : Distribution
         A fitted :class:`~corehydropy.Distribution`.
     test : {"ks", "ad", "chi_squared"}
         ``"ks"`` (Kolmogorov-Smirnov D), ``"ad"`` (Anderson-Darling A squared), or
         ``"chi_squared"``.
+    data_is_sorted : bool, default False
+        Set ``True`` when ``x`` is already sorted ascending (used by ``"ks"`` and ``"ad"`` to
+        skip re-sorting).
 
     Returns
     -------
@@ -136,8 +141,46 @@ def gof_test(x, d, test: str = "ks") -> float:
         raise ValueError(f"`test` must be one of 'ks', 'ad', 'chi_squared'; got {test!r}")
     if not isinstance(d, Distribution):
         raise TypeError("`d` must be a Distribution; create one with Distribution()")
-    options = {"model": json.loads(d.to_json())}
+    options = {"model": json.loads(d.to_json()), "data_is_sorted": bool(data_is_sorted)}
     return float(_toolbox_run("gof", test, [x], options)["values"][0])
+
+
+def column_gof_uniform(x, test: str = "ks") -> np.ndarray:
+    """Column-wise Kolmogorov-Smirnov or Anderson-Darling test against Uniform(0, 1).
+
+    Mirrors ``GoodnessOfFit.ColumnKolmogorovSmirnovUniform`` and
+    ``GoodnessOfFit.ColumnAndersonDarlingUniform``: evaluates each column of ``x`` (whose
+    values must be finite, in ``[0, 1]``, and sorted ascending within each column) against the
+    standard uniform distribution.
+
+    Parameters
+    ----------
+    x : array_like
+        2-D numeric array of shape ``(rows, cols)`` with ascending column values in ``[0, 1]``.
+    test : {"ks", "ad"}, default "ks"
+        ``"ks"`` for Kolmogorov-Smirnov D, or ``"ad"`` for Anderson-Darling A squared.
+
+    Returns
+    -------
+    numpy.ndarray
+        1-D array of length ``cols``, one test statistic per column.
+    """
+    if test not in ("ks", "ad"):
+        raise ValueError(f"`test` must be one of 'ks', 'ad'; got {test!r}")
+    xa = np.asarray(x, dtype=float)
+    if xa.ndim != 2:
+        raise ValueError("`x` must be a 2D array")
+    method = "column_ks_uniform" if test == "ks" else "column_ad_uniform"
+    options = {"rows": int(xa.shape[0]), "cols": int(xa.shape[1])}
+    return np.asarray(
+        _toolbox_run(
+            "gof",
+            method,
+            [np.ascontiguousarray(xa, dtype=float).ravel(order="C")],
+            options,
+        )["values"],
+        dtype=float,
+    )
 
 
 def gof_rmse(x, d, plotting_positions=None) -> float:

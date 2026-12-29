@@ -8,7 +8,7 @@
 \usage{
 ts_cumulative_sum(ts)
 
-ts_difference(ts, lag = 1, differences = 1)
+ts_difference(ts, lag = 1, differences = 1, label_at_later_date = FALSE)
 
 ts_standardize(ts)
 }
@@ -18,6 +18,10 @@ ts_standardize(ts)
 \item{lag}{the gap between the elements being subtracted. Default 1.}
 
 \item{differences}{how many times to difference. Default 1.}
+
+\item{label_at_later_date}{logical; when \code{FALSE} (the default), each differenced ordinate
+keeps the earlier date (anchored to the source start date); when \code{TRUE}, each differenced
+ordinate carries the later date of the pair being differenced.}
 }
 \value{
 a \code{corehydro_ts}.

@@ -181,6 +181,84 @@ dist_quantile <- function(d, p) {
 
 #' @rdname dist
 #' @export
+dist_inverse_ccdf <- function(d, p) {
+  check_dist(d)
+  dist_eval(d, "inverse_ccdf", as.double(p))
+}
+
+# Internal: serialize a numeric vector allowing NA/NaN/-Inf/Inf as strings for
+# dist_runner.hpp's arg_numbers_allow_nonfinite().
+dist_spec_allow_nonfinite <- function(v) {
+  v <- as.double(v)
+  if (all(is.finite(v))) return(spec_array(v))
+  spec_array(lapply(v, function(x) {
+    if (is.na(x) || is.nan(x)) {
+      "nan"
+    } else if (is.infinite(x)) {
+      if (x < 0) "-inf" else "inf"
+    } else {
+      x
+    }
+  }))
+}
+
+#' Evaluate quantiles across a batch of parameter sets
+#'
+#' Mirrors the C# `UnivariateDistributionBase.ParameterSetQuantiles`: evaluates `d`'s quantile
+#' function at `probabilities` for every row of `parameter_sets` without mutating `d`, reporting
+#' which parameter sets are valid for the family.
+#'
+#' @param d a `corehydro_dist` object supplying the distribution family.
+#' @param parameter_sets a numeric matrix or data frame (one row per parameter set) or a list of
+#'   numeric parameter vectors. Non-finite entries are accepted and flagged as invalid in
+#'   `$valid`.
+#' @param probabilities numeric vector of non-exceedance probabilities in `(0, 1)`.
+#' @return a list with `quantiles` (a `length(parameter_sets)` by `length(probabilities)` numeric
+#'   matrix, with `NaN` rows for invalid parameter sets) and `valid` (logical vector of length
+#'   `nrow(quantiles)`).
+#' @examples
+#' d <- distribution("Normal", c(0, 1))
+#' ps <- rbind(c(0, 1), c(10, 2), c(0, -1))
+#' dist_parameter_set_quantiles(d, ps, c(0.5, 0.9))
+#' @export
+dist_parameter_set_quantiles <- function(d, parameter_sets, probabilities) {
+  check_dist(d)
+  if (is.data.frame(parameter_sets)) parameter_sets <- as.matrix(parameter_sets)
+  if (is.matrix(parameter_sets)) {
+    if (!is.numeric(parameter_sets)) {
+      stop("`parameter_sets` must be numeric", call. = FALSE)
+    }
+    m <- nrow(parameter_sets)
+    rows <- lapply(seq_len(m), function(i) dist_spec_allow_nonfinite(parameter_sets[i, ]))
+  } else if (is.list(parameter_sets)) {
+    m <- length(parameter_sets)
+    rows <- lapply(unname(parameter_sets), function(row) {
+      if (!is.numeric(row)) {
+        stop("every element of `parameter_sets` must be numeric", call. = FALSE)
+      }
+      dist_spec_allow_nonfinite(row)
+    })
+  } else {
+    stop("`parameter_sets` must be a numeric matrix, data frame, or list of numeric vectors",
+         call. = FALSE)
+  }
+  if (!is.numeric(probabilities)) {
+    stop("`probabilities` must be numeric", call. = FALSE)
+  }
+  k <- length(probabilities)
+  args_json <- to_spec_json(list(
+    parameter_sets = spec_array(rows),
+    probabilities = spec_array(as.double(probabilities))
+  ))
+  res <- ch_dist_spec_run_(to_spec_json(d), "parameter_set_quantiles", args_json)
+  q_vals <- if (m * k > 0L) res$values[seq_len(m * k)] else double(0)
+  quantiles <- matrix(q_vals, nrow = m, ncol = k, byrow = TRUE)
+  valid <- if (m > 0L) res$values[seq.int(m * k + 1L, length.out = m)] != 0 else logical(0)
+  list(quantiles = quantiles, valid = valid)
+}
+
+#' @rdname dist
+#' @export
 dist_random <- function(d, n, seed = NULL) {
   check_dist(d)
   if (!is.numeric(n) || length(n) != 1L || !is.finite(n) || n < 0 || n != trunc(n)) {
@@ -258,22 +336,61 @@ dist_log_likelihood <- function(d, data) {
 #'
 #' Estimate the parameters of a distribution family from a sample and return
 #' the fitted [distribution()] object. Mirrors the C#
-#' `Estimate(data, ParameterEstimationMethod)` API of the Numerics library.
+#' `Estimate(data, ParameterEstimationMethod)` and fixed-parameter
+#' `IFixedParameterEstimation.Estimate` APIs of the Numerics library.
 #'
 #' @param family the distribution family name; see [distribution_names()].
 #' @param data numeric vector of observations.
 #' @param method estimation method: `"mle"` (maximum likelihood, the default),
 #'   `"lmom"` (L-moments), or `"mom"` (product moments). Not every family
 #'   supports every method; unsupported combinations error.
+#' @param fixed_location optional single finite number fixing the distribution's
+#'   first (location/threshold) parameter during estimation (for families
+#'   implementing `IFixedParameterEstimation`, such as `"GeneralizedPareto"`).
+#'   Mutually exclusive with `fixed_parameters`.
+#' @param fixed_parameters optional numeric vector (using `NA`/`NaN` for free
+#'   parameters) or list (using `NULL`/`NA` for free parameters), one entry per
+#'   parameter of `family`. Mutually exclusive with `fixed_location`.
 #' @return A fitted `corehydro_dist` object.
 #' @export
 #' @examples
 #' d <- distribution("Gumbel", c(100, 10))
 #' x <- dist_random(d, 200, seed = 42)
 #' dist_fit("Gumbel", x, method = "mle")
-dist_fit <- function(family, data, method = c("mle", "lmom", "mom")) {
+dist_fit <- function(family, data, method = c("mle", "lmom", "mom"),
+                     fixed_location = NULL, fixed_parameters = NULL) {
   method <- match.arg(method)
-  params <- ch_dist_fit_(family, as.double(data), method)
+  if (!is.null(fixed_location) && !is.null(fixed_parameters)) {
+    stop("specify either `fixed_location` or `fixed_parameters`, not both", call. = FALSE)
+  }
+  if (is.null(fixed_location) && is.null(fixed_parameters)) {
+    params <- ch_dist_fit_(family, as.double(data), method)
+    return(distribution(family, params))
+  }
+  fit_obj <- list(data = spec_array(as.double(data)), method = method)
+  if (!is.null(fixed_location)) {
+    if (!is.numeric(fixed_location) || length(fixed_location) != 1L || !is.finite(fixed_location)) {
+      stop("`fixed_location` must be a single finite number", call. = FALSE)
+    }
+    fit_obj$fixed_location <- as.double(fixed_location)
+  } else {
+    fp_list <- if (is.list(fixed_parameters)) {
+      lapply(unname(fixed_parameters), function(v) {
+        if (is.null(v)) return(NULL)
+        if (!is.numeric(v) || length(v) != 1L) {
+          stop("entries of `fixed_parameters` must be single numbers, NA, or NULL", call. = FALSE)
+        }
+        if (is.na(v) || is.nan(v)) NULL else as.double(v)
+      })
+    } else if (is.numeric(fixed_parameters)) {
+      lapply(as.double(fixed_parameters), function(v) if (is.na(v) || is.nan(v)) NULL else v)
+    } else {
+      stop("`fixed_parameters` must be a numeric vector or list", call. = FALSE)
+    }
+    fit_obj$fixed_parameters <- spec_array(fp_list)
+  }
+  spec_json <- to_spec_json(list(family = family, fit = fit_obj))
+  params <- ch_dist_spec_run_(spec_json, "parameters", "[]")$values
   distribution(family, params)
 }
 

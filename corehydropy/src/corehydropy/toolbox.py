@@ -6,6 +6,7 @@ across as numeric vectors, not JSON. Mirrors ``corehydror``'s ``R/toolbox.R`` ve
 from __future__ import annotations
 
 import json
+import math
 from importlib.resources import files
 
 import numpy as np
@@ -21,6 +22,10 @@ __all__ = [
     "l_moments",
     "ranks",
     "percentile",
+    "wilson_score_interval",
+    "effective_sample_size",
+    "weighted_plotting_positions",
+    "column_statistics",
     "first_order_sobol",
     "pawn",
     "pawn_median",
@@ -33,6 +38,8 @@ __all__ = [
     "cross_correlation",
     "dft",
     "dft_real",
+    "bluestein_fft",
+    "convolve_fft",
     "histogram",
     "interpolate",
     "interpolate_2d",
@@ -55,16 +62,37 @@ __all__ = [
     "qr_decomposition",
     "qr_solve",
     "gauss_jordan",
+    "eigen_symmetric",
+    "try_cholesky",
+    "transpose_multiply",
     "debye",
     "polynomial_eval",
+    "bessel_i0e",
+    "bessel_i1e",
+    "beta_log",
+    "chebyshev_eval",
+    "compensated_sum",
+    "log_sum_exp",
+    "hypot_vec",
+    "log1p_accurate",
+    "expm1_accurate",
     "univariate_function",
     "shortest_path",
+    "shortest_distances",
     "hypothesis_test",
     "curve_interpolate",
     "curve_area",
     "curve_simplify",
     "uncertain_curve_sample",
     "tabular_function",
+    "knapsack",
+    "pareto_dominates",
+    "pareto_front",
+    "pareto_non_dominated_sort",
+    "pareto_crowding_distance",
+    "pareto_hypervolume",
+    "pareto_gd",
+    "pareto_igd",
 ]
 
 
@@ -200,20 +228,25 @@ def product_moments(x) -> dict:
     return dict(zip(r["names"], r["values"]))
 
 
-def l_moments(x) -> dict:
+def l_moments(x, nmom: int | None = None) -> dict:
     """L-moments of a sample.
 
-    Mirrors the C# ``Statistics.LinearMoments``. Requires at least 4 observations (returns
-    ``nan`` otherwise, matching the C# behavior).
+    Mirrors the C# ``Statistics.LinearMoments``. With ``nmom=None`` (the default), computes the
+    first four L-moments (requires at least 4 observations, returning ``nan`` otherwise, matching
+    the C# behavior); with an explicit ``nmom >= 1``, computes the first ``nmom`` L-moments
+    (``l1``, ``l2``, ``t3``, ..., ``t{nmom}``).
 
     Parameters
     ----------
     x : array_like
+    nmom : int, optional
+        Number of L-moments to compute. ``None`` uses the default 4-moment overload.
 
     Returns
     -------
     dict
-        Keys ``l1`` (L-mean), ``l2`` (L-scale), ``t3`` (L-skewness), ``t4`` (L-kurtosis).
+        Keys ``l1`` (L-mean), ``l2`` (L-scale), ``t3`` (L-skewness), ``t4`` (L-kurtosis), and
+        higher ratios ``t5``, ... when ``nmom > 4``.
 
     Examples
     --------
@@ -222,7 +255,8 @@ def l_moments(x) -> dict:
     3.4
     """
     xa = np.asarray(x, dtype=float).ravel()
-    r = _toolbox_run("statistics", "l_moments", [xa])
+    options = {} if nmom is None else {"nmom": int(nmom)}
+    r = _toolbox_run("statistics", "l_moments", [xa], options)
     return dict(zip(r["names"], r["values"]))
 
 
@@ -288,19 +322,33 @@ def ranks(x) -> np.ndarray:
     return np.asarray(_toolbox_run("statistics", "ranks", [xa])["values"])
 
 
-def percentile(x, probs, sorted: bool = False) -> np.ndarray:
+def percentile(
+    x,
+    probs=None,
+    sorted: bool = False,
+    plotting_position: str | None = None,
+    weights=None,
+    *,
+    p=None,
+) -> np.ndarray:
     """Percentiles of a sample.
 
-    Mirrors the C# ``Statistics.Percentile``: zero-based linear interpolation (R ``quantile()``
-    Type 7).
+    Mirrors the C# ``Statistics.Percentile`` overloads: zero-based linear interpolation (R
+    ``quantile()`` Type 7) by default, or unweighted/weighted plotting-position interpolation
+    when ``plotting_position`` is supplied.
 
     Parameters
     ----------
     x : array_like
     probs : array_like
-        Probabilities in ``[0, 1]``.
-    sorted : bool
+        Probabilities in ``[0, 1]`` (``p`` is accepted as a keyword alias).
+    sorted : bool, default False
         Set ``True`` when ``x`` is already sorted ascending, to skip re-sorting it.
+    plotting_position : str, optional
+        Plotting-position formula (``"weibull"``, ``"median"``, ``"blom"``, ``"cunnane"``,
+        ``"gringorten"``, ``"hazen"``, or ``"kaplan_meier"``). ``None`` uses Type 7.
+    weights : array_like, optional
+        Non-negative observation weights (requires ``plotting_position``).
 
     Returns
     -------
@@ -313,13 +361,212 @@ def percentile(x, probs, sorted: bool = False) -> np.ndarray:
     >>> percentile([1, 2, 3, 4, 5], probs=[0.25, 0.5, 0.75])
     array([2., 3., 4.])
     """
+    if probs is not None and p is not None:
+        raise ValueError("pass either `probs` or `p`, not both")
+    raw_probs = p if probs is None else probs
+    if raw_probs is None:
+        raise ValueError("`probs` must be numeric")
     xa = np.asarray(x, dtype=float).ravel()
-    probs_raw = np.asarray(probs)
+    probs_raw = np.asarray(raw_probs)
     if probs_raw.dtype.kind not in "iuf":
         raise ValueError("`probs` must be numeric")
     pa = probs_raw.astype(float).ravel()
-    r = _toolbox_run("statistics", "percentile", [xa, pa], {"sorted": bool(sorted)})
-    return np.asarray(r["values"])
+    if plotting_position is None:
+        if weights is not None:
+            raise ValueError("`weights` requires `plotting_position`")
+        r = _toolbox_run("statistics", "percentile", [xa, pa], {"sorted": bool(sorted)})
+        return np.asarray(r["values"], dtype=float)
+    data = [xa, pa]
+    if weights is not None:
+        data.append(np.asarray(weights, dtype=float).ravel())
+    r = _toolbox_run(
+        "statistics",
+        "plotting_position_percentile",
+        data,
+        {"plotting_position": str(plotting_position), "sorted": bool(sorted)},
+    )
+    return np.asarray(r["values"], dtype=float)
+
+
+def wilson_score_interval(
+    successes: float, trials: float, confidence_level: float = 0.95
+) -> dict:
+    """Wilson score confidence interval for a binomial proportion.
+
+    Mirrors ``Statistics.WilsonScoreInterval``.
+
+    Parameters
+    ----------
+    successes : float
+        Number of successes (in ``[0, trials]``).
+    trials : float
+        Number of trials (positive).
+    confidence_level : float, default 0.95
+        Two-sided confidence level in ``(0, 1)``.
+
+    Returns
+    -------
+    dict
+        Keys ``lower`` and ``upper``.
+    """
+    r = _toolbox_run(
+        "statistics",
+        "wilson_score_interval",
+        [],
+        {
+            "successes": float(successes),
+            "trials": float(trials),
+            "confidence_level": float(confidence_level),
+        },
+    )
+    return dict(zip(r["names"], r["values"]))
+
+
+def effective_sample_size(weights) -> float:
+    """Kish effective sample size of a non-negative weight vector.
+
+    Mirrors ``Statistics.EffectiveSampleSize``: ``(sum(w)^2) / sum(w^2)``.
+
+    Parameters
+    ----------
+    weights : array_like
+        Non-negative observation weights.
+
+    Returns
+    -------
+    float
+    """
+    wa = np.asarray(weights, dtype=float).ravel()
+    return float(_toolbox_run("statistics", "effective_sample_size", [wa])["values"][0])
+
+
+def weighted_plotting_positions(
+    weights, method: str | None = None, alpha: float | None = None
+) -> np.ndarray:
+    """Weighted plotting positions for ordered observations.
+
+    Mirrors ``PlottingPositions.Function(weights, ...)``. Supply either ``method`` (default
+    ``"weibull"`` when both are omitted) or ``alpha``, not both.
+
+    Parameters
+    ----------
+    weights : array_like
+        Non-negative observation weights in ascending order-statistic order.
+    method : str, optional
+        One of ``"weibull"``, ``"median"``, ``"blom"``, ``"cunnane"``, ``"gringorten"``,
+        ``"hazen"``, or ``"kaplan_meier"``.
+    alpha : float, optional
+        Plotting-position parameter ``a`` in ``[0, 1]``. Mutually exclusive with ``method``.
+
+    Returns
+    -------
+    numpy.ndarray
+        One plotting position per weight.
+    """
+    if method is not None and alpha is not None:
+        raise ValueError("specify either `method` or `alpha`, not both")
+    wa = np.asarray(weights, dtype=float).ravel()
+    options: dict = {}
+    if alpha is not None:
+        options["alpha"] = float(alpha)
+    elif method is not None:
+        options["plotting_position"] = str(method)
+    return np.asarray(
+        _toolbox_run("statistics", "weighted_plotting_positions", [wa], options)["values"],
+        dtype=float,
+    )
+
+
+def column_statistics(
+    x,
+    stat: str = "mean",
+    p=None,
+    plotting_position: str | None = None,
+    nmom: int = 4,
+    include_excluded: bool = False,
+):
+    """Column-wise statistics over finite entries of a 2-D numeric matrix.
+
+    Mirrors ``Statistics.ColumnMeans``, ``ColumnVariances``, ``ColumnStandardDeviations``,
+    ``ColumnPercentiles``, and ``ColumnLinearMoments``: non-finite values (``NaN``/``inf``) are
+    omitted independently in each column.
+
+    Parameters
+    ----------
+    x : array_like
+        2-D numeric array of shape ``(rows, cols)``.
+    stat : {"mean", "variance", "sd", "percentile", "l_moments"}, default "mean"
+        Statistic to compute for each column.
+    p : array_like, optional
+        Probabilities in ``[0, 1]``; required when ``stat="percentile"``.
+    plotting_position : str, optional
+        Plotting-position formula for ``stat="percentile"``; ``None`` uses Type 7.
+    nmom : int, default 4
+        Number of L-moments when ``stat="l_moments"``.
+    include_excluded : bool, default False
+        When ``True``, return a dict ``{"values": ..., "excluded": ...}`` where ``excluded``
+        gives the count of non-finite entries skipped per column.
+
+    Returns
+    -------
+    numpy.ndarray or dict
+        With ``include_excluded=False``: a 1-D array of length ``cols`` for ``"mean"``/
+        ``"variance"``/``"sd"``, or a 2-D array of shape ``(len(p), cols)`` for
+        ``"percentile"`` or ``(nmom, cols)`` for ``"l_moments"``. With
+        ``include_excluded=True``: a dict with keys ``values`` and ``excluded`` (1-D int array
+        of length ``cols``).
+    """
+    stat_map = {
+        "mean": "column_means",
+        "means": "column_means",
+        "variance": "column_variances",
+        "variances": "column_variances",
+        "sd": "column_standard_deviations",
+        "standard_deviation": "column_standard_deviations",
+        "standard_deviations": "column_standard_deviations",
+        "percentile": "column_percentiles",
+        "percentiles": "column_percentiles",
+        "l_moments": "column_linear_moments",
+        "linear_moments": "column_linear_moments",
+    }
+    key = str(stat).lower()
+    if key not in stat_map:
+        raise ValueError(
+            f"`stat` must be one of 'mean', 'variance', 'sd', 'percentile', 'l_moments'; "
+            f"got {stat!r}"
+        )
+    method = stat_map[key]
+    xa = np.asarray(x, dtype=float)
+    if xa.ndim != 2:
+        raise ValueError("`x` must be a 2D array")
+    rows, cols = xa.shape
+    options: dict = {
+        "rows": int(rows),
+        "cols": int(cols),
+        "include_excluded": bool(include_excluded),
+    }
+    data = [np.ascontiguousarray(xa, dtype=float).ravel(order="C")]
+    if method == "column_percentiles":
+        if p is None:
+            raise ValueError('`p` is required when stat="percentile"')
+        pa = np.atleast_1d(np.asarray(p, dtype=float)).ravel()
+        data.append(pa)
+        if plotting_position is not None:
+            options["plotting_position"] = str(plotting_position)
+    elif method == "column_linear_moments":
+        options["nmom"] = int(nmom)
+
+    r = _toolbox_run("statistics", method, data, options)
+    vals = np.asarray(r["values"], dtype=float)
+    if method in ("column_means", "column_variances", "column_standard_deviations"):
+        if not include_excluded:
+            return vals
+        mat = vals.reshape(int(r["dims"][0]), int(r["dims"][1]))
+        return {"values": mat[0], "excluded": mat[1].astype(int)}
+    mat = vals.reshape(int(r["dims"][0]), int(r["dims"][1]))
+    if not include_excluded:
+        return mat
+    return {"values": mat[:-1], "excluded": mat[-1].astype(int)}
 
 
 class RunningStatistics:
@@ -465,7 +712,13 @@ def running_covariance(x, state: RunningCovariance | None = None) -> RunningCova
     return RunningCovariance(n=values[0], mean=mean, **blocks)
 
 
-def autocorrelation(x, max_lag=None, type: str = "correlation", confidence_level: float = 0.95) -> dict:
+def autocorrelation(
+    x,
+    max_lag=None,
+    type: str = "correlation",
+    confidence_level: float = 0.95,
+    centered: bool = True,
+) -> dict:
     """Autocorrelation, autocovariance, or partial autocorrelation function.
 
     Mirrors the C# ``Autocorrelation`` class. Computes the requested function out to
@@ -480,6 +733,9 @@ def autocorrelation(x, max_lag=None, type: str = "correlation", confidence_level
         Maximum lag. ``None`` (the default) uses the C# default rule.
     type : {"correlation", "covariance", "partial"}
     confidence_level : float
+    centered : bool, default True
+        When ``True`` (default), subtract the sample mean before computing autocovariances/
+        autocorrelations; when ``False``, compute the uncentered second-moment form.
 
     Returns
     -------
@@ -505,7 +761,7 @@ def autocorrelation(x, max_lag=None, type: str = "correlation", confidence_level
     xa = np.asarray(x, dtype=float).ravel()
     if xa.size < 2:
         raise ValueError("`x` must have at least two elements")
-    options = {"type": type}
+    options: dict = {"type": type, "centered": bool(centered)}
     if max_lag is not None:
         options["lag_max"] = int(max_lag)
     r = _toolbox_run("spectra", "autocorrelation", [xa], options)
@@ -608,6 +864,51 @@ def dft_real(x, inverse: bool = False) -> np.ndarray:
     """
     xa = np.asarray(x, dtype=float).ravel()
     return np.asarray(_toolbox_run("spectra", "dft_real", [xa], {"inverse": bool(inverse)})["values"])
+
+
+def bluestein_fft(x, inverse: bool = False) -> np.ndarray:
+    """Arbitrary-length complex FFT via Bluestein's chirp-z algorithm.
+
+    Mirrors ``Fourier.BluesteinFFT``: computes the complex DFT on interleaved
+    ``[re0, im0, re1, im1, ...]`` data of ANY positive length (not restricted to powers of two).
+
+    Parameters
+    ----------
+    x : array_like
+        Interleaved complex data ``[re0, im0, re1, im1, ...]`` (even length).
+    inverse : bool, default False
+        If ``True``, computes ``n`` times the inverse transform (matching :func:`dft`).
+
+    Returns
+    -------
+    numpy.ndarray
+        Same length as ``x``.
+    """
+    xa = np.asarray(x, dtype=float).ravel()
+    return np.asarray(
+        _toolbox_run("spectra", "bluestein_fft", [xa], {"inverse": bool(inverse)})["values"],
+        dtype=float,
+    )
+
+
+def convolve_fft(x, y) -> np.ndarray:
+    """Linear convolution of two real sequences via FFT.
+
+    Mirrors ``Fourier.Convolve``.
+
+    Parameters
+    ----------
+    x, y : array_like
+        Real input sequences (arbitrary lengths).
+
+    Returns
+    -------
+    numpy.ndarray
+        Full linear convolution of length ``len(x) + len(y) - 1``.
+    """
+    xa = np.asarray(x, dtype=float).ravel()
+    ya = np.asarray(y, dtype=float).ravel()
+    return np.asarray(_toolbox_run("spectra", "convolve", [xa, ya])["values"], dtype=float)
 
 
 # The "histogram" and "interpolation" toolbox groups (Task 4). "histogram" mirrors the C#
@@ -1629,6 +1930,150 @@ def gauss_jordan(a, b=None) -> dict:
     }
 
 
+def eigen_symmetric(a, method: str = "jacobi") -> dict:
+    """Symmetric eigendecomposition (Jacobi or QL tridiagonal solver).
+
+    Mirrors the C# ``EigenValueDecomposition`` class.
+
+    Parameters
+    ----------
+    a : array_like
+        Square symmetric 2-D array, ``N x N``.
+    method : {"jacobi", "ql"}, default "jacobi"
+        Eigensolver algorithm.
+
+    Returns
+    -------
+    dict
+        Keys ``values`` (eigenvalues, length ``N``), ``vectors`` (``N x N`` eigenvector
+        matrix, columns are eigenvectors), ``converged`` (bool), and
+        ``effective_sample_size`` (float).
+    """
+    aa = np.asarray(a, dtype=float)
+    if aa.ndim != 2 or aa.shape[0] != aa.shape[1]:
+        raise ValueError("`a` must be a square 2D array")
+    if str(method).lower() not in ("jacobi", "ql"):
+        raise ValueError(f"`method` must be 'jacobi' or 'ql'; got {method!r}")
+    n = aa.shape[0]
+    options = {"rows": int(n), "cols": int(n), "method": str(method).lower()}
+    data = [np.ascontiguousarray(aa, dtype=float).ravel(order="C")]
+    vals = _toolbox_run("linalg", "eigen_values", data, options)
+    vecs = _toolbox_run("linalg", "eigen_vectors", data, options)
+    summ = _toolbox_run("linalg", "eigen_summary", data, options)
+    sn = dict(zip(summ["names"], summ["values"]))
+    return {
+        "values": np.asarray(vals["values"], dtype=float),
+        "vectors": np.asarray(vecs["values"], dtype=float).reshape(
+            int(vecs["dims"][0]), int(vecs["dims"][1])
+        ),
+        "converged": bool(sn["converged"] != 0.0),
+        "effective_sample_size": float(sn["effective_sample_size"]),
+    }
+
+
+def try_cholesky(
+    a, min_relative_jitter: float = 1e-10, max_relative_jitter: float = 1e-2
+) -> dict:
+    """Attempt a Cholesky factorization with adaptive diagonal jitter.
+
+    Mirrors ``CholeskyDecomposition.TryCholesky``: attempts ``A = L @ L.T`` and, if ``A`` is
+    not numerically positive definite, progressively adds relative diagonal jitter up to
+    ``max_relative_jitter``.
+
+    Parameters
+    ----------
+    a : array_like
+        Square symmetric 2-D array, ``N x N``.
+    min_relative_jitter : float, default 1e-10
+        Initial relative diagonal jitter factor.
+    max_relative_jitter : float, default 1e-2
+        Maximum relative diagonal jitter factor before giving up.
+
+    Returns
+    -------
+    dict
+        Keys ``succeeded`` (bool), ``jitter`` (float, diagonal jitter added), and ``l``
+        (lower-triangular ``N x N`` :class:`numpy.ndarray`, or ``None`` if factorization
+        failed).
+    """
+    aa = np.asarray(a, dtype=float)
+    if aa.ndim != 2 or aa.shape[0] != aa.shape[1]:
+        raise ValueError("`a` must be a square 2D array")
+    n = aa.shape[0]
+    options = {
+        "rows": int(n),
+        "cols": int(n),
+        "min_relative_jitter": float(min_relative_jitter),
+        "max_relative_jitter": float(max_relative_jitter),
+    }
+    data = [np.ascontiguousarray(aa, dtype=float).ravel(order="C")]
+    st = _toolbox_run("linalg", "try_cholesky_status", data, options)
+    sn = dict(zip(st["names"], st["values"]))
+    succeeded = bool(sn["succeeded"] != 0.0)
+    l_mat = None
+    if succeeded:
+        lr = _toolbox_run("linalg", "try_cholesky", data, options)
+        l_mat = np.asarray(lr["values"], dtype=float).reshape(
+            int(lr["dims"][0]), int(lr["dims"][1])
+        )
+    return {
+        "succeeded": succeeded,
+        "jitter": float(sn["jitter"]),
+        "l": l_mat,
+    }
+
+
+def transpose_multiply(a, b=None) -> np.ndarray:
+    """Compute ``A.T @ B`` (or ``A.T @ A`` when ``b`` is omitted) without forming ``A.T``.
+
+    Mirrors ``Matrix.TransposeMultiply``.
+
+    Parameters
+    ----------
+    a : array_like
+        2-D array of shape ``(M, N)``.
+    b : array_like, optional
+        2-D array of shape ``(M, K)``. Omit to compute ``A.T @ A``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Shape ``(N, N)`` when ``b`` is ``None``, else ``(N, K)``.
+    """
+    aa = np.asarray(a, dtype=float)
+    if aa.ndim != 2:
+        raise ValueError("`a` must be a 2D array")
+    rows, cols = aa.shape
+    if b is None:
+        options = {"rows": int(rows), "cols": int(cols)}
+        r = _toolbox_run(
+            "linalg",
+            "transpose_multiply",
+            [np.ascontiguousarray(aa, dtype=float).ravel(order="C")],
+            options,
+        )
+    else:
+        ba = np.asarray(b, dtype=float)
+        if ba.ndim != 2:
+            raise ValueError("`b` must be a 2D array")
+        options = {
+            "rows": int(rows),
+            "cols": int(cols),
+            "b_rows": int(ba.shape[0]),
+            "b_cols": int(ba.shape[1]),
+        }
+        r = _toolbox_run(
+            "linalg",
+            "transpose_multiply",
+            [
+                np.ascontiguousarray(aa, dtype=float).ravel(order="C"),
+                np.ascontiguousarray(ba, dtype=float).ravel(order="C"),
+            ],
+            options,
+        )
+    return np.asarray(r["values"], dtype=float).reshape(int(r["dims"][0]), int(r["dims"][1]))
+
+
 # The "special" toolbox group (P2 "math extras" Task 10): the ported Debye and Evaluate special
 # functions. Both verbs vectorize over ``x``, returning one value per element -- there is no
 # matrix result here, so no flatten/reshape step like ``linalg``'s above.
@@ -1708,6 +2153,202 @@ def polynomial_eval(coefficients, x, variant: str = "standard", n: int | None = 
     options = {} if n is None else {"n": int(n)}
     r = _toolbox_run("special", method, [ca, xa], options)
     return np.asarray(r["values"], dtype=float)
+
+
+def bessel_i0e(x) -> np.ndarray:
+    """Exponentially scaled modified Bessel function of the first kind, order 0.
+
+    Computes :math:`e^{-|x|} I_0(x)`, mirroring ``Bessel.I0e``.
+
+    Parameters
+    ----------
+    x : float or array_like
+
+    Returns
+    -------
+    numpy.ndarray
+    """
+    xa = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
+    return np.asarray(_toolbox_run("special", "bessel_i0e", [xa])["values"], dtype=float)
+
+
+def bessel_i1e(x) -> np.ndarray:
+    """Exponentially scaled modified Bessel function of the first kind, order 1.
+
+    Computes :math:`e^{-|x|} I_1(x)`, mirroring ``Bessel.I1e``.
+
+    Parameters
+    ----------
+    x : float or array_like
+
+    Returns
+    -------
+    numpy.ndarray
+    """
+    xa = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
+    return np.asarray(_toolbox_run("special", "bessel_i1e", [xa])["values"], dtype=float)
+
+
+def beta_log(a, b) -> np.ndarray:
+    """Natural logarithm of the Euler Beta function, :math:`\\ln B(a, b)`.
+
+    Mirrors ``Beta.LogFunction``. Scalar arguments broadcast against array arguments.
+
+    Parameters
+    ----------
+    a, b : float or array_like
+        Positive shape parameters.
+
+    Returns
+    -------
+    numpy.ndarray
+    """
+    aa, ba = np.broadcast_arrays(
+        np.atleast_1d(np.asarray(a, dtype=float)), np.atleast_1d(np.asarray(b, dtype=float))
+    )
+    return np.asarray(
+        _toolbox_run("special", "beta_log", [aa.ravel(), ba.ravel()])["values"], dtype=float
+    )
+
+
+def chebyshev_eval(coefficients, x, terms: int | None = None) -> np.ndarray:
+    """Evaluate a Chebyshev series by Clenshaw's recurrence.
+
+    Mirrors ``Evaluate.Chebyshev``.
+
+    Parameters
+    ----------
+    coefficients : array_like
+        Chebyshev expansion coefficients.
+    x : float or array_like
+        Evaluation point(s) in ``[-1, 1]``.
+    terms : int, optional
+        Number of leading terms to evaluate. ``None`` uses all coefficients.
+
+    Returns
+    -------
+    numpy.ndarray
+    """
+    ca = np.atleast_1d(np.asarray(coefficients, dtype=float)).ravel()
+    xa = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
+    options = {} if terms is None else {"terms": int(terms)}
+    return np.asarray(_toolbox_run("special", "chebyshev", [ca, xa], options)["values"], dtype=float)
+
+
+def compensated_sum(x, kahan: bool = False) -> float:
+    """Compensated floating-point summation (Neumaier by default, or Kahan).
+
+    Mirrors ``Tools.CompensatedSum``.
+
+    Parameters
+    ----------
+    x : array_like
+        Values to sum.
+    kahan : bool, default False
+        Use classic Kahan summation instead of Neumaier's improved variant.
+
+    Returns
+    -------
+    float
+    """
+    xa = np.asarray(x, dtype=float).ravel()
+    return float(
+        _toolbox_run("special", "compensated_sum", [xa], {"kahan": bool(kahan)})["values"][0]
+    )
+
+
+def log_sum_exp(x, axis: int | None = None):
+    """Numerically stable log-sum-exp, :math:`\\ln \\sum_i e^{x_i}`.
+
+    Mirrors ``Tools.LogSumExp``.
+
+    Parameters
+    ----------
+    x : array_like
+        1-D array (or any array when ``axis=None``), or 2-D array when ``axis`` is ``0`` or
+        ``1``.
+    axis : {0, 1}, optional
+        ``None`` (default) reduces over all elements and returns a ``float``; ``0`` reduces
+        each column (returning length ``x.shape[1]``); ``1`` reduces each row (returning length
+        ``x.shape[0]``).
+
+    Returns
+    -------
+    float or numpy.ndarray
+    """
+    if axis is None:
+        xa = np.asarray(x, dtype=float).ravel()
+        return float(_toolbox_run("special", "log_sum_exp", [xa])["values"][0])
+    xa = np.asarray(x, dtype=float)
+    if xa.ndim != 2:
+        raise ValueError("`x` must be a 2D array when `axis` is specified")
+    if axis not in (0, 1):
+        raise ValueError(f"`axis` must be 0 or 1; got {axis!r}")
+    options = {"rows": int(xa.shape[0]), "cols": int(xa.shape[1]), "axis": int(axis)}
+    return np.asarray(
+        _toolbox_run(
+            "special",
+            "log_sum_exp_axis",
+            [np.ascontiguousarray(xa, dtype=float).ravel(order="C")],
+            options,
+        )["values"],
+        dtype=float,
+    )
+
+
+def hypot_vec(a, b) -> np.ndarray:
+    """Overflow-safe Euclidean norm :math:`\\sqrt{a^2 + b^2}` elementwise.
+
+    Mirrors ``Tools.Hypot``. Scalar arguments broadcast against array arguments.
+
+    Parameters
+    ----------
+    a, b : float or array_like
+
+    Returns
+    -------
+    numpy.ndarray
+    """
+    aa, ba = np.broadcast_arrays(
+        np.atleast_1d(np.asarray(a, dtype=float)), np.atleast_1d(np.asarray(b, dtype=float))
+    )
+    return np.asarray(
+        _toolbox_run("special", "hypot", [aa.ravel(), ba.ravel()])["values"], dtype=float
+    )
+
+
+def log1p_accurate(x) -> np.ndarray:
+    """Accurate :math:`\\ln(1 + x)` for small ``|x|``.
+
+    Mirrors ``Tools.Log1p``.
+
+    Parameters
+    ----------
+    x : float or array_like
+
+    Returns
+    -------
+    numpy.ndarray
+    """
+    xa = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
+    return np.asarray(_toolbox_run("special", "log1p", [xa])["values"], dtype=float)
+
+
+def expm1_accurate(x) -> np.ndarray:
+    """Accurate :math:`e^x - 1` for small ``|x|``.
+
+    Mirrors ``Tools.Expm1``.
+
+    Parameters
+    ----------
+    x : float or array_like
+
+    Returns
+    -------
+    numpy.ndarray
+    """
+    xa = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
+    return np.asarray(_toolbox_run("special", "expm1", [xa])["values"], dtype=float)
 
 
 # The "functions" toolbox group: all serializable IUnivariateFunction implementations plus the
@@ -1949,17 +2590,81 @@ def shortest_path(
     return values.reshape(int(r["dims"][0]), int(r["dims"][1]))
 
 
-# The "hypothesis" toolbox group (P4 Task 3, completed in P5): the thirteen ported hypothesis
-# tests over numerics/data/hypothesis_tests.hpp (a port of the C# `HypothesisTests` static class). Mirrors
-# corehydror's own hypothesis_test() verb; both packages share this signature and produce
-# identical error text so a change here is not one-sided.
+def shortest_distances(
+    row_start,
+    to_node,
+    weight,
+    node_count: int,
+    sources,
+    limit: float = float("inf"),
+    include_details: bool = False,
+):
+    """Double-precision multi-source Dijkstra shortest distances on a CSR graph.
+
+    Mirrors ``Dijkstra.ShortestDistances`` over a compressed sparse row (CSR) adjacency
+    representation with 0-based node indices.
+
+    Parameters
+    ----------
+    row_start : array_like of int
+        CSR row offsets of length ``node_count + 1``.
+    to_node : array_like of int
+        Target node indices for each outgoing edge.
+    weight : array_like of float
+        Non-negative double-precision edge weights, same length as ``to_node``.
+    node_count : int
+        Total number of nodes in the graph.
+    sources : int or array_like of int
+        One or more 0-based source node indices.
+    limit : float, default inf
+        Maximum path distance to explore. Nodes beyond ``limit`` report ``inf``.
+    include_details : bool, default False
+        When ``False``, return a 1-D array of shortest distances. When ``True``, return a dict
+        with keys ``distance``, ``predecessor``, and ``nearest_source`` (each length
+        ``node_count``; unreachable nodes carry ``-1`` for integer fields).
+
+    Returns
+    -------
+    numpy.ndarray or dict
+    """
+    rs = np.asarray(row_start, dtype=float).ravel()
+    tn = np.asarray(to_node, dtype=float).ravel()
+    wt = np.asarray(weight, dtype=float).ravel()
+    src = np.atleast_1d(np.asarray(sources, dtype=int)).ravel().tolist()
+    options: dict = {
+        "node_count": int(node_count),
+        "sources": src,
+        "include_details": bool(include_details),
+    }
+    lim = float(limit)
+    if not (math.isinf(lim) and lim > 0):
+        options["limit"] = lim
+    r = _toolbox_run("network", "dijkstra_shortest_distances", [rs, tn, wt], options)
+    if not include_details:
+        return np.asarray(r["values"], dtype=float)
+    mat = np.asarray(r["values"], dtype=float).reshape(int(r["dims"][0]), int(r["dims"][1]))
+    return {
+        "distance": mat[:, 0],
+        "predecessor": mat[:, 1].astype(int),
+        "nearest_source": mat[:, 2].astype(int),
+    }
+
+
+# The "hypothesis" toolbox group (P4 Task 3, completed in P5, extended in Numerics v2.3.0):
+# sixteen ported hypothesis tests over numerics/data/hypothesis_tests.hpp (a port of the C#
+# `HypothesisTests` static class). Mirrors corehydror's own hypothesis_test() verb; both
+# packages share this signature and produce identical error text so a change here is not
+# one-sided.
 
 _HYPOTHESIS_METHODS = (
     "one_sample_t", "equal_variance_t", "unequal_variance_t", "paired_t", "f", "f_models",
     "jarque_bera", "wald_wolfowitz", "ljung_box", "mann_whitney", "mann_kendall", "linear_trend",
-    "unimodality",
+    "unimodality", "two_sample_ks", "hartigan_dip", "hartigan_dip_test",
 )
-_HYPOTHESIS_TWO_SAMPLE = ("equal_variance_t", "unequal_variance_t", "paired_t", "f", "mann_whitney")
+_HYPOTHESIS_TWO_SAMPLE = (
+    "equal_variance_t", "unequal_variance_t", "paired_t", "f", "mann_whitney", "two_sample_ks",
+)
+_HYPOTHESIS_STATISTIC_ONLY = ("two_sample_ks", "hartigan_dip")
 
 
 def hypothesis_test(
@@ -1973,14 +2678,16 @@ def hypothesis_test(
     sse_full: float | None = None,
     df_restricted: int | None = None,
     df_full: int | None = None,
+    realizations: int | None = None,
+    seed: int | None = None,
 ) -> dict:
     """Hypothesis tests.
 
-    Mirrors the C# ``HypothesisTests`` static class: thirteen one- and two-sample parametric and
+    Mirrors the C# ``HypothesisTests`` static class: sixteen one- and two-sample parametric and
     nonparametric hypothesis tests, reached through the shared ``hypothesis`` toolbox group.
-    Every method but ``"f_models"`` returns the 2-sided p-value of its test statistic;
-    ``"f_models"`` (the F-test comparing two nested regression models) additionally returns the
-    F statistic itself.
+    Every p-value test returns ``{"p_value": ...}``; ``"f_models"`` returns
+    ``{"f_statistic": ..., "p_value": ...}``; ``"two_sample_ks"`` and ``"hartigan_dip"`` return
+    their test statistic under ``{"statistic": ...}``.
 
     Argument use by method, and the C# guard each one inherits:
 
@@ -2002,12 +2709,16 @@ def hypothesis_test(
     - ``"linear_trend"``: ``x`` (the sample), ``index`` (default ``1..len(x)`` -- a VALUE the
       regression is fit against, not an index into ``x``). ``index`` and ``x`` must be the same
       length.
-    - ``"unimodality"``: ``x``. Needs at least 10 observations. Fits a 1-component and a
-      2-component Gaussian mixture model (both at the hard-coded seed 12345, so the result is
-      deterministic) and returns the p-value of the likelihood-ratio statistic against a
-      chi-square with 3 degrees of freedom, so a SMALL p-value is evidence against unimodality.
-      If either mixture fit fails numerically the result is ``nan`` rather than an error,
-      matching upstream.
+    - ``"unimodality"``: ``x``. Needs at least 10 observations. When ``realizations`` is
+      ``None`` (default), fits 1- and 2-component Gaussian mixtures and tests the likelihood
+      ratio against chi-square(3). When ``realizations`` is given, runs the parametric
+      bootstrap unimodality test with ``seed`` (default 12345).
+    - ``"two_sample_ks"``: ``x``, ``y`` (both non-empty, finite, and sorted ascending). Returns
+      ``{"statistic": D}``, the exact two-sample Kolmogorov-Smirnov supremum statistic.
+    - ``"hartigan_dip"``: ``x`` (finite). Returns ``{"statistic": D}``, Hartigan's dip
+      statistic (AS 217).
+    - ``"hartigan_dip_test"``: ``x`` (finite), ``realizations`` (default 2000), ``seed``
+      (default 12345). Returns ``{"p_value": p}``, the uniform Monte Carlo p-value.
 
     Parameters
     ----------
@@ -2022,7 +2733,7 @@ def hypothesis_test(
         One of ``"one_sample_t"``, ``"equal_variance_t"``, ``"unequal_variance_t"``,
         ``"paired_t"``, ``"f"``, ``"f_models"``, ``"jarque_bera"``, ``"wald_wolfowitz"``,
         ``"ljung_box"``, ``"mann_whitney"``, ``"mann_kendall"``, ``"linear_trend"``,
-        ``"unimodality"``.
+        ``"unimodality"``, ``"two_sample_ks"``, ``"hartigan_dip"``, ``"hartigan_dip_test"``.
     population_mean : float
         The hypothesized mean for ``"one_sample_t"``. Default 0.
     lag_max : int, optional
@@ -2033,12 +2744,19 @@ def hypothesis_test(
     sse_restricted, sse_full, df_restricted, df_full : float, optional
         The four ``"f_models"`` inputs: the restricted and full models' sum of squared errors
         and degrees of freedom.
+    realizations : int, optional
+        Monte Carlo / bootstrap sample count for ``"hartigan_dip_test"`` (defaults to 2000) or
+        parametric-bootstrap ``"unimodality"`` (``None`` selects the asymptotic test).
+    seed : int, optional
+        PRNG seed for ``"hartigan_dip_test"`` and bootstrap ``"unimodality"`` (defaults to
+        12345).
 
     Returns
     -------
     dict
-        ``{"p_value": ...}`` for every method but ``"f_models"``, which returns
-        ``{"f_statistic": ..., "p_value": ...}``.
+        ``{"p_value": ...}`` for p-value tests, ``{"f_statistic": ..., "p_value": ...}`` for
+        ``"f_models"``, and ``{"statistic": ...}`` for ``"two_sample_ks"`` and
+        ``"hartigan_dip"``.
 
     Examples
     --------
@@ -2100,9 +2818,22 @@ def hypothesis_test(
         options = {"population_mean": float(population_mean)}
     elif method == "ljung_box":
         options = {"lag_max": float(-1 if lag_max is None else lag_max)}
+    elif method == "unimodality":
+        if realizations is not None:
+            options = {
+                "realizations": int(realizations),
+                "seed": int(12345 if seed is None else seed),
+            }
+    elif method == "hartigan_dip_test":
+        options = {
+            "realizations": int(2000 if realizations is None else realizations),
+            "seed": int(12345 if seed is None else seed),
+        }
 
     r = _toolbox_run("hypothesis", method, data, options)
-    return {"p_value": r["values"][0]}
+    if method in _HYPOTHESIS_STATISTIC_ONLY:
+        return {"statistic": float(r["values"][0])}
+    return {"p_value": float(r["values"][0])}
 
 
 # The "paired_data" toolbox group (P4 Task 10): OrderedPairedData/UncertainOrderedPairedData/
@@ -2525,3 +3256,312 @@ def tabular_function(
     method = "tabular_inverse" if inverse else "tabular"
     r = _toolbox_run("functions", method, [ata], options)
     return np.asarray(r["values"], dtype=float)
+
+
+# The "dynamic" toolbox group (Numerics v2.3.0): 0-1 and multi-dimensional discrete knapsack
+# (Knapsack::solve) and the multi-objective Pareto-front utilities (ParetoFront).
+
+
+def _pareto_minimize_option(minimize, cols: int):
+    if isinstance(minimize, (bool, np.bool_)):
+        return bool(minimize)
+    flags = [bool(v) for v in minimize]
+    if len(flags) != cols:
+        raise ValueError(
+            f"`minimize` must be a bool or a sequence of length {cols}; got length {len(flags)}"
+        )
+    return flags
+
+
+def knapsack(weights, values, capacity) -> dict:
+    """Solve a 0-1 or multi-dimensional discrete knapsack problem.
+
+    Mirrors ``Knapsack.Solve``. Pass 1-D ``weights`` with a scalar ``capacity`` for the classic
+    0-1 knapsack, or a 2-D ``(n_items, n_constraints)`` weight array with a sequence of
+    ``capacities`` for the multidimensional knapsack.
+
+    Parameters
+    ----------
+    weights : array_like of int
+        Item weights (1-D length ``n`` for 0-1, or 2-D ``n x d`` for multi-constraint).
+    values : array_like of float
+        Item values, length ``n``.
+    capacity : int or array_like of int
+        Knapsack capacity (scalar for 0-1, or length-``d`` sequence for multi-constraint).
+
+    Returns
+    -------
+    dict
+        Keys ``max_value`` (float) and ``selected`` (1-D int :class:`numpy.ndarray` of 0-based
+        selected item indices).
+    """
+    va = np.asarray(values, dtype=float).ravel()
+    wa = np.asarray(weights, dtype=float)
+    cap_arr = np.asarray(capacity, dtype=float)
+    is_multi = wa.ndim == 2 or (cap_arr.ndim >= 1 and cap_arr.size > 1)
+    if is_multi:
+        if wa.ndim == 1:
+            wa = wa.reshape(-1, 1)
+        elif wa.ndim != 2:
+            raise ValueError("`weights` must be a 1D or 2D array")
+        caps = cap_arr.ravel().tolist()
+        options = {
+            "capacities": caps,
+            "rows": int(wa.shape[0]),
+            "cols": int(wa.shape[1]),
+        }
+        r = _toolbox_run(
+            "dynamic",
+            "knapsack_multi",
+            [np.ascontiguousarray(wa, dtype=float).ravel(order="C"), va],
+            options,
+        )
+    else:
+        if cap_arr.size != 1:
+            raise ValueError("`capacity` must be a single integer or a sequence of capacities")
+        r = _toolbox_run(
+            "dynamic",
+            "knapsack_01",
+            [wa.ravel(), va],
+            {"capacity": float(cap_arr.ravel()[0])},
+        )
+    return {
+        "max_value": float(r["values"][0]),
+        "selected": np.asarray(r["values"][1:], dtype=int),
+    }
+
+
+def pareto_dominates(a, b, minimize=True) -> bool:
+    """Test whether objective vector ``a`` Pareto-dominates ``b``.
+
+    Mirrors ``ParetoFront.Dominates`` (minimization by default; pass ``minimize=False`` or a
+    per-objective boolean sequence to maximize selected objectives).
+
+    Parameters
+    ----------
+    a, b : array_like
+        Equal-length objective vectors.
+    minimize : bool or sequence of bool, default True
+        Whether each objective is minimized (``True``) or maximized (``False``).
+
+    Returns
+    -------
+    bool
+    """
+    aa = np.asarray(a, dtype=float).ravel()
+    ba = np.asarray(b, dtype=float).ravel()
+    opts = {"minimize": _pareto_minimize_option(minimize, int(aa.size))}
+    return bool(_toolbox_run("dynamic", "pareto_dominates", [aa, ba], opts)["values"][0] != 0.0)
+
+
+def pareto_front(points, minimize=True) -> np.ndarray:
+    """Indices of the non-dominated points (first Pareto front).
+
+    Mirrors ``ParetoFront.NonDominatedIndices``.
+
+    Parameters
+    ----------
+    points : array_like
+        2-D array of shape ``(n_points, n_objectives)``.
+    minimize : bool or sequence of bool, default True
+        Whether each objective is minimized (``True``) or maximized (``False``).
+
+    Returns
+    -------
+    numpy.ndarray
+        Ascending 0-based indices of non-dominated rows.
+    """
+    pa = np.asarray(points, dtype=float)
+    if pa.ndim != 2:
+        raise ValueError("`points` must be a 2D array")
+    opts = {
+        "rows": int(pa.shape[0]),
+        "cols": int(pa.shape[1]),
+        "minimize": _pareto_minimize_option(minimize, int(pa.shape[1])),
+    }
+    r = _toolbox_run(
+        "dynamic",
+        "pareto_front",
+        [np.ascontiguousarray(pa, dtype=float).ravel(order="C")],
+        opts,
+    )
+    return np.asarray(r["values"], dtype=int)
+
+
+def pareto_non_dominated_sort(points, minimize=True) -> np.ndarray:
+    """Fast non-dominated sorting (NSGA-II front ranks).
+
+    Mirrors ``ParetoFront.NonDominatedSort``.
+
+    Parameters
+    ----------
+    points : array_like
+        2-D array of shape ``(n_points, n_objectives)``.
+    minimize : bool or sequence of bool, default True
+        Whether each objective is minimized (``True``) or maximized (``False``).
+
+    Returns
+    -------
+    numpy.ndarray
+        1-D int array of length ``n_points`` giving each point's 0-based front rank.
+    """
+    pa = np.asarray(points, dtype=float)
+    if pa.ndim != 2:
+        raise ValueError("`points` must be a 2D array")
+    opts = {
+        "rows": int(pa.shape[0]),
+        "cols": int(pa.shape[1]),
+        "minimize": _pareto_minimize_option(minimize, int(pa.shape[1])),
+    }
+    r = _toolbox_run(
+        "dynamic",
+        "pareto_non_dominated_sort",
+        [np.ascontiguousarray(pa, dtype=float).ravel(order="C")],
+        opts,
+    )
+    return np.asarray(r["values"], dtype=int)
+
+
+def pareto_crowding_distance(points, front_indices=None, minimize=True) -> np.ndarray:
+    """NSGA-II crowding distances for a Pareto front.
+
+    Mirrors ``ParetoFront.CrowdingDistance``.
+
+    Parameters
+    ----------
+    points : array_like
+        2-D array of shape ``(n_points, n_objectives)``.
+    front_indices : array_like of int, optional
+        Optional 0-based row indices defining one front. When omitted, all rows of ``points``
+        are treated as a single front.
+    minimize : bool or sequence of bool, default True
+        Whether each objective is minimized (``True``) or maximized (``False``).
+
+    Returns
+    -------
+    numpy.ndarray
+        Crowding distance per point (length ``len(front_indices)`` if supplied, else
+        ``n_points``); boundary points carry ``inf``.
+    """
+    pa = np.asarray(points, dtype=float)
+    if pa.ndim != 2:
+        raise ValueError("`points` must be a 2D array")
+    opts = {
+        "rows": int(pa.shape[0]),
+        "cols": int(pa.shape[1]),
+        "minimize": _pareto_minimize_option(minimize, int(pa.shape[1])),
+    }
+    data = [np.ascontiguousarray(pa, dtype=float).ravel(order="C")]
+    if front_indices is not None:
+        data.append(np.asarray(front_indices, dtype=float).ravel())
+    r = _toolbox_run("dynamic", "pareto_crowding_distance", data, opts)
+    return np.asarray(r["values"], dtype=float)
+
+
+def pareto_hypervolume(points, reference_point, minimize=True) -> float:
+    """Dominated hypervolume indicator of a Pareto approximation set.
+
+    Mirrors ``ParetoFront.Hypervolume``.
+
+    Parameters
+    ----------
+    points : array_like
+        2-D array of shape ``(n_points, n_objectives)``.
+    reference_point : array_like
+        Reference point of length ``n_objectives`` (strictly worse than points contributing
+        positive volume).
+    minimize : bool or sequence of bool, default True
+        Whether each objective is minimized (``True``) or maximized (``False``).
+
+    Returns
+    -------
+    float
+    """
+    pa = np.asarray(points, dtype=float)
+    if pa.ndim != 2:
+        raise ValueError("`points` must be a 2D array")
+    ref = np.asarray(reference_point, dtype=float).ravel()
+    opts = {
+        "rows": int(pa.shape[0]),
+        "cols": int(pa.shape[1]),
+        "minimize": _pareto_minimize_option(minimize, int(pa.shape[1])),
+    }
+    r = _toolbox_run(
+        "dynamic",
+        "pareto_hypervolume",
+        [np.ascontiguousarray(pa, dtype=float).ravel(order="C"), ref],
+        opts,
+    )
+    return float(r["values"][0])
+
+
+def pareto_gd(approx, reference) -> float:
+    """Generational distance (GD) from an approximation set to a reference front.
+
+    Mirrors ``ParetoFront.GenerationalDistance``.
+
+    Parameters
+    ----------
+    approx, reference : array_like
+        2-D arrays with the same number of objective columns.
+
+    Returns
+    -------
+    float
+    """
+    ap = np.asarray(approx, dtype=float)
+    rf = np.asarray(reference, dtype=float)
+    if ap.ndim != 2 or rf.ndim != 2:
+        raise ValueError("`approx` and `reference` must be 2D arrays")
+    if ap.shape[1] != rf.shape[1]:
+        raise ValueError(
+            f"`approx` and `reference` must have the same number of columns; got {ap.shape[1]} "
+            f"and {rf.shape[1]}"
+        )
+    opts = {"rows": int(ap.shape[0]), "ref_rows": int(rf.shape[0]), "cols": int(ap.shape[1])}
+    r = _toolbox_run(
+        "dynamic",
+        "pareto_gd",
+        [
+            np.ascontiguousarray(ap, dtype=float).ravel(order="C"),
+            np.ascontiguousarray(rf, dtype=float).ravel(order="C"),
+        ],
+        opts,
+    )
+    return float(r["values"][0])
+
+
+def pareto_igd(approx, reference) -> float:
+    """Inverted generational distance (IGD) from a reference front to an approximation set.
+
+    Mirrors ``ParetoFront.InvertedGenerationalDistance``.
+
+    Parameters
+    ----------
+    approx, reference : array_like
+        2-D arrays with the same number of objective columns.
+
+    Returns
+    -------
+    float
+    """
+    ap = np.asarray(approx, dtype=float)
+    rf = np.asarray(reference, dtype=float)
+    if ap.ndim != 2 or rf.ndim != 2:
+        raise ValueError("`approx` and `reference` must be 2D arrays")
+    if ap.shape[1] != rf.shape[1]:
+        raise ValueError(
+            f"`approx` and `reference` must have the same number of columns; got {ap.shape[1]} "
+            f"and {rf.shape[1]}"
+        )
+    opts = {"rows": int(ap.shape[0]), "ref_rows": int(rf.shape[0]), "cols": int(ap.shape[1])}
+    r = _toolbox_run(
+        "dynamic",
+        "pareto_igd",
+        [
+            np.ascontiguousarray(ap, dtype=float).ravel(order="C"),
+            np.ascontiguousarray(rf, dtype=float).ravel(order="C"),
+        ],
+        opts,
+    )
+    return float(r["values"][0])

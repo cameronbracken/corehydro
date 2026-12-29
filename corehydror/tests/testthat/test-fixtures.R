@@ -21,6 +21,13 @@ build_params <- function(target, construct, datasets) {
   }
   fit <- construct$fit
   data <- as.numeric(unlist(datasets[[fit$dataset]]))
+  if (!is.null(fit$fixed_location) || !is.null(fit$fixed_parameters)) {
+    fit_spec <- list(data = as.list(data), method = fit$method)
+    if (!is.null(fit$fixed_location)) fit_spec$fixed_location <- parse_num(fit$fixed_location)
+    if (!is.null(fit$fixed_parameters)) fit_spec$fixed_parameters <- fit$fixed_parameters
+    spec <- ns$to_spec_json(list(family = target, fit = fit_spec))
+    return(ns$ch_dist_spec_run_(spec, "parameters", "[]")$values)
+  }
   if (target == "GeneralizedExtremeValue") {
     f <- gev_fit(data, fit$method)
     return(c(f[["location"]], f[["scale"]], f[["shape"]]))
@@ -40,6 +47,10 @@ dispatch_gev <- function(p, method, args) {
     pdf = ns$ch_gev_pdf_(as.double(args[[1]]), loc, scale, shape),
     cdf = ns$ch_gev_cdf_(as.double(args[[1]]), loc, scale, shape),
     quantile = ns$ch_gev_quantile_(as.double(args[[1]]), loc, scale, shape),
+    inverse_ccdf = ns$ch_dist_spec_eval_(
+      to_runner_json(list(family = "GeneralizedExtremeValue", parameters = as.list(as.double(p)))),
+      "inverse_ccdf", as.double(args[[1]])
+    )$values[[1]],
     parameters_valid = ns$ch_gev_valid_(loc, scale, shape),
     param = c(location = loc, scale = scale, shape = shape)[[args[[1]]]],
     linear_moment = ns$ch_gev_linear_moments_(loc, scale, shape)[[as.integer(args[[1]]) + 1L]],
@@ -60,12 +71,21 @@ dispatch_generic <- function(target, p, method, args) {
   moment_names <- c("mean", "median", "mode", "sd", "skewness", "kurtosis",
                     "minimum", "maximum")
   if (method %in% moment_names) {
-    return(unname(ns$ch_dist_moments_(target, p)[[method]]))
+    spec <- ns$to_spec_json(list(family = target, parameters = ns$spec_array(as.double(p))))
+    return(ns$ch_dist_spec_run_(spec, method, "[]")$values[[1]])
   }
   switch(method,
     pdf = ns$ch_dist_pdf_(target, p, as.double(args[[1]])),
+    log_pdf = ns$ch_dist_spec_eval_(
+      ns$to_spec_json(list(family = target, parameters = ns$spec_array(as.double(p)))),
+      "log_pdf", as.double(args[[1]])
+    )$values[[1]],
     cdf = ns$ch_dist_cdf_(target, p, as.double(args[[1]])),
     quantile = ns$ch_dist_quantile_(target, p, as.double(args[[1]])),
+    inverse_ccdf = ns$ch_dist_spec_eval_(
+      to_runner_json(list(family = target, parameters = as.list(as.double(p)))),
+      "inverse_ccdf", as.double(args[[1]])
+    )$values[[1]],
     parameters_valid = ns$ch_dist_valid_(target, p),
     param = p[[as.integer(args[[1]]) + 1L]],
     linear_moment = ns$ch_dist_linear_moments_(target, p)[[as.integer(args[[1]]) + 1L]],
@@ -426,9 +446,13 @@ run_special_function_case <- function(target, args_raw) {
 # single-element lower/upper) survives as a JSON array, not an auto-unboxed scalar.
 optimizer_spec_json <- function(ns, construct) {
   num_vec <- function(x) if (is.null(x)) NULL else ns$spec_array(vapply(x, as.double, numeric(1)))
+  bound_vec <- function(x) {
+    if (is.null(x)) return(NULL)
+    ns$spec_array(lapply(x, function(e) if (is.character(e)) e else as.double(e)))
+  }
   ns$to_spec_json(list(
     method = construct$method,
-    lower = num_vec(construct$lower), upper = num_vec(construct$upper),
+    lower = bound_vec(construct$lower), upper = bound_vec(construct$upper),
     initial = num_vec(construct$initial),
     maximize = if (is.null(construct$maximize)) NULL else isTRUE(construct$maximize),
     seed = if (is.null(construct$seed)) NULL else as.integer(construct$seed),
@@ -439,7 +463,7 @@ optimizer_spec_json <- function(ns, construct) {
                   })),
     inner = if (is.null(construct$inner)) NULL else list(
       method = construct$inner$method,
-      lower = num_vec(construct$inner$lower), upper = num_vec(construct$inner$upper),
+      lower = bound_vec(construct$inner$lower), upper = bound_vec(construct$inner$upper),
       initial = num_vec(construct$inner$initial),
       seed = if (is.null(construct$inner$seed)) NULL else as.integer(construct$inner$seed),
       control = if (is.null(construct$inner$control) || length(construct$inner$control) == 0L) NULL
@@ -1207,9 +1231,9 @@ mvn_consumes_stream <- function(m) {
 kMvDelegatedMethods <- c("dimension", "decomposition", "pdf", "log_pdf", "cdf", "mahalanobis", "mean", "variance",
                          "sd", "covariance", "median", "mode", "inverse_cdf", "interval",
                          "degrees_of_freedom", "alpha", "alpha_sum", "number_of_trials",
-                         "random_value", "lhs_value", "marginal_dimension", "marginal_mean",
-                         "marginal_covariance", "marginal_log_pdf", "conditional_dimension",
-                         "conditional_mean", "conditional_covariance")
+                         "categorical_indices", "random_value", "lhs_value", "marginal_dimension",
+                         "marginal_mean", "marginal_covariance", "marginal_log_pdf",
+                         "conditional_dimension", "conditional_mean", "conditional_covariance")
 
 # Methods ch_mvdist_run_ covers. What is left on dispatch_multivariate is exactly three groups:
 # the MVNDST integrator internals (mvndst and its two status arms), BivariateEmpirical's
@@ -1254,6 +1278,24 @@ dispatch_multivariate_delegated <- function(spec, method, args) {
   }
   if (identical(method, "interval")) {
     return(run(spec, "interval", c(args[[1]], args[[2]]))$values[[1]])
+  }
+  if (identical(method, "categorical_indices")) {
+    if (!is.null(names(args))) {
+      idx <- if (!is.null(args$index)) as.integer(args$index) else 0L
+      call_args <- args[setdiff(names(args), "index")]
+      return(run(spec, "categorical_indices", call_args)$values[[idx + 1L]])
+    }
+    if (length(args) == 4L && is.list(args[[1]]) && is.list(args[[2]])) {
+      return(run(spec, "categorical_indices", args[1:3])$values[[as.integer(args[[4]]) + 1L]])
+    }
+    if (length(args) == 2L && is.list(args[[1]]) && !is.list(args[[2]])) {
+      return(run(spec, "categorical_indices", args[[1]])$values[[as.integer(args[[2]]) + 1L]])
+    }
+    if (length(args) == 3L && is.list(args[[1]]) && is.list(args[[2]]) &&
+        !is.logical(args[[3]]) && length(args[[2]]) > 1L) {
+      return(run(spec, "categorical_indices", args[1:2])$values[[as.integer(args[[3]]) + 1L]])
+    }
+    return(run(spec, "categorical_indices", args)$values[[1]])
   }
   if (method %in% c("mean", "variance", "sd", "median", "mode", "alpha")) {
     return(run(spec, method, list())$values[[as.integer(args[[1]]) + 1L]])

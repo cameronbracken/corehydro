@@ -36,6 +36,7 @@ reference:
       - distribution
       - dist
       - dist_properties
+      - dist_parameter_set_quantiles
       - dist_fit
       - distribution_names
   - title: Composite distributions
@@ -82,6 +83,7 @@ reference:
       - mvdist_interval
       - mvdist_marginal
       - mvdist_conditional
+      - mvdist_categorical_indices
       - mvdist_random
       - mvdist_params
       - mvdist_names
@@ -149,6 +151,15 @@ reference:
       - fit_distributions
       - bulletin17c_analysis
       - composite_analysis
+  - title: Regional frequency analysis
+    desc: >
+      Hosking & Wallis L-moment regional frequency analysis: site summaries and
+      discordancy statistics, regional growth curves and site quantiles, and
+      heterogeneity and goodness-of-fit tests.
+    contents:
+      - regional_data
+      - regional_growth_curve
+      - regional_homogeneity_test
   - title: Model-family analyses
     contents:
       - mixture_analysis
@@ -192,19 +203,26 @@ reference:
       - goodness_of_fit
       - classification_metrics
       - gof_test
+      - column_gof_uniform
       - gof_rmse
       - aic
       - aic_weights
   - title: Statistics
     desc: >
-      Sample moments, L-moments, ranks and percentiles, running (online) statistics and
-      covariance, autocorrelation and cross-correlation, and the discrete Fourier transform.
+      Sample moments, L-moments, ranks and percentiles, weighted plotting positions and
+      effective sample sizes, Wilson score intervals, column-wise matrix statistics,
+      running (online) statistics and covariance, autocorrelation and cross-correlation,
+      and discrete / Bluestein Fourier transforms and FFT convolution.
     contents:
       - summary_statistics
       - product_moments
       - l_moments
       - ranks
       - percentile
+      - wilson_score_interval
+      - effective_sample_size
+      - weighted_plotting_positions
+      - column_statistics
       - first_order_sobol
       - pawn
       - pawn_median
@@ -215,11 +233,14 @@ reference:
       - cross_correlation
       - dft
       - dft_real
+      - bluestein_fft
+      - convolve_fft
   - title: Hypothesis tests
     desc: >
-      The twelve ported Numerics one- and two-sample parametric and nonparametric hypothesis
-      tests (t-tests, the F-test and its two-model form, Jarque-Bera, Wald-Wolfowitz, Ljung-Box,
-      Mann-Whitney, Mann-Kendall, the linear trend test).
+      The ported Numerics one- and two-sample parametric and nonparametric hypothesis
+      tests (t-tests, the F-test and its two-model form, Jarque-Bera, Wald-Wolfowitz,
+      Ljung-Box, Mann-Whitney, Mann-Kendall, the linear trend test, two-sample
+      Kolmogorov-Smirnov, Hartigan's dip statistic and test, and unimodality).
     contents:
       - hypothesis_test
   - title: Interpolation and regression
@@ -254,15 +275,23 @@ reference:
       - trend_names
   - title: Optimizers and network routing
     desc: >
-      The fourteen ported Numerics optimizers (differential evolution, particle swarm,
-      shuffled complex evolution, simulated annealing, multi-start, MLSL, BFGS, Powell,
-      ADAM, gradient descent, Nelder-Mead, Brent, golden section, augmented Lagrange)
-      over a user-written R objective, and the Dijkstra shortest-path solver from the same
-      upstream Optimization namespace.
+      The seventeen ported Numerics optimizers (differential evolution, particle swarm,
+      shuffled complex evolution, simulated annealing, CMA-ES, DDS, multi-start, MLSL,
+      BFGS, L-BFGS-B, Powell, ADAM, gradient descent, Nelder-Mead, Brent, golden section,
+      augmented Lagrange) over a user-written R objective, plus Dijkstra single-pair and
+      multi-source CSR shortest-path solvers.
     contents:
       - optim_minimize
       - optim_constraint
       - shortest_path
+      - shortest_distances
+  - title: Combinatorial and multi-objective optimization
+    desc: >
+      Dynamic-programming 0/1 knapsack and Pareto multi-objective utilities (dominance,
+      front extraction, non-dominated sorting, crowding distance, hypervolume, GD, and IGD).
+    contents:
+      - knapsack
+      - pareto
   - title: Root finding, integration and differentiation
     desc: >
       The ported Numerics Brent root finder, adaptive Gauss-Kronrod integrator and
@@ -277,15 +306,25 @@ reference:
       - derivative
   - title: Linear algebra and special functions
     desc: >
-      The ported Numerics QRDecomposition (Householder reflections) and GaussJordanElimination
-      linear-algebra routines, the Debye and Evaluate special functions, and the two non-tabular
+      The ported Numerics linear-algebra routines (QR decomposition, Gauss-Jordan
+      elimination, symmetric eigendecomposition, jittered Cholesky factorization, and
+      transpose-multiply), special functions (Debye, scaled modified Bessel I0e/I1e,
+      log-beta, polynomial and Chebyshev evaluation), numerical stability primitives
+      (compensated summation, log-sum-exp, hypot, log1p, expm1), and the two non-tabular
       IUnivariateFunction implementations (LinearFunction, PowerFunction).
     contents:
       - qr_decomposition
       - qr_solve
       - gauss_jordan
+      - eigen_symmetric
+      - try_cholesky
+      - transpose_multiply
       - debye
+      - bessel_scaled
+      - beta_log
       - polynomial_eval
+      - chebyshev_eval
+      - numerical_primitives
       - univariate_function
   - title: Paired-data curves
     desc: >
@@ -301,20 +340,26 @@ reference:
       - tabular_function
   - title: Machine learning
     desc: >
-      The ported Numerics.MachineLearning layer: three unsupervised methods (k-means, Gaussian
-      mixture models, Jenks natural breaks) and five supervised ones (decision trees, random
-      forests, k-nearest neighbors, Gaussian naive Bayes, and generalized linear models). Each
-      trains and answers in one call; a seeded fit is reproducible and agrees bit for bit with
-      the identical call in Python.
+      The ported Numerics.MachineLearning layer: unsupervised methods (k-means, Gaussian
+      mixture models, Jenks natural breaks, PCA) and supervised / spatial methods (decision
+      trees, random forests, k-nearest neighbors, Gaussian naive Bayes, generalized linear
+      models, Gaussian process regression, kriging and variogram models, and elastic net).
+      Each trains and answers in one call; a seeded fit is reproducible and agrees bit for
+      bit with the identical call in Python.
     contents:
       - ml_kmeans
       - ml_gaussian_mixture
       - ml_jenks_breaks
+      - ml_pca
       - ml_decision_tree
       - ml_random_forest
       - ml_knn
       - ml_naive_bayes
       - ml_glm
+      - ml_gpr
+      - ml_kriging
+      - variogram_semivariance
+      - ml_elastic_net
   - title: Time-series container
     desc: >
       The ported Numerics TimeSeries container. A time_series() carries dated observations on a
@@ -324,6 +369,8 @@ reference:
     contents:
       - time_series
       - ts_interval_names
+      - ts_anchored_dates
+      - ts_aggregate_by_interval
       - ts_moving_average
       - ts_moving_sum
       - ts_cumulative_sum

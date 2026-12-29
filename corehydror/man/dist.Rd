@@ -6,6 +6,7 @@
 \alias{dist_log_pdf}
 \alias{dist_cdf}
 \alias{dist_quantile}
+\alias{dist_inverse_ccdf}
 \alias{dist_random}
 \title{Distribution functions}
 \usage{
@@ -16,6 +17,8 @@ dist_log_pdf(d, x)
 dist_cdf(d, q)
 
 dist_quantile(d, p)
+
+dist_inverse_ccdf(d, p)
 
 dist_random(d, n, seed = NULL)
 }

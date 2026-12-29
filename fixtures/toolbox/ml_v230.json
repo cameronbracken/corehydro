@@ -1,0 +1,2036 @@
+{
+  "kind": "toolbox",
+  "group": "ml",
+  "source": "Numerics/Machine Learning/{Supervised,Unsupervised}/*.cs (GPR, Kriging, ElasticNet, PCA, plus zero-census-failure risk coverage for GLM Fisher/HC0/MLE-AIC and GMM M-step); curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "datasets": {
+    "gpr_x": [
+      2.17738,
+      4.468612,
+      0.422221,
+      0.85312,
+      2.075278,
+      1.681632,
+      2.589626,
+      1.854974,
+      1.116576,
+      1.362185,
+      2.400869,
+      3.308961,
+      4.865415,
+      1.700204,
+      0.325616,
+      2.560091,
+      1.276959,
+      4.135343,
+      1.341062,
+      2.710866,
+      2.306571,
+      3.137435,
+      4.136313,
+      4.379834,
+      1.833662,
+      3.562892,
+      0.146983,
+      2.986456,
+      4.691899,
+      4.698327,
+      2.858201,
+      3.11807,
+      4.388905,
+      2.004548,
+      4.923774,
+      0.655181,
+      4.544085,
+      3.590644,
+      0.604429,
+      2.354407
+    ],
+    "gpr_y": [
+      0.351994,
+      0.40821,
+      0.47164,
+      0.07751,
+      0.478611,
+      1.263938,
+      -1.495783,
+      0.700854,
+      0.722551,
+      1.36381,
+      1.176089,
+      -1.27139,
+      1.273614,
+      0.376775,
+      -1.4263,
+      0.704797,
+      -1.399868,
+      -0.755925,
+      -0.561013,
+      0.765501
+    ],
+    "gpr_xtest": [
+      4.895609,
+      4.584463,
+      3.311492,
+      4.835238,
+      4.614585,
+      2.685911,
+      3.686731,
+      4.749443,
+      1.109237,
+      2.813448
+    ],
+    "krig_x": [
+      0.5,
+      0.8,
+      1.2,
+      2.4,
+      2.1,
+      4.5,
+      3.0,
+      1.1,
+      3.8,
+      6.2,
+      4.7,
+      3.3,
+      5.5,
+      7.8,
+      6.1,
+      1.9,
+      6.8,
+      4.9,
+      7.4,
+      8.2,
+      8.1,
+      2.7,
+      8.9,
+      6.4,
+      2.5,
+      8.5,
+      5.0,
+      5.2,
+      9.2,
+      9.1
+    ],
+    "krig_y": [
+      5.12,
+      5.48,
+      6.05,
+      5.34,
+      6.72,
+      5.91,
+      7.15,
+      5.58,
+      6.43,
+      7.42,
+      5.87,
+      6.89,
+      6.95,
+      6.31,
+      7.68
+    ],
+    "krig_xtest": [
+      2.0,
+      2.0,
+      5.0,
+      5.0,
+      8.0,
+      7.5
+    ],
+    "enet_x": [
+      -0.579818495,
+      2.769459,
+      50.0,
+      -1.38629436,
+      0.0,
+      -0.994252273,
+      3.319626,
+      58.0,
+      -1.38629436,
+      0.0,
+      -0.510825624,
+      2.691243,
+      74.0,
+      -1.38629436,
+      0.0,
+      -1.203972804,
+      3.282789,
+      58.0,
+      -1.38629436,
+      0.0,
+      0.751416089,
+      3.432373,
+      62.0,
+      -1.38629436,
+      0.0,
+      -1.049822124,
+      3.228826,
+      50.0,
+      -1.38629436,
+      0.0,
+      0.693147181,
+      3.539509,
+      58.0,
+      1.53686722,
+      0.0,
+      0.254642218,
+      3.604138,
+      65.0,
+      -1.38629436,
+      0.0,
+      -1.347073648,
+      3.598681,
+      63.0,
+      1.2669476,
+      0.0,
+      1.613429934,
+      3.022861,
+      63.0,
+      -1.38629436,
+      0.0,
+      1.477048724,
+      2.998229,
+      67.0,
+      -1.38629436,
+      0.0,
+      1.541159072,
+      3.061052,
+      66.0,
+      -1.38629436,
+      0.0,
+      -0.415515444,
+      3.516013,
+      70.0,
+      1.24415459,
+      0.0,
+      2.288486169,
+      3.649359,
+      66.0,
+      -1.38629436,
+      0.0,
+      -0.562118918,
+      3.267666,
+      41.0,
+      -1.38629436,
+      0.0,
+      0.182321557,
+      3.825375,
+      70.0,
+      1.65822808,
+      0.0,
+      1.147402453,
+      3.419365,
+      59.0,
+      -1.38629436,
+      0.0,
+      1.781709133,
+      3.451574,
+      63.0,
+      0.43825493,
+      0.0,
+      2.409644165,
+      3.37588,
+      65.0,
+      -1.38629436,
+      0.0,
+      2.660958594,
+      4.085136,
+      68.0,
+      1.37371558,
+      1.0,
+      2.727852828,
+      3.995445,
+      79.0,
+      1.87946505,
+      1.0,
+      1.864080131,
+      3.593194,
+      60.0,
+      -1.38629436,
+      1.0,
+      2.999226163,
+      3.849083,
+      69.0,
+      -1.38629436,
+      1.0,
+      3.141130476,
+      3.263849,
+      68.0,
+      -0.05129329,
+      1.0,
+      2.648300197,
+      3.582129,
+      69.0,
+      -1.38629436,
+      1.0,
+      2.613006652,
+      3.888754,
+      77.0,
+      -0.52763274,
+      1.0,
+      3.302849259,
+      3.51898,
+      64.0,
+      -1.38629436,
+      1.0,
+      2.807593831,
+      4.718052,
+      65.0,
+      -1.38629436,
+      1.0,
+      2.830267834,
+      3.876396,
+      68.0,
+      -1.38629436,
+      1.0,
+      2.882563575,
+      3.77391,
+      68.0,
+      1.55814462,
+      1.0
+    ],
+    "enet_y": [
+      -0.4307829,
+      -0.1625189,
+      -0.1625189,
+      -0.1625189,
+      0.3715636,
+      0.7654678,
+      0.8544153,
+      1.2669476,
+      1.2669476,
+      1.2669476,
+      1.3480731,
+      1.446919,
+      1.4701758,
+      1.4929041,
+      1.5581446,
+      1.5993876,
+      1.6389967,
+      1.7137979,
+      1.8946169,
+      2.2137539,
+      2.5687881,
+      3.0130809,
+      3.2752562,
+      3.3375474,
+      3.4578927,
+      3.5652984,
+      3.6309855,
+      3.9843437,
+      4.3851468,
+      5.477509
+    ],
+    "enet_xtest": [
+      0.5,
+      3.4,
+      62.0,
+      -1.0,
+      0.0,
+      2.5,
+      3.9,
+      68.0,
+      1.0,
+      1.0
+    ],
+    "pca_x": [
+      2.5,
+      2.4,
+      1.1,
+      0.5,
+      0.7,
+      2.3,
+      2.2,
+      2.9,
+      1.4,
+      1.9,
+      2.2,
+      1.8,
+      3.1,
+      3.0,
+      0.9,
+      2.3,
+      2.7,
+      1.5,
+      2.0,
+      1.6,
+      2.1,
+      1.0,
+      1.1,
+      2.6,
+      1.5,
+      1.6,
+      2.0,
+      1.1,
+      0.9,
+      2.5
+    ],
+    "pca_new": [
+      1.8,
+      2.0,
+      1.7,
+      3.0,
+      2.8,
+      1.0
+    ],
+    "glm_x": [
+      -2.0,
+      0.5,
+      -1.5,
+      1.2,
+      -1.0,
+      -0.3,
+      -0.5,
+      0.8,
+      0.0,
+      -1.1,
+      0.3,
+      0.4,
+      0.8,
+      -0.6,
+      1.2,
+      1.5,
+      1.7,
+      -0.2,
+      2.1,
+      0.9,
+      2.5,
+      -1.4,
+      -0.8,
+      1.8,
+      0.6,
+      1.1,
+      1.4,
+      -0.9,
+      -1.8,
+      -0.5
+    ],
+    "glm_y_gauss": [
+      -0.82,
+      0.41,
+      0.35,
+      1.62,
+      1.38,
+      2.55,
+      2.78,
+      4.31,
+      4.1,
+      5.22,
+      5.05,
+      1.98,
+      3.15,
+      3.3,
+      -0.45
+    ],
+    "glm_y_pois": [
+      1.0,
+      2.0,
+      1.0,
+      4.0,
+      2.0,
+      5.0,
+      4.0,
+      12.0,
+      9.0,
+      16.0,
+      14.0,
+      5.0,
+      8.0,
+      7.0,
+      1.0
+    ],
+    "glm_y_binom": [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      1.0,
+      1.0,
+      0.0,
+      1.0,
+      1.0,
+      0.0,
+      1.0,
+      1.0,
+      0.0
+    ],
+    "glm_xtest": [
+      -1.5,
+      0.0,
+      0.5,
+      1.0,
+      2.0,
+      -0.5
+    ],
+    "gmm_x": [
+      -2.1,
+      -1.8,
+      -1.7,
+      -2.3,
+      -2.4,
+      -1.5,
+      -1.5,
+      -2.0,
+      -2.0,
+      -2.2,
+      -1.9,
+      -1.6,
+      -2.3,
+      -1.9,
+      -1.6,
+      -2.1,
+      2.2,
+      1.9,
+      1.8,
+      2.5,
+      2.6,
+      1.7,
+      2.0,
+      2.3,
+      2.4,
+      2.1,
+      1.9,
+      1.8,
+      2.7,
+      2.4,
+      2.1,
+      2.0
+    ],
+    "gmm_overlap_x": [
+      -1.2,
+      -0.8,
+      -0.9,
+      -1.1,
+      -0.5,
+      -0.4,
+      -0.2,
+      -0.6,
+      0.1,
+      -0.3,
+      0.3,
+      0.1,
+      -0.4,
+      0.2,
+      -0.1,
+      0.4,
+      0.4,
+      0.6,
+      0.7,
+      0.5,
+      1.0,
+      0.9,
+      1.3,
+      1.2,
+      0.8,
+      1.1,
+      1.4,
+      0.8,
+      1.1,
+      1.5,
+      0.6,
+      0.9
+    ]
+  },
+  "cases": [
+    {
+      "name": "gpr_fixed_matern52",
+      "data": [
+        "gpr_x",
+        "gpr_y",
+        "gpr_xtest"
+      ],
+      "options": {
+        "rows": 20,
+        "columns": 2,
+        "predict_rows": 5,
+        "kernel": "matern52",
+        "mean": "zero",
+        "signal_variance": 1.3,
+        "length_scales": [
+          0.7,
+          1.4
+        ],
+        "noise_variance": 0.05,
+        "include_noise": false,
+        "alpha": 0.05
+      },
+      "assertions": [
+        {
+          "method": "gpr_fit",
+          "expected": -18.8749959484602,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "log_marginal_likelihood"
+        },
+        {
+          "method": "gpr_fit",
+          "expected": 1.3,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "signal_variance"
+        },
+        {
+          "method": "gpr_fit",
+          "expected": 0.05,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "noise_variance"
+        },
+        {
+          "method": "gpr_fit",
+          "expected": 0.7,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "length_scale_0"
+        },
+        {
+          "method": "gpr_fit",
+          "expected": 1.4,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "length_scale_1"
+        },
+        {
+          "method": "gpr_predict",
+          "expected": -1.153977335130257,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "gpr_predict",
+          "expected": 1.1717630496275304,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 4
+        },
+        {
+          "method": "gpr_predict_with_variance",
+          "expected": 5,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "gpr_predict_with_variance",
+          "expected": 2,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "gpr_predict_with_variance",
+          "expected": -1.153977335130257,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "gpr_predict_with_variance",
+          "expected": 0.18832669346489905,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 1
+        },
+        {
+          "method": "gpr_predict_with_variance",
+          "expected": 1.1717630496275304,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 8
+        },
+        {
+          "method": "gpr_predict_with_variance",
+          "expected": 0.14255578199131747,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 9
+        },
+        {
+          "method": "gpr_predict_intervals",
+          "expected": -2.004535527015383,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "gpr_predict_intervals",
+          "expected": -1.153977335130257,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 1
+        },
+        {
+          "method": "gpr_predict_intervals",
+          "expected": -0.30341914324513086,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 2
+        },
+        {
+          "method": "gpr_loo",
+          "expected": 20,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "gpr_loo",
+          "expected": 0.8667191373761276,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "gpr_loo",
+          "expected": 0.6904267988440709,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 1
+        }
+      ]
+    },
+    {
+      "name": "gpr_trained_constant_mean",
+      "data": [
+        "gpr_x",
+        "gpr_y",
+        "gpr_xtest"
+      ],
+      "options": {
+        "rows": 20,
+        "columns": 2,
+        "predict_rows": 5,
+        "kernel": "squared_exponential",
+        "mean": "constant",
+        "use_ard": true,
+        "number_of_restarts": 1,
+        "seed": 12345,
+        "include_noise": true
+      },
+      "assertions": [
+        {
+          "method": "gpr_fit",
+          "expected": -6.802974579515578,
+          "mode": "abs",
+          "tol": 1e-06,
+          "label": "log_marginal_likelihood"
+        },
+        {
+          "method": "gpr_fit",
+          "expected": 0.6740336205276086,
+          "mode": "abs",
+          "tol": 1e-05,
+          "label": "signal_variance"
+        },
+        {
+          "method": "gpr_fit",
+          "expected": 0.006539849099145191,
+          "mode": "abs",
+          "tol": 1e-05,
+          "label": "noise_variance"
+        },
+        {
+          "method": "gpr_fit",
+          "expected": -0.19442375458690966,
+          "mode": "abs",
+          "tol": 1e-05,
+          "label": "mean_coef_0"
+        },
+        {
+          "method": "gpr_predict",
+          "expected": -1.290814110982825,
+          "mode": "abs",
+          "tol": 1e-05,
+          "index": 0
+        },
+        {
+          "method": "gpr_predict_with_variance",
+          "expected": 0.020451752221533774,
+          "mode": "abs",
+          "tol": 1e-05,
+          "index": 1
+        }
+      ]
+    },
+    {
+      "name": "kriging_variograms",
+      "data": [
+        [
+          0.0,
+          0.5,
+          2.0,
+          4.0,
+          6.0
+        ]
+      ],
+      "options": {
+        "model": "spherical",
+        "nugget": 0.1,
+        "partial_sill": 0.8,
+        "range": 4.0
+      },
+      "assertions": [
+        {
+          "method": "kriging_semivariance",
+          "expected": 0,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "kriging_semivariance",
+          "expected": 0.24921874999999993,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "kriging_semivariance",
+          "expected": 0.65,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "kriging_semivariance",
+          "expected": 0.9,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 4
+        },
+        {
+          "method": "kriging_covariance",
+          "expected": 0.9,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "kriging_covariance",
+          "expected": 0.25,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "kriging_covariance",
+          "expected": 0,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 4
+        }
+      ]
+    },
+    {
+      "name": "kriging_variograms_exponential",
+      "data": [
+        [
+          0.0,
+          1.0,
+          3.0
+        ]
+      ],
+      "options": {
+        "model": "exponential",
+        "nugget": 0.1,
+        "partial_sill": 0.8,
+        "range": 4.0
+      },
+      "assertions": [
+        {
+          "method": "kriging_semivariance",
+          "expected": 0.27695937354287603,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "kriging_covariance",
+          "expected": 0.3778932421928118,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        }
+      ]
+    },
+    {
+      "name": "kriging_variograms_gaussian",
+      "data": [
+        [
+          0.0,
+          1.0,
+          3.0
+        ]
+      ],
+      "options": {
+        "model": "gaussian",
+        "nugget": 0.1,
+        "partial_sill": 0.8,
+        "range": 4.0
+      },
+      "assertions": [
+        {
+          "method": "kriging_semivariance",
+          "expected": 0.14846954974921933,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "kriging_covariance",
+          "expected": 0.45582625978473845,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        }
+      ]
+    },
+    {
+      "name": "kriging_simple_ordinary_universal",
+      "data": [
+        "krig_x",
+        "krig_y",
+        "krig_xtest"
+      ],
+      "options": {
+        "rows": 15,
+        "columns": 2,
+        "predict_rows": 3,
+        "model": "exponential",
+        "nugget": 0.05,
+        "partial_sill": 0.6,
+        "range": 3.5,
+        "type": "ordinary"
+      },
+      "assertions": [
+        {
+          "method": "kriging_fit",
+          "expected": 0.65,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "sill"
+        },
+        {
+          "method": "kriging_fit",
+          "expected": 15,
+          "mode": "equal",
+          "label": "n"
+        },
+        {
+          "method": "kriging_fit",
+          "expected": 1,
+          "mode": "equal",
+          "label": "n_trend_coefficients"
+        },
+        {
+          "method": "kriging_fit",
+          "expected": 6.337851631146987,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "trend_0"
+        },
+        {
+          "method": "kriging_predict",
+          "expected": 5.460482871960361,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "kriging_predict",
+          "expected": 6.291815369526235,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 1
+        },
+        {
+          "method": "kriging_predict_with_variance",
+          "expected": 5.460482871960361,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "kriging_predict_with_variance",
+          "expected": 0.24068897387097898,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 1
+        },
+        {
+          "method": "kriging_cross_validate",
+          "expected": 15,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "kriging_cross_validate",
+          "expected": 5.749920792452245,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "kriging_cross_validate",
+          "expected": 0.4402356686216544,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 1
+        }
+      ]
+    },
+    {
+      "name": "kriging_simple",
+      "data": [
+        "krig_x",
+        "krig_y",
+        "krig_xtest"
+      ],
+      "options": {
+        "rows": 15,
+        "columns": 2,
+        "predict_rows": 3,
+        "model": "gaussian",
+        "nugget": 0.05,
+        "partial_sill": 0.6,
+        "range": 3.5,
+        "type": "simple",
+        "mean": 6.2
+      },
+      "assertions": [
+        {
+          "method": "kriging_fit",
+          "expected": 6.2,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "known_mean"
+        },
+        {
+          "method": "kriging_predict",
+          "expected": 5.396504447693508,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "kriging_predict_with_variance",
+          "expected": 0.07454250226492165,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "name": "kriging_universal",
+      "data": [
+        "krig_x",
+        "krig_y",
+        "krig_xtest"
+      ],
+      "options": {
+        "rows": 15,
+        "columns": 2,
+        "predict_rows": 3,
+        "model": "spherical",
+        "nugget": 0.05,
+        "partial_sill": 0.6,
+        "range": 5.0,
+        "type": "universal"
+      },
+      "assertions": [
+        {
+          "method": "kriging_fit",
+          "expected": 3,
+          "mode": "equal",
+          "label": "n_trend_coefficients"
+        },
+        {
+          "method": "kriging_fit",
+          "expected": 4.827056138392134,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "trend_0"
+        },
+        {
+          "method": "kriging_fit",
+          "expected": 0.05694624055815865,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "trend_1"
+        },
+        {
+          "method": "kriging_fit",
+          "expected": 0.2476365324973158,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "trend_2"
+        },
+        {
+          "method": "kriging_predict",
+          "expected": 6.292904613857621,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 1
+        },
+        {
+          "method": "kriging_predict_with_variance",
+          "expected": 0.1477131877477307,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "name": "elastic_net_single_lambda_and_path",
+      "data": [
+        "enet_x",
+        "enet_y",
+        "enet_xtest"
+      ],
+      "options": {
+        "rows": 30,
+        "columns": 5,
+        "predict_rows": 2,
+        "alpha": 0.5,
+        "number_of_lambdas": 10,
+        "lambda_min_ratio": 0.05,
+        "lambda_index": 5,
+        "tolerance": 1e-10
+      },
+      "assertions": [
+        {
+          "method": "elastic_net_fit",
+          "expected": 10,
+          "mode": "equal",
+          "label": "path_length"
+        },
+        {
+          "method": "elastic_net_fit",
+          "expected": 1,
+          "mode": "equal",
+          "label": "converged"
+        },
+        {
+          "method": "elastic_net_fit",
+          "expected": 0.4626102635873766,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "lambda"
+        },
+        {
+          "method": "elastic_net_fit",
+          "expected": -0.1581477335232777,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "intercept"
+        },
+        {
+          "method": "elastic_net_fit",
+          "expected": 0.7464309688783388,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "deviance_ratio"
+        },
+        {
+          "method": "elastic_net_fit",
+          "expected": 3,
+          "mode": "equal",
+          "label": "nonzero_count"
+        },
+        {
+          "method": "elastic_net_fit",
+          "expected": 0.2726086049340619,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "coef_0"
+        },
+        {
+          "method": "elastic_net_fit",
+          "expected": 1.041129969019378,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "coef_4"
+        },
+        {
+          "method": "elastic_net_path",
+          "expected": 10,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "elastic_net_path",
+          "expected": 4,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "elastic_net_path",
+          "expected": 0.4626102635873766,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 20
+        },
+        {
+          "method": "elastic_net_path",
+          "expected": 0.7464309688783388,
+          "mode": "abs",
+          "tol": 1e-09,
+          "index": 22
+        },
+        {
+          "method": "elastic_net_coefficients",
+          "expected": 10,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "elastic_net_coefficients",
+          "expected": 5,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "elastic_net_coefficients",
+          "expected": 0.2726086049340619,
+          "mode": "abs",
+          "tol": 1e-09,
+          "index": 25
+        },
+        {
+          "method": "elastic_net_predict",
+          "expected": 1.2997664678192147,
+          "mode": "abs",
+          "tol": 1e-09,
+          "index": 0
+        },
+        {
+          "method": "elastic_net_predict",
+          "expected": 3.080468043600167,
+          "mode": "abs",
+          "tol": 1e-09,
+          "index": 1
+        }
+      ]
+    },
+    {
+      "name": "elastic_net_single_explicit_lambda",
+      "data": [
+        "enet_x",
+        "enet_y",
+        "enet_xtest"
+      ],
+      "options": {
+        "rows": 30,
+        "columns": 5,
+        "predict_rows": 2,
+        "alpha": 1.0,
+        "lambda": 0.25,
+        "tolerance": 1e-10
+      },
+      "assertions": [
+        {
+          "method": "elastic_net_fit",
+          "expected": 1,
+          "mode": "equal",
+          "label": "path_length"
+        },
+        {
+          "method": "elastic_net_fit",
+          "expected": 0.20881089127297153,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "intercept"
+        },
+        {
+          "method": "elastic_net_fit",
+          "expected": 0.27511255591320966,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "coef_0"
+        },
+        {
+          "method": "elastic_net_fit",
+          "expected": 0.26369054122366536,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "coef_1"
+        },
+        {
+          "method": "elastic_net_predict",
+          "expected": 1.2429150093900385,
+          "mode": "abs",
+          "tol": 1e-09,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "elastic_net_cv_seeded",
+      "data": [
+        "enet_x",
+        "enet_y",
+        "enet_xtest"
+      ],
+      "options": {
+        "rows": 30,
+        "columns": 5,
+        "predict_rows": 2,
+        "alpha": 0.5,
+        "number_of_lambdas": 15,
+        "lambda_min_ratio": 0.02,
+        "folds": 5,
+        "seed": 12345,
+        "s": "lambda_min",
+        "tolerance": 1e-10
+      },
+      "assertions": [
+        {
+          "method": "elastic_net_cv",
+          "expected": 8,
+          "mode": "equal",
+          "label": "lambda_min_index"
+        },
+        {
+          "method": "elastic_net_cv",
+          "expected": 5,
+          "mode": "equal",
+          "label": "lambda_1se_index"
+        },
+        {
+          "method": "elastic_net_cv",
+          "expected": 0.26131822733246074,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "lambda_min"
+        },
+        {
+          "method": "elastic_net_cv",
+          "expected": 0.6042751076369696,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "lambda_1se"
+        },
+        {
+          "method": "elastic_net_cv",
+          "expected": 0.5717245101270823,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "cvm_min"
+        },
+        {
+          "method": "elastic_net_cv",
+          "expected": 0.1319908659329323,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "cvsd_min"
+        },
+        {
+          "method": "elastic_net_cv",
+          "expected": -0.6203254841830448,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "intercept_min"
+        },
+        {
+          "method": "elastic_net_cv",
+          "expected": 0.3103871131921796,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "coef_min_0"
+        },
+        {
+          "method": "elastic_net_cv",
+          "expected": 0.2473507533633084,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "coef_1se_0"
+        },
+        {
+          "method": "elastic_net_cv_curve",
+          "expected": 15,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "elastic_net_cv_curve",
+          "expected": 6,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "elastic_net_cv_curve",
+          "expected": 2.117724135144091,
+          "mode": "abs",
+          "tol": 1e-09,
+          "index": 1
+        },
+        {
+          "method": "elastic_net_predict",
+          "expected": 1.2133267208160539,
+          "mode": "abs",
+          "tol": 1e-09,
+          "index": 0
+        },
+        {
+          "method": "elastic_net_predict",
+          "expected": 3.2484490604888614,
+          "mode": "abs",
+          "tol": 1e-09,
+          "index": 1
+        }
+      ]
+    },
+    {
+      "name": "pca_covariance_basis",
+      "data": [
+        "pca_x",
+        "pca_new"
+      ],
+      "options": {
+        "rows": 10,
+        "columns": 3,
+        "predict_rows": 2,
+        "basis": "covariance",
+        "n_components": 2
+      },
+      "assertions": [
+        {
+          "method": "pca_summary",
+          "expected": 10,
+          "mode": "equal",
+          "label": "n_samples"
+        },
+        {
+          "method": "pca_summary",
+          "expected": 3,
+          "mode": "equal",
+          "label": "n_features"
+        },
+        {
+          "method": "pca_summary",
+          "expected": 2,
+          "mode": "equal",
+          "label": "n_components"
+        },
+        {
+          "method": "pca_summary",
+          "expected": 1.6726666666666663,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "total_variance"
+        },
+        {
+          "method": "pca_summary",
+          "expected": 1.5873618747067584,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "explained_variance_0"
+        },
+        {
+          "method": "pca_summary",
+          "expected": 0.9490007222240486,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "explained_variance_ratio_0"
+        },
+        {
+          "method": "pca_summary",
+          "expected": 0.9783468023138114,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "cumulative_variance_ratio_1"
+        },
+        {
+          "method": "pca_summary",
+          "expected": 3.7797165068773113,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "singular_values_0"
+        },
+        {
+          "method": "pca_summary",
+          "expected": 1.81,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "means_0"
+        },
+        {
+          "method": "pca_summary",
+          "expected": 1,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "scales_0"
+        },
+        {
+          "method": "pca_components",
+          "expected": 2,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "pca_components",
+          "expected": 3,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "pca_components",
+          "expected": 0.607945392626469,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "pca_loadings",
+          "expected": 3,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "pca_loadings",
+          "expected": 2,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "pca_loadings",
+          "expected": 0.7659537452634243,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "pca_scores",
+          "expected": 10,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "pca_scores",
+          "expected": 1.0609986073352828,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "pca_transform",
+          "expected": 2,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "pca_transform",
+          "expected": 0.10633517019859645,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "pca_transform",
+          "expected": 0.2703049734221428,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "name": "pca_correlation_and_inverse",
+      "data": [
+        "pca_x",
+        [
+          1.0,
+          -0.5,
+          -0.8,
+          0.4
+        ]
+      ],
+      "options": {
+        "rows": 10,
+        "columns": 3,
+        "predict_rows": 2,
+        "basis": "correlation",
+        "n_components": 2
+      },
+      "assertions": [
+        {
+          "method": "pca_summary",
+          "expected": 3,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "total_variance"
+        },
+        {
+          "method": "pca_summary",
+          "expected": 2.836213449519675,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "explained_variance_0"
+        },
+        {
+          "method": "pca_summary",
+          "expected": 0.7852105167122735,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "scales_0"
+        },
+        {
+          "method": "pca_inverse_transform",
+          "expected": 2,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "pca_inverse_transform",
+          "expected": 3,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "pca_inverse_transform",
+          "expected": 2.0487209177565315,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "pca_inverse_transform",
+          "expected": 2.274658154494355,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 5
+        }
+      ]
+    },
+    {
+      "name": "glm_gaussian_fisher_and_mle_aic_bic",
+      "data": [
+        "glm_x",
+        "glm_y_gauss",
+        "glm_xtest"
+      ],
+      "options": {
+        "rows": 15,
+        "columns": 2,
+        "predict_rows": 3,
+        "link": "identity",
+        "intercept": true,
+        "robust_se": false
+      },
+      "assertions": [
+        {
+          "method": "glm_fit",
+          "expected": 1.956638050821375,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "beta_1"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 1.3769600139484193,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "beta_2"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 0.4529841236981595,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "beta_3"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 0.04960207868716255,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "se_1"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 0.03544456086642001,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "se_2"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 0.050787201397307476,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "se_3"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 0.18383775145147735,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "sigma"
+        },
+        {
+          "method": "glm_fit",
+          "expected": -5.59004815250964,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "aic"
+        },
+        {
+          "method": "glm_fit",
+          "expected": -3.4082299706914583,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "aicc"
+        },
+        {
+          "method": "glm_fit",
+          "expected": -3.46589754920301,
+          "mode": "abs",
+          "tol": 1e-10,
+          "label": "bic"
+        },
+        {
+          "method": "glm_covariance",
+          "expected": 0.002460366210087465,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "glm_covariance",
+          "expected": 0.0012563168950133529,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 4
+        },
+        {
+          "method": "glm_predict_intervals",
+          "expected": -0.2397528445796858,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "glm_predict_intervals",
+          "expected": -0.1088019701012537,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 1
+        },
+        {
+          "method": "glm_predict_intervals",
+          "expected": 0.022148904377178397,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 2
+        }
+      ]
+    },
+    {
+      "name": "glm_poisson_irls_and_hc0_robust_se",
+      "data": [
+        "glm_x",
+        "glm_y_pois",
+        "glm_xtest"
+      ],
+      "options": {
+        "rows": 15,
+        "columns": 2,
+        "predict_rows": 3,
+        "link": "log",
+        "intercept": true,
+        "robust_se": true
+      },
+      "assertions": [
+        {
+          "method": "glm_fit",
+          "expected": 1.2823617686804525,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "beta_1"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 0.6346761234369053,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "beta_2"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 0.2963685701559735,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "beta_3"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 0.05969933284163815,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "se_1"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 0.03984042875370442,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "se_2"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 15.930454146477832,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "z_2"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 58.11296501030154,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "aic"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 60.23711561360817,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "bic"
+        },
+        {
+          "method": "glm_predict",
+          "expected": 11.062153971985287,
+          "mode": "abs",
+          "tol": 1e-09,
+          "index": 2
+        }
+      ]
+    },
+    {
+      "name": "glm_binomial_logit_irls_fisher_se",
+      "data": [
+        "glm_x",
+        "glm_y_binom",
+        "glm_xtest"
+      ],
+      "options": {
+        "rows": 15,
+        "columns": 2,
+        "predict_rows": 3,
+        "link": "logit",
+        "intercept": true,
+        "robust_se": false
+      },
+      "assertions": [
+        {
+          "method": "glm_fit",
+          "expected": -0.002829860716950368,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "beta_1"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 0.9424261609109603,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "beta_2"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 0.6435832189850416,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "se_1"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 0.5240073646141349,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "se_2"
+        },
+        {
+          "method": "glm_fit",
+          "expected": 22.070818251615663,
+          "mode": "abs",
+          "tol": 1e-09,
+          "label": "aic"
+        },
+        {
+          "method": "glm_predict",
+          "expected": 0.609516922379866,
+          "mode": "abs",
+          "tol": 1e-09,
+          "index": 1
+        }
+      ]
+    },
+    {
+      "name": "gmm_seeded_mstep_mean_before_cov",
+      "data": [
+        "gmm_x"
+      ],
+      "options": {
+        "rows": 16,
+        "columns": 2,
+        "k": 2,
+        "seed": 12345,
+        "kmeans_plus_plus": true,
+        "tolerance": 1e-10,
+        "max_iterations": 200
+      },
+      "assertions": [
+        {
+          "method": "gmm_means",
+          "expected": -1.9374999999999998,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "gmm_means",
+          "expected": -1.925,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 1
+        },
+        {
+          "method": "gmm_means",
+          "expected": 2.2125000000000004,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 2
+        },
+        {
+          "method": "gmm_means",
+          "expected": 2.0875000000000004,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 3
+        },
+        {
+          "method": "gmm_weights",
+          "expected": 0.5,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "gmm_sigmas",
+          "expected": 0.09234374999999996,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "gmm_sigmas",
+          "expected": -0.047187499999999986,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 1
+        },
+        {
+          "method": "gmm_sigmas",
+          "expected": 0.09359375000000002,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 4
+        },
+        {
+          "method": "gmm_log_likelihood",
+          "expected": -14.56558699383049,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "gmm_iterations",
+          "expected": 2,
+          "mode": "equal",
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "gmm_single_mstep_overlapping",
+      "data": [
+        "gmm_overlap_x"
+      ],
+      "options": {
+        "rows": 16,
+        "columns": 2,
+        "k": 2,
+        "seed": 12345,
+        "kmeans_plus_plus": true,
+        "tolerance": 1e-12,
+        "max_iterations": 1
+      },
+      "assertions": [
+        {
+          "method": "gmm_means",
+          "expected": -0.3302317775522534,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "gmm_means",
+          "expected": 0.9170435214157494,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 2
+        },
+        {
+          "method": "gmm_weights",
+          "expected": 0.5147568639794093,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "gmm_sigmas",
+          "expected": 0.2456178213611766,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "gmm_sigmas",
+          "expected": 0.1849049936912877,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 1
+        },
+        {
+          "method": "gmm_sigmas",
+          "expected": 0.11201889273915881,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 4
+        },
+        {
+          "method": "gmm_sigmas",
+          "expected": 0.09973835882945604,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 7
+        },
+        {
+          "method": "gmm_log_likelihood",
+          "expected": -21.93268832312288,
+          "mode": "abs",
+          "tol": 1e-10,
+          "index": 0
+        },
+        {
+          "method": "gmm_iterations",
+          "expected": 2,
+          "mode": "equal",
+          "index": 0
+        }
+      ]
+    }
+  ]
+}

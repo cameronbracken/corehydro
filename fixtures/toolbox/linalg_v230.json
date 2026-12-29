@@ -1,0 +1,441 @@
+{
+  "kind": "toolbox",
+  "group": "linalg",
+  "source": "Numerics/Mathematics/Linear Algebra/{EigenValueDecomposition,CholeskyDecomposition,Support/Matrix}.cs; curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "datasets": {
+    "sym4": [
+      4.0,
+      1.0,
+      -2.0,
+      2.0,
+      1.0,
+      2.0,
+      0.0,
+      1.0,
+      -2.0,
+      0.0,
+      3.0,
+      -2.0,
+      2.0,
+      1.0,
+      -2.0,
+      -1.0
+    ],
+    "pd3": [
+      4.0,
+      1.2,
+      -0.6,
+      1.2,
+      3.0,
+      0.8,
+      -0.6,
+      0.8,
+      2.5
+    ],
+    "near_singular3": [
+      1.0,
+      1.0,
+      0.5,
+      1.0,
+      1.0,
+      0.5,
+      0.5,
+      0.5,
+      2.0
+    ],
+    "indefinite2": [
+      1.0,
+      3.0,
+      3.0,
+      1.0
+    ]
+  },
+  "cases": [
+    {
+      "name": "eigen_jacobi_sym4",
+      "data": [
+        "sym4"
+      ],
+      "options": {
+        "rows": 4,
+        "cols": 4,
+        "method": "jacobi"
+      },
+      "assertions": [
+        {
+          "method": "eigen_values",
+          "expected": -2.1975169774394243,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "eigen_values",
+          "expected": 1.0843644637732177,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 1
+        },
+        {
+          "method": "eigen_values",
+          "expected": 2.268531406431243,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 2
+        },
+        {
+          "method": "eigen_values",
+          "expected": 6.844621107234966,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 3
+        },
+        {
+          "method": "eigen_vectors",
+          "expected": 4,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "eigen_vectors",
+          "expected": 4,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "eigen_vectors",
+          "expected": -0.17670517062447308,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "eigen_vectors",
+          "expected": -0.5441878481946872,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 5
+        },
+        {
+          "method": "eigen_summary",
+          "expected": 1,
+          "mode": "equal",
+          "label": "converged"
+        },
+        {
+          "method": "eigen_summary",
+          "expected": 1.1034482758620696,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "effective_sample_size"
+        }
+      ]
+    },
+    {
+      "name": "eigen_ql_sym4",
+      "data": [
+        "sym4"
+      ],
+      "options": {
+        "rows": 4,
+        "cols": 4,
+        "method": "ql"
+      },
+      "assertions": [
+        {
+          "method": "eigen_values",
+          "expected": -2.1975169774394265,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "eigen_values",
+          "expected": 1.0843644637732184,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 1
+        },
+        {
+          "method": "eigen_values",
+          "expected": 2.2685314064312427,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 2
+        },
+        {
+          "method": "eigen_values",
+          "expected": 6.844621107234965,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 3
+        },
+        {
+          "method": "eigen_vectors",
+          "expected": -0.1767051706244766,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "eigen_vectors",
+          "expected": 0.35335647489399324,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 15
+        },
+        {
+          "method": "eigen_summary",
+          "expected": 1,
+          "mode": "equal",
+          "label": "converged"
+        },
+        {
+          "method": "eigen_summary",
+          "expected": 1.1034482758620692,
+          "mode": "abs",
+          "tol": 1e-11,
+          "label": "effective_sample_size"
+        }
+      ]
+    },
+    {
+      "name": "try_cholesky_pd",
+      "data": [
+        "pd3"
+      ],
+      "options": {
+        "rows": 3,
+        "cols": 3
+      },
+      "assertions": [
+        {
+          "method": "try_cholesky_status",
+          "expected": 1,
+          "mode": "equal",
+          "label": "succeeded"
+        },
+        {
+          "method": "try_cholesky_status",
+          "expected": 0,
+          "mode": "equal",
+          "label": "jitter"
+        },
+        {
+          "method": "try_cholesky",
+          "expected": 3,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "try_cholesky",
+          "expected": 2,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "try_cholesky",
+          "expected": 0.6,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 3
+        },
+        {
+          "method": "try_cholesky",
+          "expected": 1.430458710068949,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 8
+        }
+      ]
+    },
+    {
+      "name": "try_cholesky_near_singular_jitter",
+      "data": [
+        "near_singular3"
+      ],
+      "options": {
+        "rows": 3,
+        "cols": 3
+      },
+      "assertions": [
+        {
+          "method": "try_cholesky_status",
+          "expected": 1,
+          "mode": "equal",
+          "label": "succeeded"
+        },
+        {
+          "method": "try_cholesky_status",
+          "expected": 1.3333333333333334e-10,
+          "mode": "abs",
+          "tol": 1e-15,
+          "label": "jitter"
+        },
+        {
+          "method": "try_cholesky",
+          "expected": 1.0000000000666667,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "try_cholesky",
+          "expected": 1.6329932294126806e-05,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 4
+        },
+        {
+          "method": "try_cholesky",
+          "expected": 1.32287565558899,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 8
+        }
+      ]
+    },
+    {
+      "name": "try_cholesky_indefinite_fails",
+      "data": [
+        "indefinite2"
+      ],
+      "options": {
+        "rows": 2,
+        "cols": 2
+      },
+      "assertions": [
+        {
+          "method": "try_cholesky_status",
+          "expected": 0,
+          "mode": "equal",
+          "label": "succeeded"
+        },
+        {
+          "method": "try_cholesky",
+          "expected": 0,
+          "mode": "equal",
+          "select": "rows"
+        }
+      ]
+    },
+    {
+      "name": "transpose_multiply_gram",
+      "data": [
+        [
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0
+        ]
+      ],
+      "options": {
+        "rows": 3,
+        "cols": 2
+      },
+      "assertions": [
+        {
+          "method": "transpose_multiply",
+          "expected": 2,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "transpose_multiply",
+          "expected": 2,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "transpose_multiply",
+          "expected": 35,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "transpose_multiply",
+          "expected": 44,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "transpose_multiply",
+          "expected": 56,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 3
+        }
+      ]
+    },
+    {
+      "name": "transpose_multiply_ab",
+      "data": [
+        [
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0
+        ],
+        [
+          2.0,
+          0.0,
+          1.0,
+          -1.0,
+          3.0,
+          2.0,
+          0.5,
+          1.5,
+          -2.0
+        ]
+      ],
+      "options": {
+        "rows": 3,
+        "cols": 2,
+        "b_rows": 3,
+        "b_cols": 3
+      },
+      "assertions": [
+        {
+          "method": "transpose_multiply",
+          "expected": 2,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "transpose_multiply",
+          "expected": 3,
+          "mode": "equal",
+          "select": "columns"
+        },
+        {
+          "method": "transpose_multiply",
+          "expected": 1.5,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "transpose_multiply",
+          "expected": -3,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "transpose_multiply",
+          "expected": -2,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 5
+        }
+      ]
+    }
+  ]
+}

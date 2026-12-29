@@ -115,17 +115,22 @@ product_moments <- function(x) {
 
 #' L-moments of a sample
 #'
-#' Mirrors the C# `Statistics.LinearMoments`. Requires at least 4 observations (returns `NaN`
-#' otherwise, matching the C# behavior).
+#' Mirrors the C# `Statistics.LinearMoments`. Requires at least 4 observations for the default
+#' 4-moment form (returns `NaN` otherwise, matching the C# behavior); pass `nmom` to request an
+#' arbitrary number of L-moments (`l1`, `l2`, and L-moment ratios `t3`, `t4`, `t5`, ...).
 #'
 #' @param x numeric vector.
-#' @return a named numeric vector with entries `l1` (L-mean), `l2` (L-scale), `t3`
-#'   (L-skewness), `t4` (L-kurtosis).
+#' @param nmom optional positive integer number of L-moments to compute. `NULL` (the default)
+#'   computes the first four (`l1`, `l2`, `t3`, `t4`).
+#' @return a named numeric vector with entries `l1` (L-mean), `l2` (L-scale), and L-moment
+#'   ratios `t3`, `t4`, ... up to `nmom`.
 #' @examples
 #' l_moments(c(2.1, 3.4, 1.8, 4.9, 3.3, 2.7, 5.1, 3.9))
+#' l_moments(c(2.1, 3.4, 1.8, 4.9, 3.3, 2.7, 5.1, 3.9), nmom = 5L)
 #' @export
-l_moments <- function(x) {
-  r <- toolbox_run("statistics", "l_moments", list(x))
+l_moments <- function(x, nmom = NULL) {
+  opts <- if (is.null(nmom)) list() else list(nmom = as.integer(nmom))
+  r <- toolbox_run("statistics", "l_moments", list(x), opts)
   stats::setNames(r$values, r$names)
 }
 
@@ -146,20 +151,210 @@ ranks <- function(x) {
 #' Percentiles of a sample
 #'
 #' Mirrors the C# `Statistics.Percentile`: zero-based linear interpolation (R `quantile()`
-#' Type 7).
+#' Type 7) by default, or linear interpolation between order statistics placed at named
+#' plotting positions (optionally weighted) when `plotting_position` is supplied.
 #'
 #' @param x numeric vector.
 #' @param probs numeric vector of probabilities in `[0, 1]`.
 #' @param sorted set `TRUE` when `x` is already sorted ascending, to skip re-sorting it.
+#' @param plotting_position optional plotting-position formula name (`"weibull"`, `"median"`,
+#'   `"blom"`, `"cunnane"`, `"gringorten"`, `"hazen"`, or `"kaplan_meier"`). `NULL` (default)
+#'   uses Type 7 percentiles.
+#' @param weights optional non-negative observation weights (same length as `x`). Requires
+#'   `plotting_position` to be specified.
 #' @return a numeric vector, one percentile per entry of `probs`.
 #' @examples
 #' percentile(c(1, 2, 3, 4, 5), probs = c(0.25, 0.5, 0.75))
+#' percentile(c(1, 2, 3, 4, 5), probs = c(0.25, 0.5, 0.75), plotting_position = "weibull")
 #' @export
-percentile <- function(x, probs, sorted = FALSE) {
+percentile <- function(x, probs, sorted = FALSE, plotting_position = NULL, weights = NULL) {
   if (!is.numeric(probs)) {
     stop("`probs` must be numeric", call. = FALSE)
   }
+  if (!is.null(weights)) {
+    if (!is.numeric(weights)) {
+      stop("`weights` must be numeric", call. = FALSE)
+    }
+    if (is.null(plotting_position)) {
+      stop("`weights` requires `plotting_position` to be specified", call. = FALSE)
+    }
+  }
+  if (!is.null(plotting_position)) {
+    data <- if (is.null(weights)) list(x, probs) else list(x, probs, weights)
+    opts <- list(
+      sorted = isTRUE(sorted),
+      plotting_position = as.character(plotting_position)[1]
+    )
+    return(toolbox_run("statistics", "plotting_position_percentile", data, opts)$values)
+  }
   toolbox_run("statistics", "percentile", list(x, probs), list(sorted = isTRUE(sorted)))$values
+}
+
+#' Wilson score confidence interval for a binomial proportion
+#'
+#' Mirrors the C# `Statistics.WilsonScoreInterval`.
+#'
+#' @param successes number of observed successes (between `0` and `trials`).
+#' @param trials total number of trials (positive).
+#' @param confidence_level confidence level in `(0, 1)`. Default `0.95`.
+#' @return a named numeric vector `c(lower = ..., upper = ...)`.
+#' @examples
+#' wilson_score_interval(25, 100)
+#' @export
+wilson_score_interval <- function(successes, trials, confidence_level = 0.95) {
+  opts <- list(
+    successes = as.double(successes),
+    trials = as.double(trials),
+    confidence_level = as.double(confidence_level)
+  )
+  r <- toolbox_run("statistics", "wilson_score_interval", list(), opts)
+  stats::setNames(r$values, r$names)
+}
+
+#' Kish effective sample size from importance or observation weights
+#'
+#' Mirrors the C# `Statistics.EffectiveSampleSize`: computes
+#' \eqn{(\sum w_i)^2 / \sum w_i^2} for non-negative weights.
+#'
+#' @param weights numeric vector of non-negative weights.
+#' @return a single numeric effective sample size.
+#' @examples
+#' effective_sample_size(c(1, 1, 1, 1))
+#' effective_sample_size(c(0.7, 0.2, 0.1))
+#' @export
+effective_sample_size <- function(weights) {
+  if (!is.numeric(weights)) {
+    stop("`weights` must be numeric", call. = FALSE)
+  }
+  toolbox_run("statistics", "effective_sample_size", list(as.double(weights)))$values[[1]]
+}
+
+#' Weighted empirical plotting positions
+#'
+#' Mirrors the C# `PlottingPositions.Function(double[] weights, ...)` overloads: computes
+#' non-exceedance probabilities for a sample with non-negative weights in sorted order, using
+#' either a named plotting-position formula or an explicit `alpha`.
+#'
+#' @param weights numeric vector of non-negative weights, ordered to match the sorted sample.
+#' @param method optional plotting-position formula name (`"weibull"`, `"median"`, `"blom"`,
+#'   `"cunnane"`, `"gringorten"`, `"hazen"`, or `"kaplan_meier"`). Mutually exclusive with
+#'   `alpha`. When both are `NULL`, defaults to `"weibull"`.
+#' @param alpha optional explicit plotting-position parameter. Mutually exclusive with `method`.
+#' @return a numeric vector of plotting positions the same length as `weights`.
+#' @seealso [plotting_positions()].
+#' @examples
+#' weighted_plotting_positions(c(1, 2, 3, 2, 1))
+#' weighted_plotting_positions(c(1, 2, 3, 2, 1), method = "hazen")
+#' @export
+weighted_plotting_positions <- function(weights, method = NULL, alpha = NULL) {
+  if (!is.numeric(weights)) {
+    stop("`weights` must be numeric", call. = FALSE)
+  }
+  if (!is.null(method) && !is.null(alpha)) {
+    stop("specify either `method` or `alpha`, not both", call. = FALSE)
+  }
+  opts <- list()
+  if (!is.null(method)) opts$plotting_position <- as.character(method)[1]
+  if (!is.null(alpha)) opts$alpha <- as.double(alpha)
+  toolbox_run("statistics", "weighted_plotting_positions", list(as.double(weights)), opts)$values
+}
+
+#' Column-wise finite matrix statistics
+#'
+#' Mirrors the C# `Statistics.ColumnMeans`, `ColumnVariances`, `ColumnStandardDeviations`,
+#' `ColumnPercentiles`, and `ColumnLinearMoments`: computes summary statistics independently
+#' down each column of a numeric matrix, excluding non-finite entries (`NA`, `NaN`, `Inf`,
+#' `-Inf`).
+#'
+#' @param x numeric matrix or data frame.
+#' @param stat which statistic to compute per column: `"mean"` (default), `"variance"`, `"sd"`,
+#'   `"percentile"`, or `"l_moments"`.
+#' @param p numeric vector of probabilities in `[0, 1]`, required when `stat = "percentile"`.
+#' @param plotting_position optional plotting-position formula name when `stat = "percentile"`.
+#'   `NULL` (default) uses Type 7 percentiles.
+#' @param nmom integer number of L-moments when `stat = "l_moments"`. Default `4L`.
+#' @param include_excluded logical; when `TRUE`, returns `list(values = ..., excluded = ...)`
+#'   including the integer count of non-finite entries excluded from each column. Default
+#'   `FALSE`.
+#' @return when `include_excluded = FALSE`, a numeric vector of length `ncol(x)` (for `"mean"`,
+#'   `"variance"`, `"sd"`) or a matrix with `ncol(x)` columns (for `"percentile"`,
+#'   `"l_moments"`). When `include_excluded = TRUE`, a list with `values` and `excluded`.
+#' @examples
+#' m <- matrix(c(1, 2, 3, 4, 10, NA, 30, 40), ncol = 2)
+#' column_statistics(m, stat = "mean", include_excluded = TRUE)
+#' column_statistics(m, stat = "percentile", p = c(0.25, 0.5, 0.75))
+#' @export
+column_statistics <- function(x, stat = c("mean", "variance", "sd", "percentile", "l_moments"),
+                              p = NULL, plotting_position = NULL, nmom = 4L,
+                              include_excluded = FALSE) {
+  stat <- match.arg(stat)
+  if (is.data.frame(x)) x <- as.matrix(x)
+  if (!is.numeric(x)) {
+    stop("`x` must be a numeric matrix or data frame", call. = FALSE)
+  }
+  if (!is.matrix(x)) x <- matrix(as.double(x), ncol = 1L)
+  storage.mode(x) <- "double"
+  rows <- nrow(x)
+  cols <- ncol(x)
+  cn <- colnames(x)
+
+  if (stat != "percentile" && !is.null(plotting_position)) {
+    stop("`plotting_position` only applies when `stat = \"percentile\"`", call. = FALSE)
+  }
+
+  opts <- list(rows = rows, cols = cols, include_excluded = isTRUE(include_excluded))
+  data <- list(as.double(t(x)))
+  method <- switch(stat,
+    mean = "column_means",
+    variance = "column_variances",
+    sd = "column_standard_deviations",
+    percentile = {
+      if (is.null(p) || !is.numeric(p)) {
+        stop("`p` must be a numeric vector when `stat = \"percentile\"`", call. = FALSE)
+      }
+      data[[2L]] <- as.double(p)
+      if (!is.null(plotting_position)) {
+        opts$plotting_position <- as.character(plotting_position)[1]
+      }
+      "column_percentiles"
+    },
+    l_moments = {
+      opts$nmom <- as.integer(nmom)
+      "column_linear_moments"
+    }
+  )
+
+  r <- toolbox_run("statistics", method, data, opts)
+  scalar_stat <- stat %in% c("mean", "variance", "sd")
+  if (!isTRUE(include_excluded)) {
+    if (scalar_stat) {
+      out <- r$values
+      if (!is.null(cn)) names(out) <- cn
+      return(out)
+    }
+    out <- matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE)
+    if (!is.null(cn)) colnames(out) <- cn
+    return(out)
+  }
+
+  m <- matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE)
+  if (scalar_stat) {
+    vals <- m[1, ]
+    excl <- as.integer(m[2, ])
+    if (!is.null(cn)) {
+      names(vals) <- cn
+      names(excl) <- cn
+    }
+    return(list(values = vals, excluded = excl))
+  }
+  n_out <- nrow(m) - 1L
+  vals <- m[seq_len(n_out), , drop = FALSE]
+  excl <- as.integer(m[nrow(m), ])
+  if (!is.null(cn)) {
+    colnames(vals) <- cn
+    names(excl) <- cn
+  }
+  list(values = vals, excluded = excl)
 }
 
 #' Given data global sensitivity estimates
@@ -308,6 +503,9 @@ print.corehydro_running_covariance <- function(x, ...) {
 #' @param max_lag maximum lag. `NULL` (the default) uses the C# default rule.
 #' @param type one of `"correlation"` (the default), `"covariance"`, or `"partial"`.
 #' @param confidence_level confidence level for the band. Default 0.95.
+#' @param centered logical; subtract the sample mean before computing autocovariances/
+#'   autocorrelations (`TRUE`, the default) or compute uncentered second-moment products
+#'   (`FALSE`).
 #' @return a `corehydro_autocorrelation` list with `lag`, `value`, `type`, and the two-element
 #'   `ci` (`lower`, `upper`).
 #' @examples
@@ -316,7 +514,7 @@ print.corehydro_running_covariance <- function(x, ...) {
 #' @export
 autocorrelation <- function(x, max_lag = NULL,
                             type = c("correlation", "covariance", "partial"),
-                            confidence_level = 0.95) {
+                            confidence_level = 0.95, centered = TRUE) {
   type <- match.arg(type)
   # A time series is accepted for convenience and reduced to its values. That is exactly what the
   # library's own TimeSeries overloads compute: they differ only in using a missing-value-skipping
@@ -326,7 +524,7 @@ autocorrelation <- function(x, max_lag = NULL,
   if (!is.numeric(x) || length(x) < 2L) {
     stop("`x` must be a numeric vector with at least two elements", call. = FALSE)
   }
-  opts <- list(type = type)
+  opts <- list(type = type, centered = isTRUE(centered))
   if (!is.null(max_lag)) opts$lag_max <- as.integer(max_lag)
   r <- toolbox_run("spectra", "autocorrelation", list(x), opts)
   n <- r$dims[[1]]
@@ -392,6 +590,44 @@ dft <- function(x, inverse = FALSE) {
 #' @export
 dft_real <- function(x, inverse = FALSE) {
   toolbox_run("spectra", "dft_real", list(x), list(inverse = isTRUE(inverse)))$values
+}
+
+#' Bluestein arbitrary-length complex FFT
+#'
+#' Mirrors the C# `Fourier.BluesteinFFT`: computes the complex discrete Fourier transform of any
+#' positive length `n` (packed as `[re0, im0, re1, im1, ...]`, length `2 * n`), not restricted
+#' to powers of two.
+#'
+#' @param x numeric vector of even length holding interleaved complex values
+#'   `[re0, im0, re1, im1, ...]`.
+#' @param inverse if `TRUE`, computes `n` times the inverse transform (divide by `n` for the
+#'   true inverse, matching [dft()]).
+#' @return the transformed numeric vector, same length as `x`.
+#' @examples
+#' bluestein_fft(c(1, 0, 2, 0, 3, 0))
+#' @export
+bluestein_fft <- function(x, inverse = FALSE) {
+  if (!is.numeric(x)) {
+    stop("`x` must be numeric", call. = FALSE)
+  }
+  toolbox_run("spectra", "bluestein_fft", list(as.double(x)), list(inverse = isTRUE(inverse)))$values
+}
+
+#' Full linear convolution via FFT
+#'
+#' Mirrors the C# `Fourier.Convolve`: computes the full linear convolution of two non-empty real
+#' vectors `x` and `y`, returning a vector of length `length(x) + length(y) - 1`.
+#'
+#' @param x,y non-empty numeric vectors (need not have equal length).
+#' @return a numeric vector of length `length(x) + length(y) - 1`.
+#' @examples
+#' convolve_fft(c(1, 2, 3), c(0, 1, 0.5))
+#' @export
+convolve_fft <- function(x, y) {
+  if (!is.numeric(x) || !is.numeric(y)) {
+    stop("`x` and `y` must be numeric vectors", call. = FALSE)
+  }
+  toolbox_run("spectra", "convolve", list(as.double(x), as.double(y)))$values
 }
 
 # The "histogram" and "interpolation" toolbox groups (Task 4). "histogram" mirrors the C#
@@ -1030,6 +1266,119 @@ gauss_jordan <- function(a, b = NULL) {
   )
 }
 
+#' Symmetric eigendecomposition
+#'
+#' Mirrors the C# `EigenValueDecomposition` class (Jacobi or Householder-tridiagonal QL):
+#' computes the real eigenvalues and orthonormal eigenvectors of a symmetric matrix `a`, along
+#' with convergence status and the effective sample size derived from its spectrum.
+#'
+#' @param a a square symmetric numeric matrix.
+#' @param method eigensolver: `"jacobi"` (default) or `"ql"`.
+#' @return a list with `values` (numeric vector of eigenvalues), `vectors` (matrix whose columns
+#'   are the corresponding eigenvectors), `converged` (logical), and `effective_sample_size`
+#'   (numeric scalar).
+#' @examples
+#' a <- matrix(c(2, 1, 1, 2), nrow = 2)
+#' eigen_symmetric(a)
+#' eigen_symmetric(a, method = "ql")
+#' @export
+eigen_symmetric <- function(a, method = c("jacobi", "ql")) {
+  method <- match.arg(method)
+  a <- as.matrix(a)
+  if (!is.numeric(a) || nrow(a) != ncol(a)) {
+    stop("`a` must be a square numeric matrix", call. = FALSE)
+  }
+  opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)), method = method)
+  a_flat <- as.double(t(a))
+  vals <- toolbox_run("linalg", "eigen_values", list(a_flat), opts)$values
+  vecs_r <- toolbox_run("linalg", "eigen_vectors", list(a_flat), opts)
+  sm <- toolbox_run("linalg", "eigen_summary", list(a_flat), opts)
+  sm_named <- stats::setNames(sm$values, sm$names)
+  list(
+    values = vals,
+    vectors = matrix(vecs_r$values, nrow = vecs_r$dims[[1]], ncol = vecs_r$dims[[2]], byrow = TRUE),
+    converged = unname(sm_named[["converged"]]) != 0,
+    effective_sample_size = unname(sm_named[["effective_sample_size"]])
+  )
+}
+
+#' Jittered Cholesky factorization
+#'
+#' Mirrors the C# `CholeskyDecomposition.TryCholesky`: attempts Cholesky factorization of a
+#' symmetric matrix `a`, escalating relative diagonal jitter from `min_relative_jitter` up to
+#' `max_relative_jitter` if `a` is near-singular or slightly indefinite.
+#'
+#' @param a a square symmetric numeric matrix.
+#' @param min_relative_jitter initial relative diagonal jitter added on retry. Default `1e-10`.
+#' @param max_relative_jitter maximum relative diagonal jitter allowed before reporting failure.
+#'   Default `1e-2`.
+#' @return a list with `succeeded` (logical), `jitter` (absolute diagonal jitter added; `0` when
+#'   `a` factored directly), and `l` (lower-triangular Cholesky factor matrix, or `NULL` when
+#'   `succeeded` is `FALSE`).
+#' @examples
+#' try_cholesky(matrix(c(4, 2, 2, 3), nrow = 2))
+#' try_cholesky(matrix(c(1, 1, 1, 1), nrow = 2))
+#' @export
+try_cholesky <- function(a, min_relative_jitter = 1e-10, max_relative_jitter = 1e-2) {
+  a <- as.matrix(a)
+  if (!is.numeric(a) || nrow(a) != ncol(a)) {
+    stop("`a` must be a square numeric matrix", call. = FALSE)
+  }
+  opts <- list(
+    rows = as.integer(nrow(a)),
+    cols = as.integer(ncol(a)),
+    min_relative_jitter = as.double(min_relative_jitter),
+    max_relative_jitter = as.double(max_relative_jitter)
+  )
+  a_flat <- as.double(t(a))
+  st <- toolbox_run("linalg", "try_cholesky_status", list(a_flat), opts)
+  st_named <- stats::setNames(st$values, st$names)
+  succeeded <- unname(st_named[["succeeded"]]) != 0
+  l_mat <- if (succeeded) {
+    lr <- toolbox_run("linalg", "try_cholesky", list(a_flat), opts)
+    matrix(lr$values, nrow = lr$dims[[1]], ncol = lr$dims[[2]], byrow = TRUE)
+  } else {
+    NULL
+  }
+  list(succeeded = succeeded, jitter = unname(st_named[["jitter"]]), l = l_mat)
+}
+
+#' Transpose-multiply matrices (`t(a) %*% b`)
+#'
+#' Mirrors the C# `Matrix.TransposeMultiply`: computes \eqn{A^\top B} (or \eqn{A^\top A} when
+#' `b` is omitted) without forming the transpose explicitly.
+#'
+#' @param a numeric matrix.
+#' @param b optional numeric matrix with the same number of rows as `a`. When `NULL` (default),
+#'   computes `t(a) %*% a`.
+#' @return a numeric matrix with `ncol(a)` rows and `ncol(b)` (or `ncol(a)`) columns.
+#' @examples
+#' a <- matrix(c(1, 2, 3, 4, 5, 6), nrow = 3)
+#' transpose_multiply(a)
+#' @export
+transpose_multiply <- function(a, b = NULL) {
+  a <- as.matrix(a)
+  if (!is.numeric(a)) {
+    stop("`a` must be a numeric matrix", call. = FALSE)
+  }
+  a_flat <- as.double(t(a))
+  if (is.null(b)) {
+    opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)))
+    r <- toolbox_run("linalg", "transpose_multiply", list(a_flat), opts)
+  } else {
+    b <- as.matrix(b)
+    if (!is.numeric(b)) {
+      stop("`b` must be a numeric matrix", call. = FALSE)
+    }
+    opts <- list(
+      rows = as.integer(nrow(a)), cols = as.integer(ncol(a)),
+      b_rows = as.integer(nrow(b)), b_cols = as.integer(ncol(b))
+    )
+    r <- toolbox_run("linalg", "transpose_multiply", list(a_flat, as.double(t(b))), opts)
+  }
+  matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE)
+}
+
 # The "special" toolbox group (P2 "math extras" Task 10): the ported Debye and Evaluate special
 # functions. Both verbs vectorize over `x`, returning one value per element -- there is no
 # matrix result here, so no flatten/reassemble step like `linalg`'s above.
@@ -1085,8 +1434,173 @@ polynomial_eval <- function(coefficients, x, variant = c("standard", "reverse", 
   toolbox_run("special", method, list(as.double(coefficients), as.double(x)), opts)$values
 }
 
+#' Exponentially scaled modified Bessel functions
+#'
+#' Mirrors the C# `Bessel.I0e` and `Bessel.I1e`: computes \eqn{e^{-|x|} I_0(x)} and
+#' \eqn{e^{-|x|} I_1(x)}, avoiding overflow at large arguments.
+#'
+#' @param x numeric vector.
+#' @return a numeric vector the same length as `x`.
+#' @name bessel_scaled
+#' @examples
+#' bessel_i0e(c(0, 1, 10))
+#' bessel_i1e(c(0, 1, 10))
+NULL
+
+#' @rdname bessel_scaled
+#' @export
+bessel_i0e <- function(x) {
+  if (!is.numeric(x)) stop("`x` must be numeric", call. = FALSE)
+  toolbox_run("special", "bessel_i0e", list(as.double(x)))$values
+}
+
+#' @rdname bessel_scaled
+#' @export
+bessel_i1e <- function(x) {
+  if (!is.numeric(x)) stop("`x` must be numeric", call. = FALSE)
+  toolbox_run("special", "bessel_i1e", list(as.double(x)))$values
+}
+
+#' Logarithm of the Beta function
+#'
+#' Mirrors the C# `Beta.LogFunction`: evaluates \eqn{\ln B(a, b)} elementwise with Stirling
+#' correction for large arguments.
+#'
+#' @param a,b numeric vectors of equal length.
+#' @return a numeric vector the same length as `a`.
+#' @examples
+#' beta_log(c(2, 10), c(3, 20))
+#' @export
+beta_log <- function(a, b) {
+  if (!is.numeric(a) || !is.numeric(b)) {
+    stop("`a` and `b` must be numeric vectors", call. = FALSE)
+  }
+  if (length(a) != length(b)) {
+    stop(sprintf("`a` and `b` must have the same length; got %d and %d",
+                 length(a), length(b)), call. = FALSE)
+  }
+  toolbox_run("special", "beta_log", list(as.double(a), as.double(b)))$values
+}
+
+#' Evaluate a Chebyshev series
+#'
+#' Mirrors the C# `Evaluate.Chebyshev` (Clenshaw's recurrence), vectorized over `x`.
+#'
+#' @param coefficients numeric vector of Chebyshev coefficients.
+#' @param x numeric vector of evaluation points.
+#' @param terms optional integer number of leading terms to evaluate. `NULL` (default) uses all
+#'   entries of `coefficients`.
+#' @return a numeric vector the same length as `x`.
+#' @examples
+#' chebyshev_eval(c(1, 0.5, 0.25), c(-0.5, 0, 0.5))
+#' @export
+chebyshev_eval <- function(coefficients, x, terms = NULL) {
+  if (!is.numeric(coefficients) || !is.numeric(x)) {
+    stop("`coefficients` and `x` must be numeric", call. = FALSE)
+  }
+  opts <- if (is.null(terms)) list() else list(terms = as.integer(terms))
+  toolbox_run("special", "chebyshev", list(as.double(coefficients), as.double(x)), opts)$values
+}
+
+#' Numerically stable summation and transcendental primitives
+#'
+#' Mirrors the C# `Tools` stability primitives added in Numerics v2.3.0: Neumaier/Kahan
+#' compensated summation (`compensated_sum()`), shifted log-sum-exp (`log_sum_exp()`, scalar or
+#' across a matrix axis), overflow-safe Euclidean hypotenuse (`hypot_vec()`), and accurate
+#' \eqn{\ln(1 + x)} (`log1p_accurate()`) and \eqn{e^x - 1} (`expm1_accurate()`).
+#'
+#' @param x numeric vector (or numeric matrix for `log_sum_exp()` with `axis`).
+#' @param kahan logical; use Kahan summation (`TRUE`) instead of Neumaier summation (`FALSE`,
+#'   the default).
+#' @param axis optional integer axis for `log_sum_exp()` on a matrix: `0L` reduces down columns
+#'   (returning one value per column), `1L` reduces across rows (returning one value per row),
+#'   and `NULL` (default) reduces the whole vector to a single scalar.
+#' @param a,b equal-length numeric vectors for `hypot_vec()`.
+#' @return `compensated_sum()` and `log_sum_exp(x)` return a single numeric scalar;
+#'   `log_sum_exp(x, axis = 0L|1L)`, `hypot_vec()`, `log1p_accurate()`, and `expm1_accurate()`
+#'   return numeric vectors.
+#' @name numerical_primitives
+#' @examples
+#' compensated_sum(c(1e16, 1, -1e16))
+#' log_sum_exp(c(-1000, -1001))
+#' hypot_vec(c(3, 5), c(4, 12))
+#' log1p_accurate(1e-12)
+#' expm1_accurate(1e-12)
+NULL
+
+#' @rdname numerical_primitives
+#' @export
+compensated_sum <- function(x, kahan = FALSE) {
+  if (!is.numeric(x)) stop("`x` must be numeric", call. = FALSE)
+  toolbox_run("special", "compensated_sum", list(as.double(x)),
+              list(kahan = isTRUE(kahan)))$values[[1]]
+}
+
+#' @rdname numerical_primitives
+#' @export
+log_sum_exp <- function(x, axis = NULL) {
+  if (is.null(axis)) {
+    if (!is.numeric(x)) stop("`x` must be numeric", call. = FALSE)
+    return(toolbox_run("special", "log_sum_exp", list(as.double(x)))$values[[1]])
+  }
+  if (is.data.frame(x)) x <- as.matrix(x)
+  if (!is.numeric(x) || !is.matrix(x)) {
+    stop("`x` must be a numeric matrix when `axis` is supplied", call. = FALSE)
+  }
+  if (!is.numeric(axis) || length(axis) != 1L || !axis %in% c(0, 1)) {
+    stop("`axis` must be 0 (columns) or 1 (rows)", call. = FALSE)
+  }
+  opts <- list(rows = as.integer(nrow(x)), cols = as.integer(ncol(x)), axis = as.integer(axis))
+  toolbox_run("special", "log_sum_exp_axis", list(as.double(t(x))), opts)$values
+}
+
+#' @rdname numerical_primitives
+#' @export
+hypot_vec <- function(a, b) {
+  if (!is.numeric(a) || !is.numeric(b)) {
+    stop("`a` and `b` must be numeric vectors", call. = FALSE)
+  }
+  if (length(a) != length(b)) {
+    stop(sprintf("`a` and `b` must have the same length; got %d and %d",
+                 length(a), length(b)), call. = FALSE)
+  }
+  toolbox_run("special", "hypot", list(as.double(a), as.double(b)))$values
+}
+
+#' @rdname numerical_primitives
+#' @export
+log1p_accurate <- function(x) {
+  if (!is.numeric(x)) stop("`x` must be numeric", call. = FALSE)
+  toolbox_run("special", "log1p", list(as.double(x)))$values
+}
+
+#' @rdname numerical_primitives
+#' @export
+expm1_accurate <- function(x) {
+  if (!is.numeric(x)) stop("`x` must be numeric", call. = FALSE)
+  toolbox_run("special", "expm1", list(as.double(x)))$values
+}
+
 # The "functions" toolbox group: all serializable IUnivariateFunction implementations plus the
 # posterior ensemble sampler. Nested objects use the shared JSON spec grammar.
+
+normalize_function_spec <- function(spec) {
+  if (!is.list(spec)) return(spec)
+  out <- spec
+  if (!is.null(out$parameters)) out$parameters <- spec_array(as.double(out$parameters))
+  if (!is.null(out$weights)) out$weights <- spec_array(as.double(out$weights))
+  if (!is.null(out$functions) && is.list(out$functions)) {
+    out$functions <- spec_array(lapply(unname(out$functions), normalize_function_spec))
+  }
+  if (!is.null(out$template) && is.list(out$template)) {
+    out$template <- normalize_function_spec(out$template)
+  }
+  if (!is.null(out$parameter_sets) && is.list(out$parameter_sets)) {
+    out$parameter_sets <- spec_array(lapply(unname(out$parameter_sets),
+                                            function(p) spec_array(as.double(p))))
+  }
+  out
+}
 
 #' Evaluate a univariate function
 #'
@@ -1120,24 +1634,6 @@ polynomial_eval <- function(coefficients, x, variant = c("standard", "reverse", 
 #' univariate_function("power", c(5, 2, 0, 3), 6)
 #' univariate_function("power", c(5, 2, 0, 3), 6, confidence_level = 0.75)
 #' @export
-normalize_function_spec <- function(spec) {
-  if (!is.list(spec)) return(spec)
-  out <- spec
-  if (!is.null(out$parameters)) out$parameters <- spec_array(as.double(out$parameters))
-  if (!is.null(out$weights)) out$weights <- spec_array(as.double(out$weights))
-  if (!is.null(out$functions) && is.list(out$functions)) {
-    out$functions <- spec_array(lapply(unname(out$functions), normalize_function_spec))
-  }
-  if (!is.null(out$template) && is.list(out$template)) {
-    out$template <- normalize_function_spec(out$template)
-  }
-  if (!is.null(out$parameter_sets) && is.list(out$parameter_sets)) {
-    out$parameter_sets <- spec_array(lapply(unname(out$parameter_sets),
-                                            function(p) spec_array(as.double(p))))
-  }
-  out
-}
-
 univariate_function <- function(type, parameters, x = NULL, inverse = FALSE, is_inverse = FALSE,
                                  confidence_level = NULL) {
   if (is.list(type)) {
@@ -1312,6 +1808,84 @@ shortest_path <- function(from, to, weight, destinations, edge_index = NULL, nod
   )
 }
 
+#' Multi-source double-precision shortest distances on a CSR graph
+#'
+#' Mirrors the C# `Dijkstra.ShortestDistances` (Numerics v2.3.0): runs double-precision
+#' multi-source Dijkstra forward over a directed graph in Compressed Sparse Row (CSR) format,
+#' optionally bounded by a distance `limit` and optionally returning predecessor and nearest
+#' source arrays.
+#'
+#' @details
+#' Node indices (`to_node`, `sources`, `predecessor`, `nearest_source`) and `row_start` offsets
+#' are 0-BASED in both R and Python, matching [shortest_path()]. Unreachable nodes (or nodes
+#' beyond `limit`) carry `Inf` distance and `-1L` predecessor / nearest source.
+#'
+#' @param row_start integer vector of length `node_count + 1` giving the 0-based CSR row offsets.
+#' @param to_node integer vector of 0-based destination node indices for each directed edge.
+#' @param weight numeric vector of non-negative double-precision edge weights, same length as
+#'   `to_node`.
+#' @param node_count single non-negative integer number of nodes in the graph.
+#' @param sources integer vector of 0-based source node indices.
+#' @param limit optional maximum distance cutoff. `Inf` (the default) imposes no cutoff.
+#' @param include_details logical; when `FALSE` (default), returns the numeric distance vector
+#'   of length `node_count`; when `TRUE`, returns a data frame with columns `distance`,
+#'   `predecessor`, and `nearest_source`.
+#' @return a numeric vector of length `node_count`, or (when `include_details = TRUE`) a data
+#'   frame with columns `distance` (numeric), `predecessor` (integer), and `nearest_source`
+#'   (integer).
+#' @seealso [shortest_path()].
+#' @examples
+#' # 0 -> 1 (weight 2), 1 -> 2 (weight 3), 0 -> 2 (weight 10)
+#' shortest_distances(
+#'   row_start = c(0, 2, 3, 3),
+#'   to_node = c(1, 2, 2),
+#'   weight = c(2, 10, 3),
+#'   node_count = 3,
+#'   sources = 0,
+#'   include_details = TRUE
+#' )
+#' @export
+shortest_distances <- function(row_start, to_node, weight, node_count, sources, limit = Inf,
+                               include_details = FALSE) {
+  if (!is.numeric(row_start) || !is.numeric(to_node) || !is.numeric(weight)) {
+    stop("`row_start`, `to_node`, and `weight` must be numeric vectors", call. = FALSE)
+  }
+  if (!is.numeric(node_count) || length(node_count) != 1L || !is.finite(node_count)) {
+    stop("`node_count` must be a single finite integer", call. = FALSE)
+  }
+  if (!is.numeric(sources)) {
+    stop("`sources` must be numeric", call. = FALSE)
+  }
+  if (!is.numeric(limit) || length(limit) != 1L || is.na(limit)) {
+    stop("`limit` must be a single number (or Inf)", call. = FALSE)
+  }
+  if (is.infinite(limit) && limit < 0) {
+    stop("`limit` must be non-negative", call. = FALSE)
+  }
+  opts <- list(
+    node_count = as.double(node_count),
+    sources = spec_array(as.double(sources)),
+    include_details = isTRUE(include_details)
+  )
+  if (is.finite(limit)) {
+    opts$limit <- as.double(limit)
+  }
+  r <- toolbox_run(
+    "network", "dijkstra_shortest_distances",
+    list(as.double(row_start), as.double(to_node), as.double(weight)),
+    opts
+  )
+  if (!isTRUE(include_details)) {
+    return(r$values)
+  }
+  m <- matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE)
+  data.frame(
+    distance = m[, 1],
+    predecessor = as.integer(m[, 2]),
+    nearest_source = as.integer(m[, 3])
+  )
+}
+
 # The "hypothesis" toolbox group (P4 Task 3, completed in P5): the thirteen ported hypothesis
 # tests over
 # numerics/data/hypothesis_tests.hpp (a port of the C# `HypothesisTests` static class). Mirrors
@@ -1321,16 +1895,18 @@ shortest_path <- function(from, to, weight, destinations, edge_index = NULL, nod
 .hypothesis_methods <- c(
   "one_sample_t", "equal_variance_t", "unequal_variance_t", "paired_t", "f", "f_models",
   "jarque_bera", "wald_wolfowitz", "ljung_box", "mann_whitney", "mann_kendall", "linear_trend",
-  "unimodality"
+  "unimodality", "two_sample_ks", "hartigan_dip", "hartigan_dip_test"
 )
-.hypothesis_two_sample <- c("equal_variance_t", "unequal_variance_t", "paired_t", "f", "mann_whitney")
+.hypothesis_two_sample <- c(
+  "equal_variance_t", "unequal_variance_t", "paired_t", "f", "mann_whitney", "two_sample_ks"
+)
 
 #' Hypothesis tests
 #'
-#' Mirrors the C# `HypothesisTests` static class: thirteen one- and two-sample parametric and
-#' nonparametric hypothesis tests, reached through the shared `hypothesis` toolbox group. Every
-#' method but `"f_models"` returns the 2-sided p-value of its test statistic; `"f_models"` (the
-#' F-test comparing two nested regression models) additionally returns the F statistic itself.
+#' Mirrors the C# `HypothesisTests` static class: sixteen one- and two-sample parametric and
+#' nonparametric hypothesis tests, reached through the shared `hypothesis` toolbox group. Most
+#' methods return the 2-sided `p_value`; `"f_models"` returns `c(f_statistic =, p_value =)`;
+#' `"two_sample_ks"` and `"hartigan_dip"` return `c(statistic =)` (the test statistic itself).
 #'
 #' @details
 #' Argument use by method, and the C# guard each one inherits:
@@ -1343,7 +1919,7 @@ shortest_path <- function(from, to, weight, destinations, edge_index = NULL, nod
 #' * `"f_models"`: `sse_restricted`, `sse_full`, `df_restricted`, `df_full` (all required; `x`
 #'   and `y` are ignored). `df_restricted` must differ from `df_full`, and `df_full` must be
 #'   positive.
-#' * `"jarque_bera"` / `"wald_wolfowitz"`: `x`. No length guard.
+#' * `"jarque_bera"` / `"wald_wolfowitz"`: `x`. No length guard (`wald_wolfowitz` needs >= 3).
 #' * `"ljung_box"`: `x`, `lag_max` (default `NULL`, meaning
 #'   `floor(min(10 * log10(length(x)), length(x) - 1))`, the C# default rule).
 #' * `"mann_whitney"`: `x`, `y`. `x` must be no longer than `y`, each must have more than 3
@@ -1352,11 +1928,15 @@ shortest_path <- function(from, to, weight, destinations, edge_index = NULL, nod
 #' * `"linear_trend"`: `x` (the sample), `index` (default `seq_along(x)`, i.e. `1:length(x)` --
 #'   a VALUE the regression is fit against, not an index into `x`). `index` and `x` must be the
 #'   same length.
-#' * `"unimodality"`: `x`. Needs at least 10 observations. Fits a 1-component and a 2-component
-#'   Gaussian mixture model (both at the hard-coded seed 12345, so the result is deterministic)
-#'   and returns the p-value of the likelihood-ratio statistic against a chi-square with 3
-#'   degrees of freedom, so a SMALL p-value is evidence against unimodality. If either mixture
-#'   fit fails numerically the result is `NaN` rather than an error, matching upstream.
+#' * `"unimodality"`: `x`. Needs at least 10 observations. With `realizations = NULL` (the
+#'   default), fits a 1-component and a 2-component Gaussian mixture model (seed 12345) and
+#'   returns the asymptotic chi-square(3) likelihood-ratio p-value. Passing `realizations` (and
+#'   optional `seed`, default `12345L`) runs the v2.3.0 parametric bootstrap unimodality test.
+#' * `"two_sample_ks"`: `x`, `y` (both non-empty, finite, sorted ascending). Returns the
+#'   two-sample Kolmogorov-Smirnov statistic \eqn{D}.
+#' * `"hartigan_dip"`: `x` (finite). Returns Hartigan's dip statistic for unimodality.
+#' * `"hartigan_dip_test"`: `x` (finite), with optional `realizations` (default `2000L`) and
+#'   `seed` (default `12345L`). Returns the Monte Carlo p-value of Hartigan's dip test.
 #'
 #' @param x numeric vector: the sample (the two-sample methods' first sample, or the response
 #'   series for `"linear_trend"`). Ignored for `"f_models"`.
@@ -1365,21 +1945,30 @@ shortest_path <- function(from, to, weight, destinations, edge_index = NULL, nod
 #'   a `y` supplied to a one-sample method instead of raising.
 #' @param method one of `"one_sample_t"`, `"equal_variance_t"`, `"unequal_variance_t"`,
 #'   `"paired_t"`, `"f"`, `"f_models"`, `"jarque_bera"`, `"wald_wolfowitz"`, `"ljung_box"`,
-#'   `"mann_whitney"`, `"mann_kendall"`, `"linear_trend"`, `"unimodality"`.
+#'   `"mann_whitney"`, `"mann_kendall"`, `"linear_trend"`, `"unimodality"`, `"two_sample_ks"`,
+#'   `"hartigan_dip"`, `"hartigan_dip_test"`.
 #' @param population_mean the hypothesized mean for `"one_sample_t"`. Default 0.
 #' @param lag_max the max lag for `"ljung_box"`. Default `NULL` (use the C# default rule).
 #' @param index the index (x-axis) vector for `"linear_trend"`. Default `NULL`, meaning
 #'   `seq_along(x)`.
 #' @param sse_restricted,sse_full,df_restricted,df_full the four `"f_models"` inputs: the
 #'   restricted and full models' sum of squared errors and degrees of freedom.
-#' @return a named numeric vector: `p_value` for every method but `"f_models"`, which returns
-#'   `c(f_statistic =, p_value =)`.
+#' @param realizations optional integer number of Monte Carlo / bootstrap realizations for
+#'   `"hartigan_dip_test"` (defaults to `2000L` when `NULL`) or `"unimodality"` (`NULL` uses
+#'   the asymptotic chi-square test; an integer switches to the parametric bootstrap).
+#' @param seed optional integer PRNG seed for `"hartigan_dip_test"` and bootstrapped
+#'   `"unimodality"` (defaults to `12345L` when `NULL`).
+#' @return a named numeric vector: `p_value` for p-value methods, `c(f_statistic =, p_value =)`
+#'   for `"f_models"`, and `c(statistic =)` for `"two_sample_ks"` and `"hartigan_dip"`.
 #' @examples
 #' hypothesis_test(c(4, 5, 5, 6, 9, 12, 13, 14, 14, 19, 22, 24, 25), method = "jarque_bera")
+#' hypothesis_test(c(1, 2, 3, 4), c(1.5, 2.5, 3.5, 4.5), method = "two_sample_ks")
+#' hypothesis_test(c(1, 1.1, 1.2, 5, 5.1, 5.2), method = "hartigan_dip")
 #' @export
 hypothesis_test <- function(x = NULL, y = NULL, method = "jarque_bera", population_mean = 0,
                             lag_max = NULL, index = NULL, sse_restricted = NULL, sse_full = NULL,
-                            df_restricted = NULL, df_full = NULL) {
+                            df_restricted = NULL, df_full = NULL, realizations = NULL,
+                            seed = NULL) {
   if (!method %in% .hypothesis_methods) {
     stop(sprintf("`method` must be one of %s; got \"%s\"",
                  paste(sprintf("\"%s\"", .hypothesis_methods), collapse = ", "), method),
@@ -1394,6 +1983,11 @@ hypothesis_test <- function(x = NULL, y = NULL, method = "jarque_bera", populati
   # sampler.
   if (!method %in% .hypothesis_two_sample && !is.null(y)) {
     stop(sprintf("`y` is not used by method \"%s\"; leave it NULL", method), call. = FALSE)
+  }
+  if (!method %in% c("unimodality", "hartigan_dip_test") &&
+      (!is.null(realizations) || !is.null(seed))) {
+    stop(sprintf("`realizations` and `seed` only apply to \"unimodality\" and \"hartigan_dip_test\"; got \"%s\"",
+                 method), call. = FALSE)
   }
 
   if (identical(method, "f_models")) {
@@ -1424,10 +2018,21 @@ hypothesis_test <- function(x = NULL, y = NULL, method = "jarque_bera", populati
   opts <- switch(method,
     one_sample_t = list(population_mean = as.double(population_mean)),
     ljung_box = list(lag_max = as.double(if (is.null(lag_max)) -1 else lag_max)),
+    unimodality = {
+      o <- list()
+      if (!is.null(realizations)) o$realizations <- as.integer(realizations)
+      if (!is.null(seed)) o$seed <- as.integer(seed)
+      o
+    },
+    hartigan_dip_test = list(
+      realizations = as.integer(if (is.null(realizations)) 2000L else realizations),
+      seed = as.integer(if (is.null(seed)) 12345L else seed)
+    ),
     list()
   )
   r <- toolbox_run("hypothesis", method, data, opts)
-  stats::setNames(r$values, "p_value")
+  label <- if (method %in% c("two_sample_ks", "hartigan_dip")) "statistic" else "p_value"
+  stats::setNames(r$values, label)
 }
 
 # The "paired_data" toolbox group (P4 Task 10): OrderedPairedData/UncertainOrderedPairedData/

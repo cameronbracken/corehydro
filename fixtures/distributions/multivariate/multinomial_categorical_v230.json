@@ -1,0 +1,201 @@
+{
+  "target": "Multinomial",
+  "kind": "multivariate_distribution",
+  "source": "Numerics/Distributions/Multivariate/Multinomial.cs (CategoricalIndices); curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "cases": [
+    {
+      "name": "multinomial_categorical_default_and_boundary",
+      "construct": {
+        "n": 10,
+        "p": [
+          0.2,
+          0.3,
+          0.5
+        ]
+      },
+      "assertions": [
+        {
+          "method": "categorical_indices",
+          "args": [
+            {
+              "uniforms": [
+                0.0,
+                0.19,
+                0.2,
+                0.5,
+                0.99
+              ]
+            },
+            0
+          ],
+          "expected": 0,
+          "mode": "equal"
+        },
+        {
+          "method": "categorical_indices",
+          "args": [
+            {
+              "uniforms": [
+                0.0,
+                0.19,
+                0.2,
+                0.5,
+                0.99
+              ]
+            },
+            1
+          ],
+          "expected": 0,
+          "mode": "equal"
+        },
+        {
+          "method": "categorical_indices",
+          "args": [
+            {
+              "uniforms": [
+                0.0,
+                0.19,
+                0.2,
+                0.5,
+                0.99
+              ]
+            },
+            2
+          ],
+          "expected": 1,
+          "mode": "equal"
+        },
+        {
+          "method": "categorical_indices",
+          "args": [
+            {
+              "uniforms": [
+                0.0,
+                0.19,
+                0.2,
+                0.5,
+                0.99
+              ]
+            },
+            3
+          ],
+          "expected": 2,
+          "mode": "equal"
+        },
+        {
+          "method": "categorical_indices",
+          "args": [
+            {
+              "uniforms": [
+                0.0,
+                0.19,
+                0.2,
+                0.5,
+                0.99
+              ]
+            },
+            4
+          ],
+          "expected": 2,
+          "mode": "equal"
+        },
+        {
+          "method": "categorical_indices",
+          "args": [
+            {
+              "uniforms": [
+                0.2,
+                0.5
+              ],
+              "inclusive": true
+            },
+            0
+          ],
+          "expected": 0,
+          "mode": "equal"
+        },
+        {
+          "method": "categorical_indices",
+          "args": [
+            {
+              "uniforms": [
+                0.2,
+                0.5
+              ],
+              "inclusive": true
+            },
+            1
+          ],
+          "expected": 1,
+          "mode": "equal"
+        },
+        {
+          "method": "categorical_indices",
+          "args": [
+            {
+              "cumulative_weights": [
+                0.1,
+                0.4,
+                0.9,
+                1.0
+              ],
+              "uniforms": [
+                0.05,
+                0.4,
+                0.95
+              ],
+              "inclusive": false
+            },
+            0
+          ],
+          "expected": 0,
+          "mode": "equal"
+        },
+        {
+          "method": "categorical_indices",
+          "args": [
+            {
+              "cumulative_weights": [
+                0.1,
+                0.4,
+                0.9,
+                1.0
+              ],
+              "uniforms": [
+                0.05,
+                0.4,
+                0.95
+              ],
+              "inclusive": false
+            },
+            1
+          ],
+          "expected": 2,
+          "mode": "equal"
+        },
+        {
+          "method": "categorical_indices",
+          "args": [
+            {
+              "cumulative_weights": [
+                0.1,
+                0.4,
+                0.9,
+                1.0
+              ],
+              "uniforms": [
+                0.05,
+                0.4,
+                0.95
+              ],
+              "inclusive": false
+            },
+            2
+          ],
+          "expected": 3,
+          "mode": "equal"
+        }
+      ]
+    }
+  ]
+}

@@ -4,19 +4,24 @@
 \alias{l_moments}
 \title{L-moments of a sample}
 \usage{
-l_moments(x)
+l_moments(x, nmom = NULL)
 }
 \arguments{
 \item{x}{numeric vector.}
+
+\item{nmom}{optional positive integer number of L-moments to compute. \code{NULL} (the default)
+computes the first four (\code{l1}, \code{l2}, \code{t3}, \code{t4}).}
 }
 \value{
-a named numeric vector with entries \code{l1} (L-mean), \code{l2} (L-scale), \code{t3}
-(L-skewness), \code{t4} (L-kurtosis).
+a named numeric vector with entries \code{l1} (L-mean), \code{l2} (L-scale), and L-moment
+ratios \code{t3}, \code{t4}, ... up to \code{nmom}.
 }
 \description{
-Mirrors the C# \code{Statistics.LinearMoments}. Requires at least 4 observations (returns \code{NaN}
-otherwise, matching the C# behavior).
+Mirrors the C# \code{Statistics.LinearMoments}. Requires at least 4 observations for the default
+4-moment form (returns \code{NaN} otherwise, matching the C# behavior); pass \code{nmom} to request an
+arbitrary number of L-moments (\code{l1}, \code{l2}, and L-moment ratios \code{t3}, \code{t4}, \code{t5}, ...).
 }
 \examples{
 l_moments(c(2.1, 3.4, 1.8, 4.9, 3.3, 2.7, 5.1, 3.9))
+l_moments(c(2.1, 3.4, 1.8, 4.9, 3.3, 2.7, 5.1, 3.9), nmom = 5L)
 }

@@ -1,0 +1,162 @@
+{
+  "kind": "toolbox",
+  "group": "gof",
+  "source": "Numerics/Data/Statistics/GoodnessOfFit.cs (data_is_sorted, ColumnKolmogorovSmirnovUniform, ColumnAndersonDarlingUniform); curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "cases": [
+    {
+      "name": "ks_and_ad_data_is_sorted",
+      "data": [
+        [
+          -1.5,
+          -0.8,
+          -0.3,
+          0.1,
+          0.5,
+          0.9,
+          1.4,
+          2.1
+        ]
+      ],
+      "options": {
+        "data_is_sorted": true,
+        "model": {
+          "family": "Normal",
+          "parameters": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "assertions": [
+        {
+          "method": "ks",
+          "expected": 0.19146246127401312,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "ad",
+          "expected": 0.5114275187761823,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "ks_and_ad_unsorted",
+      "data": [
+        [
+          0.9,
+          -1.5,
+          2.1,
+          0.1,
+          -0.8,
+          1.4,
+          -0.3,
+          0.5
+        ]
+      ],
+      "options": {
+        "data_is_sorted": false,
+        "model": {
+          "family": "Normal",
+          "parameters": [
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "assertions": [
+        {
+          "method": "ks",
+          "expected": 0.19146246127401312,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "ad",
+          "expected": 0.5114275187761823,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "column_ks_and_ad_uniform",
+      "data": [
+        [
+          0.08,
+          0.02,
+          0.15,
+          0.22,
+          0.12,
+          0.25,
+          0.41,
+          0.24,
+          0.35,
+          0.59,
+          0.38,
+          0.55,
+          0.76,
+          0.65,
+          0.72,
+          0.91,
+          0.89,
+          0.82
+        ]
+      ],
+      "options": {
+        "rows": 6,
+        "cols": 3
+      },
+      "assertions": [
+        {
+          "method": "column_ks_uniform",
+          "expected": 0.11333333333333331,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "column_ks_uniform",
+          "expected": 0.2866666666666666,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "column_ks_uniform",
+          "expected": 0.18000000000000005,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "column_ad_uniform",
+          "expected": 0.12015751954608067,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "column_ad_uniform",
+          "expected": 0.730185022517233,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "column_ad_uniform",
+          "expected": 0.2580051417578346,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        }
+      ]
+    }
+  ]
+}

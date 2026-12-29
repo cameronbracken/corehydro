@@ -1,8 +1,10 @@
 """Machine learning.
 
-The "ml" toolbox group (P5): the whole ported ``Numerics.MachineLearning`` namespace -- five
-supervised learners and three unsupervised ones -- over
-``core/include/corehydro/numerics/support/toolbox/ml.hpp``.
+The "ml" toolbox group: the whole ported ``Numerics.MachineLearning`` namespace -- eight
+supervised learners (decision trees, random forests, k-nearest neighbors, Gaussian naive Bayes,
+generalized linear models, Gaussian process regression, kriging, elastic net regression) and
+four unsupervised ones (k-means, Gaussian mixture models, Jenks natural breaks, principal
+component analysis) -- over ``core/include/corehydro/numerics/support/toolbox/ml.hpp``.
 
 Mirrors corehydror's own ml.R; both packages share every signature, default and error message,
 so a change here is not one-sided.
@@ -10,6 +12,7 @@ so a change here is not one-sided.
 
 from __future__ import annotations
 
+import builtins
 import secrets
 import numpy as np
 
@@ -24,6 +27,13 @@ __all__ = [
     "ml_knn",
     "ml_naive_bayes",
     "ml_glm",
+    "ml_gpr",
+    "ml_kriging",
+    "variogram_semivariance",
+    "variogram_covariance",
+    "ml_elastic_net",
+    "ml_pca",
+    "ml_pca_inverse_transform",
 ]
 
 
@@ -634,3 +644,587 @@ def ml_glm(x, y, intercept: bool = True, link: str = "identity",
             _toolbox_run("ml", "glm_predict_intervals", data3, options)
         )
     return out
+
+
+def ml_gpr(
+    x,
+    y,
+    newdata=None,
+    kernel: str = "matern52",
+    mean: str = "constant",
+    use_ard: bool = True,
+    noise_variance: float | None = None,
+    signal_variance: float | None = None,
+    length_scales=None,
+    restarts: int = 0,
+    seed: int = 12345,
+    max_iterations: int = 200,
+    tolerance: float = 1e-5,
+    include_noise: bool = False,
+    alpha: float = 0.05,
+    loo: bool = False,
+) -> dict:
+    """Gaussian process regression.
+
+    Mirrors the C# ``GaussianProcessRegression`` class: fits a Gaussian process with a
+    parametric mean function (zero, constant, or linear) and covariance kernel
+    (squared exponential, Matern 3/2, Matern 5/2, or exponential) by maximizing the log
+    marginal likelihood, or conditions directly on caller-supplied hyperparameters.
+
+    Parameters
+    ----------
+    x : array_like
+        Training predictors, one row per observation (1-D for a single feature).
+    y : array_like
+        Training responses, one value per row of ``x``.
+    newdata : array_like, optional
+        Predictors to predict for, with the same number of columns as ``x``. When supplied,
+        the returned dict gains ``prediction``, ``variance``, and ``prediction_intervals``
+        (columns ``lower``, ``mean``, ``upper``).
+    kernel : {"squared_exponential", "matern32", "matern52", "exponential"}, default "matern52"
+        Covariance kernel family (aliases ``"rbf"``, ``"se"``, ``"matern12"`` and C# PascalCase
+        names are also accepted).
+    mean : {"zero", "constant", "linear"}, default "constant"
+        Prior mean function.
+    use_ard : bool, default True
+        Use automatic relevance determination (one length scale per input dimension).
+    noise_variance : float, optional
+        Fixed observation noise variance. When ``signal_variance`` and ``length_scales`` are
+        omitted, fixes the noise variance during marginal-likelihood optimization.
+    signal_variance : float, optional
+        Fixed signal variance (must be supplied together with ``length_scales``).
+    length_scales : float or array_like, optional
+        Fixed kernel length scale(s) (must be supplied together with ``signal_variance``).
+    restarts : int, default 0
+        Number of random optimizer restarts for hyperparameter optimization.
+    seed : int, default 12345
+        PRNG seed for restarts.
+    max_iterations : int, default 200
+        Optimizer iteration cap.
+    tolerance : float, default 1e-5
+        Optimizer convergence tolerance.
+    include_noise : bool, default False
+        Include observation noise variance in predictive variance and prediction intervals.
+    alpha : float, default 0.05
+        Two-sided interval level (0.05 gives 95% prediction intervals).
+    loo : bool, default False
+        When ``True``, also compute exact analytic leave-one-out predictions and variances under
+        key ``"loo"`` (dict with ``mean`` and ``variance``).
+
+    Returns
+    -------
+    dict
+        Keys ``log_marginal_likelihood``, ``signal_variance``, ``noise_variance``, ``jitter``,
+        ``length_scales``, ``mean_coefficients``; plus ``prediction``, ``variance``, and
+        ``prediction_intervals`` when ``newdata`` is supplied; plus ``loo`` when ``loo=True``.
+    """
+    if (signal_variance is None) != (length_scales is None):
+        raise ValueError(
+            "fixed hyperparameters require both `signal_variance` and `length_scales`"
+        )
+    xa = _ml_matrix(x)
+    ya = _ml_check_xy(xa, y)
+    options: dict = {
+        "rows": int(xa.shape[0]),
+        "columns": int(xa.shape[1]),
+        "kernel": str(kernel),
+        "mean": str(mean),
+        "use_ard": bool(use_ard),
+        "number_of_restarts": int(restarts),
+        "seed": _ml_resolve_seed(seed),
+        "max_iterations": int(max_iterations),
+        "tolerance": float(tolerance),
+        "include_noise": bool(include_noise),
+        "alpha": float(alpha),
+    }
+    if noise_variance is not None:
+        options["noise_variance"] = float(noise_variance)
+    if signal_variance is not None:
+        options["signal_variance"] = float(signal_variance)
+    if length_scales is not None:
+        options["length_scales"] = (
+            np.atleast_1d(np.asarray(length_scales, dtype=float)).ravel().tolist()
+        )
+
+    data = [_ml_flat(xa), [float(v) for v in ya]]
+    fit = _toolbox_run("ml", "gpr_fit", data, options)
+    named = dict(zip(fit["names"], fit["values"]))
+    n_ell = int(named["n_length_scales"])
+    n_beta = int(named["n_mean_coefficients"])
+
+    out: dict = {
+        "log_marginal_likelihood": float(named["log_marginal_likelihood"]),
+        "signal_variance": float(named["signal_variance"]),
+        "noise_variance": float(named["noise_variance"]),
+        "jitter": float(named["jitter"]),
+        "length_scales": np.asarray(
+            [named[f"length_scale_{i}"] for i in range(n_ell)], dtype=float
+        ),
+        "mean_coefficients": np.asarray(
+            [named[f"mean_coef_{i}"] for i in range(n_beta)], dtype=float
+        ),
+    }
+    if loo:
+        loo_mat = _ml_reshape(_toolbox_run("ml", "gpr_loo", data, options))
+        out["loo"] = {"mean": loo_mat[:, 0], "variance": loo_mat[:, 1]}
+    if newdata is not None:
+        nd = _ml_newdata(newdata, xa)
+        opts_nd = dict(options, predict_rows=int(nd.shape[0]))
+        data3 = [_ml_flat(xa), [float(v) for v in ya], _ml_flat(nd)]
+        pv = _ml_reshape(_toolbox_run("ml", "gpr_predict_with_variance", data3, opts_nd))
+        out["prediction"] = pv[:, 0]
+        out["variance"] = pv[:, 1]
+        out["prediction_intervals"] = _ml_reshape(
+            _toolbox_run("ml", "gpr_predict_intervals", data3, opts_nd)
+        )
+    return out
+
+
+def variogram_semivariance(
+    lags,
+    model: str = "spherical",
+    nugget: float = 0.0,
+    partial_sill: float = 1.0,
+    range: float = 1.0,
+) -> np.ndarray:
+    """Evaluate a parametric variogram semivariance function at lag distances.
+
+    Mirrors ``Kriging.Semivariance(double h)``.
+
+    Parameters
+    ----------
+    lags : float or array_like
+        Non-negative lag distances.
+    model : {"spherical", "exponential", "gaussian"}, default "spherical"
+        Variogram model family.
+    nugget : float, default 0.0
+        Nugget variance (discontinuity at lag 0).
+    partial_sill : float, default 1.0
+        Structured variance component (sill minus nugget).
+    range : float, default 1.0
+        Correlation range parameter.
+
+    Returns
+    -------
+    numpy.ndarray
+        Semivariance evaluated at each lag.
+    """
+    la = np.atleast_1d(np.asarray(lags, dtype=float)).ravel()
+    options = {
+        "model": str(model),
+        "nugget": float(nugget),
+        "partial_sill": float(partial_sill),
+        "range": float(range),
+    }
+    return np.asarray(_toolbox_run("ml", "kriging_semivariance", [la], options)["values"])
+
+
+def variogram_covariance(
+    lags,
+    model: str = "spherical",
+    nugget: float = 0.0,
+    partial_sill: float = 1.0,
+    range: float = 1.0,
+) -> np.ndarray:
+    """Evaluate a parametric variogram covariance function at lag distances.
+
+    Mirrors ``Kriging.Covariance(double h)``.
+
+    Parameters
+    ----------
+    lags : float or array_like
+        Non-negative lag distances.
+    model : {"spherical", "exponential", "gaussian"}, default "spherical"
+        Variogram model family.
+    nugget : float, default 0.0
+        Nugget variance.
+    partial_sill : float, default 1.0
+        Structured variance component.
+    range : float, default 1.0
+        Correlation range parameter.
+
+    Returns
+    -------
+    numpy.ndarray
+        Covariance evaluated at each lag.
+    """
+    la = np.atleast_1d(np.asarray(lags, dtype=float)).ravel()
+    options = {
+        "model": str(model),
+        "nugget": float(nugget),
+        "partial_sill": float(partial_sill),
+        "range": float(range),
+    }
+    return np.asarray(_toolbox_run("ml", "kriging_covariance", [la], options)["values"])
+
+
+def ml_kriging(
+    coords,
+    y,
+    newdata=None,
+    model: str = "spherical",
+    nugget: float = 0.0,
+    partial_sill: float = 1.0,
+    range: float = 1.0,
+    type: str = "ordinary",
+    mean: float = 0.0,
+    cross_validate: bool = False,
+) -> dict:
+    """Simple, ordinary, or universal kriging spatial interpolation.
+
+    Mirrors the C# ``Kriging`` class.
+
+    Parameters
+    ----------
+    coords : array_like
+        Training spatial coordinates, one row per observation (1-D for 1-D coordinates).
+    y : array_like
+        Observed values, one per row of ``coords``.
+    newdata : array_like, optional
+        Query coordinates with the same number of columns as ``coords``. When supplied, the
+        returned dict gains ``prediction`` and ``variance``.
+    model : {"spherical", "exponential", "gaussian"}, default "spherical"
+        Variogram model.
+    nugget : float, default 0.0
+        Nugget variance.
+    partial_sill : float, default 1.0
+        Partial sill (sill minus nugget).
+    range : float, default 1.0
+        Variogram range.
+    type : {"simple", "ordinary", "universal"}, default "ordinary"
+        Kriging variant.
+    mean : float, default 0.0
+        Known global mean (used when ``type="simple"``).
+    cross_validate : bool, default False
+        When ``True``, also compute leave-one-out cross-validation predictions and variances
+        under key ``"cross_validation"`` (dict with ``mean`` and ``variance``).
+
+    Returns
+    -------
+    dict
+        Keys ``model``, ``type``, ``nugget``, ``partial_sill``, ``sill``, ``range``,
+        ``known_mean``, ``n``, ``dimensions``, ``trend_coefficients``; plus ``prediction`` and
+        ``variance`` when ``newdata`` is supplied; plus ``cross_validation`` when
+        ``cross_validate=True``.
+    """
+    xa = _ml_matrix(coords, "coords")
+    ya = _ml_check_xy(xa, y)
+    options: dict = {
+        "rows": int(xa.shape[0]),
+        "columns": int(xa.shape[1]),
+        "model": str(model),
+        "nugget": float(nugget),
+        "partial_sill": float(partial_sill),
+        "range": float(range),
+        "type": str(type),
+        "mean": float(mean),
+    }
+    data = [_ml_flat(xa), [float(v) for v in ya]]
+    fit = _toolbox_run("ml", "kriging_fit", data, options)
+    named = dict(zip(fit["names"], fit["values"]))
+    n_trend = int(named["n_trend_coefficients"])
+
+    out: dict = {
+        "model": str(model),
+        "type": str(type),
+        "nugget": float(named["nugget"]),
+        "partial_sill": float(named["partial_sill"]),
+        "sill": float(named["sill"]),
+        "range": float(named["range"]),
+        "known_mean": float(named["known_mean"]),
+        "n": int(named["n"]),
+        "dimensions": int(named["dimensions"]),
+        "trend_coefficients": np.asarray(
+            [named[f"trend_{i}"] for i in builtins.range(n_trend)], dtype=float
+        ),
+    }
+    if cross_validate:
+        cv_mat = _ml_reshape(_toolbox_run("ml", "kriging_cross_validate", data, options))
+        out["cross_validation"] = {"mean": cv_mat[:, 0], "variance": cv_mat[:, 1]}
+    if newdata is not None:
+        nd = _ml_newdata(newdata, xa)
+        opts_nd = dict(options, predict_rows=int(nd.shape[0]))
+        data3 = [_ml_flat(xa), [float(v) for v in ya], _ml_flat(nd)]
+        pv = _ml_reshape(_toolbox_run("ml", "kriging_predict_with_variance", data3, opts_nd))
+        out["prediction"] = pv[:, 0]
+        out["variance"] = pv[:, 1]
+    return out
+
+
+def ml_elastic_net(
+    x,
+    y,
+    newdata=None,
+    alpha: float = 1.0,
+    lambda_: float | None = None,
+    lambdas=None,
+    n_lambdas: int = 100,
+    lambda_min_ratio: float | None = None,
+    standardize: bool = True,
+    intercept: bool = True,
+    tolerance: float = 1e-7,
+    max_iterations: int = 100000,
+    penalty_factors=None,
+    cv: bool = False,
+    folds: int = 10,
+    seed: int = 12345,
+    s: str | int | None = None,
+) -> dict:
+    """Elastic net (lasso / ridge) regularized linear regression.
+
+    Mirrors the C# ``ElasticNetRegression`` class: solves the elastic net regularization path
+    via cyclical coordinate descent, with optional K-fold cross-validation.
+
+    Parameters
+    ----------
+    x : array_like
+        Training predictors, one row per observation (1-D for a single feature).
+    y : array_like
+        Training responses, one value per row of ``x``.
+    newdata : array_like, optional
+        Predictors to predict for. When supplied, the returned dict gains ``prediction``.
+    alpha : float, default 1.0
+        Elastic net mixing parameter in ``[0, 1]``: ``1.0`` is lasso, ``0.0`` is ridge.
+    lambda_ : float, optional
+        Single regularization penalty (spelled ``lambda_`` because ``lambda`` is a Python
+        keyword). Mutually exclusive with ``lambdas``.
+    lambdas : array_like, optional
+        User-supplied descending penalty sequence. Mutually exclusive with ``lambda_``.
+    n_lambdas : int, default 100
+        Length of the automatically constructed penalty path when neither ``lambda_`` nor
+        ``lambdas`` is supplied.
+    lambda_min_ratio : float, optional
+        Ratio of smallest to largest automatic penalty. ``None`` uses the library default.
+    standardize : bool, default True
+        Standardize predictors before fitting (coefficients are always returned on the original
+        scale).
+    intercept : bool, default True
+        Include an unpenalized intercept term.
+    tolerance : float, default 1e-7
+        Coordinate-descent convergence tolerance.
+    max_iterations : int, default 100000
+        Coordinate-descent iteration cap.
+    penalty_factors : array_like, optional
+        Per-predictor non-negative penalty multipliers (length ``x.shape[1]``).
+    cv : bool, default False
+        When ``True``, run K-fold cross-validation across the path and attach ``lambda_min``,
+        ``lambda_1se``, ``lambda_min_index``, ``lambda_1se_index``, ``cvm``, ``cvsd``,
+        ``intercept_min``, ``coef_min``, ``intercept_1se``, and ``coef_1se``.
+    folds : int, default 10
+        Number of cross-validation folds when ``cv=True`` or ``s`` names a CV selection rule.
+    seed : int, default 12345
+        PRNG seed for cross-validation fold assignment.
+    s : {"lambda_min", "lambda_1se"} or int, optional
+        Which path entry ``newdata`` predicts at: ``"lambda_min"`` or ``"lambda_1se"`` (runs
+        CV), or a 0-based path index. When ``None``, defaults to ``"lambda_min"`` if
+        ``cv=True``, otherwise the final path entry (the sole entry when ``lambda_`` is given).
+
+    Returns
+    -------
+    dict
+        Keys ``lambdas``, ``intercepts``, ``deviance_ratio``, ``nonzero_count``,
+        ``coefficients`` (shape ``(m, p)``), ``alpha``, ``iterations``, ``converged``, ``n``,
+        ``p``; plus cross-validation fields when ``cv=True``; plus ``prediction`` when
+        ``newdata`` is supplied.
+    """
+    if lambda_ is not None and lambdas is not None:
+        raise ValueError("specify either `lambda_` or `lambdas`, not both")
+    xa = _ml_matrix(x)
+    ya = _ml_check_xy(xa, y)
+    resolved_seed = _ml_resolve_seed(seed)
+    options: dict = {
+        "rows": int(xa.shape[0]),
+        "columns": int(xa.shape[1]),
+        "alpha": float(alpha),
+        "n_lambdas": int(n_lambdas),
+        "standardize": bool(standardize),
+        "intercept": bool(intercept),
+        "tolerance": float(tolerance),
+        "max_iterations": int(max_iterations),
+        "folds": int(folds),
+        "seed": resolved_seed,
+    }
+    if lambda_min_ratio is not None:
+        options["lambda_min_ratio"] = float(lambda_min_ratio)
+    if lambda_ is not None:
+        options["lambda"] = float(lambda_)
+    if lambdas is not None:
+        options["lambdas"] = np.atleast_1d(np.asarray(lambdas, dtype=float)).ravel().tolist()
+    if penalty_factors is not None:
+        options["penalty_factors"] = (
+            np.atleast_1d(np.asarray(penalty_factors, dtype=float)).ravel().tolist()
+        )
+
+    data = [_ml_flat(xa), [float(v) for v in ya]]
+    fit = _toolbox_run("ml", "elastic_net_fit", data, options)
+    named = dict(zip(fit["names"], fit["values"]))
+    path = _ml_reshape(_toolbox_run("ml", "elastic_net_path", data, options))
+    coefs = _ml_reshape(_toolbox_run("ml", "elastic_net_coefficients", data, options))
+
+    out: dict = {
+        "lambdas": path[:, 0],
+        "intercepts": path[:, 1],
+        "deviance_ratio": path[:, 2],
+        "nonzero_count": path[:, 3].astype(int),
+        "coefficients": coefs,
+        "alpha": float(named["alpha"]),
+        "iterations": int(named["iterations"]),
+        "converged": bool(named["converged"] != 0.0),
+        "n": int(named["n"]),
+        "p": int(named["p"]),
+    }
+    if cv:
+        cv_res = _toolbox_run("ml", "elastic_net_cv", data, options)
+        cv_named = dict(zip(cv_res["names"], cv_res["values"]))
+        m = int(cv_named["path_length"])
+        p = int(cv_named["n_predictors"])
+        out.update({
+            "lambda_min": float(cv_named["lambda_min"]),
+            "lambda_1se": float(cv_named["lambda_1se"]),
+            "lambda_min_index": int(cv_named["lambda_min_index"]),
+            "lambda_1se_index": int(cv_named["lambda_1se_index"]),
+            "cvm": np.asarray([cv_named[f"cv_mse_{k}"] for k in range(m)], dtype=float),
+            "cvsd": np.asarray([cv_named[f"cv_se_{k}"] for k in range(m)], dtype=float),
+            "intercept_min": float(cv_named["intercept_min"]),
+            "coef_min": np.asarray([cv_named[f"coef_min_{j}"] for j in range(p)], dtype=float),
+            "intercept_1se": float(cv_named["intercept_1se"]),
+            "coef_1se": np.asarray([cv_named[f"coef_1se_{j}"] for j in range(p)], dtype=float),
+        })
+    if newdata is not None:
+        nd = _ml_newdata(newdata, xa)
+        opts_nd = dict(options, predict_rows=int(nd.shape[0]))
+        if s is not None:
+            if isinstance(s, (int, np.integer)) and not isinstance(s, bool):
+                opts_nd["lambda_index"] = int(s)
+            else:
+                opts_nd["s"] = str(s)
+        elif cv:
+            opts_nd["s"] = "lambda_min"
+        data3 = [_ml_flat(xa), [float(v) for v in ya], _ml_flat(nd)]
+        out["prediction"] = np.asarray(
+            _toolbox_run("ml", "elastic_net_predict", data3, opts_nd)["values"], dtype=float
+        )
+    return out
+
+
+def ml_pca(
+    x,
+    newdata=None,
+    basis: str = "covariance",
+    n_components: int | None = None,
+) -> dict:
+    """Principal component analysis.
+
+    Mirrors the C# ``PrincipalComponentAnalysis`` class: computes principal axes, loadings,
+    scores, and explained variance on either the covariance or correlation matrix, and
+    optionally projects ``newdata`` into the learned component space.
+
+    Parameters
+    ----------
+    x : array_like
+        Training data matrix, one row per observation.
+    newdata : array_like, optional
+        Additional observations to project into the principal-component space. When supplied,
+        the returned dict gains ``transformed``.
+    basis : {"covariance", "correlation"}, default "covariance"
+        Whether to decompose the sample covariance matrix (centered) or correlation matrix
+        (centered and scaled).
+    n_components : int, optional
+        Number of components to retain. ``None`` retains all available components.
+
+    Returns
+    -------
+    dict
+        Keys ``n_samples``, ``n_features``, ``n_components``, ``total_variance``,
+        ``explained_variance``, ``explained_variance_ratio``, ``cumulative_variance_ratio``,
+        ``singular_values``, ``means``, ``scales``, ``components`` (shape ``(k, p)``),
+        ``loadings`` (shape ``(p, k)``), and ``scores`` (shape ``(n, k)``); plus
+        ``transformed`` (shape ``(n_test, k)``) when ``newdata`` is supplied.
+    """
+    xa = _ml_matrix(x)
+    options: dict = {
+        "rows": int(xa.shape[0]),
+        "columns": int(xa.shape[1]),
+        "basis": str(basis),
+    }
+    if n_components is not None:
+        options["n_components"] = int(n_components)
+
+    data = [_ml_flat(xa)]
+    summary = _toolbox_run("ml", "pca_summary", data, options)
+    named = dict(zip(summary["names"], summary["values"]))
+    k = int(named["n_components"])
+    p = int(named["n_features"])
+
+    out: dict = {
+        "n_samples": int(named["n_samples"]),
+        "n_features": p,
+        "n_components": k,
+        "total_variance": float(named["total_variance"]),
+        "explained_variance": np.asarray(
+            [named[f"explained_variance_{i}"] for i in range(k)], dtype=float
+        ),
+        "explained_variance_ratio": np.asarray(
+            [named[f"explained_variance_ratio_{i}"] for i in range(k)], dtype=float
+        ),
+        "cumulative_variance_ratio": np.asarray(
+            [named[f"cumulative_variance_ratio_{i}"] for i in range(k)], dtype=float
+        ),
+        "singular_values": np.asarray(
+            [named[f"singular_values_{i}"] for i in range(k)], dtype=float
+        ),
+        "means": np.asarray([named[f"means_{j}"] for j in range(p)], dtype=float),
+        "scales": np.asarray([named[f"scales_{j}"] for j in range(p)], dtype=float),
+        "components": _ml_reshape(_toolbox_run("ml", "pca_components", data, options)),
+        "loadings": _ml_reshape(_toolbox_run("ml", "pca_loadings", data, options)),
+        "scores": _ml_reshape(_toolbox_run("ml", "pca_scores", data, options)),
+    }
+    if newdata is not None:
+        nd = _ml_newdata(newdata, xa)
+        opts_nd = dict(options, predict_rows=int(nd.shape[0]))
+        out["transformed"] = _ml_reshape(
+            _toolbox_run("ml", "pca_transform", [_ml_flat(xa), _ml_flat(nd)], opts_nd)
+        )
+    return out
+
+
+def ml_pca_inverse_transform(
+    x,
+    scores,
+    basis: str = "covariance",
+    n_components: int | None = None,
+) -> np.ndarray:
+    """Reconstruct feature-space observations from principal component scores.
+
+    Mirrors ``PrincipalComponentAnalysis.InverseTransform``.
+
+    Parameters
+    ----------
+    x : array_like
+        Training data matrix that defines the PCA basis.
+    scores : array_like
+        Principal component scores, shape ``(n_samples, n_components)`` (or 1-D when
+        ``n_components == 1``).
+    basis : {"covariance", "correlation"}, default "covariance"
+        PCA decomposition basis.
+    n_components : int, optional
+        Number of retained components. ``None`` uses all components.
+
+    Returns
+    -------
+    numpy.ndarray
+        Reconstructed feature matrix of shape ``(n_samples, x.shape[1])``.
+    """
+    xa = _ml_matrix(x)
+    sa = _ml_matrix(scores, "scores")
+    options: dict = {
+        "rows": int(xa.shape[0]),
+        "columns": int(xa.shape[1]),
+        "basis": str(basis),
+        "predict_rows": int(sa.shape[0]),
+    }
+    if n_components is not None:
+        options["n_components"] = int(n_components)
+    return _ml_reshape(
+        _toolbox_run("ml", "pca_inverse_transform", [_ml_flat(xa), _ml_flat(sa)], options)
+    )

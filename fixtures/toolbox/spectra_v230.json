@@ -1,0 +1,267 @@
+{
+  "kind": "toolbox",
+  "group": "spectra",
+  "source": "Numerics/Mathematics/Fourier Methods/Fourier.cs (BluesteinFFT, Convolve) and Numerics/Data/Statistics/Autocorrelation.cs (centered=false); curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "cases": [
+    {
+      "name": "bluestein_fft_prime_length_7_forward",
+      "data": [
+        [
+          1.0,
+          0.5,
+          -0.5,
+          2.0,
+          0.0,
+          -1.0,
+          1.5,
+          0.25,
+          -2.0,
+          1.0,
+          0.75,
+          -0.25,
+          0.5,
+          0.0
+        ]
+      ],
+      "options": {
+        "inverse": false
+      },
+      "assertions": [
+        {
+          "method": "bluestein_fft",
+          "expected": 14,
+          "mode": "equal",
+          "select": "length"
+        },
+        {
+          "method": "bluestein_fft",
+          "expected": 1.2499999999999984,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "bluestein_fft",
+          "expected": 2.4999999999999996,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 1
+        },
+        {
+          "method": "bluestein_fft",
+          "expected": -2.8491137924090184,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 4
+        },
+        {
+          "method": "bluestein_fft",
+          "expected": 0.8933540159777801,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 13
+        }
+      ]
+    },
+    {
+      "name": "bluestein_fft_prime_length_7_inverse",
+      "data": [
+        [
+          1.0,
+          0.5,
+          -0.5,
+          2.0,
+          0.0,
+          -1.0,
+          1.5,
+          0.25,
+          -2.0,
+          1.0,
+          0.75,
+          -0.25,
+          0.5,
+          0.0
+        ]
+      ],
+      "options": {
+        "inverse": true
+      },
+      "assertions": [
+        {
+          "method": "bluestein_fft",
+          "expected": 1.2499999999999996,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "bluestein_fft",
+          "expected": 5.346456765770569,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 5
+        },
+        {
+          "method": "bluestein_fft",
+          "expected": 0.7765395070224506,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 12
+        }
+      ]
+    },
+    {
+      "name": "convolve_non_power_of_two",
+      "data": [
+        [
+          1.0,
+          2.0,
+          -1.0,
+          3.0,
+          0.5
+        ],
+        [
+          0.5,
+          -1.0,
+          2.0
+        ]
+      ],
+      "options": {},
+      "assertions": [
+        {
+          "method": "convolve",
+          "expected": 7,
+          "mode": "equal",
+          "select": "length"
+        },
+        {
+          "method": "convolve",
+          "expected": 0.4999999999999991,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 0
+        },
+        {
+          "method": "convolve",
+          "expected": -0.49999999999999933,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 2
+        },
+        {
+          "method": "convolve",
+          "expected": -4.749999999999999,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 4
+        },
+        {
+          "method": "convolve",
+          "expected": 0.9999999999999993,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 6
+        }
+      ]
+    },
+    {
+      "name": "autocorrelation_uncentered_correlation",
+      "data": [
+        [
+          10.0,
+          12.0,
+          11.0,
+          13.0,
+          15.0,
+          14.0,
+          16.0,
+          18.0
+        ]
+      ],
+      "options": {
+        "lag_max": 3,
+        "type": "correlation",
+        "centered": false
+      },
+      "assertions": [
+        {
+          "method": "autocorrelation",
+          "expected": 4,
+          "mode": "equal",
+          "select": "rows"
+        },
+        {
+          "method": "autocorrelation",
+          "expected": 1,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "autocorrelation",
+          "expected": 0.8547231270358306,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 3
+        },
+        {
+          "method": "autocorrelation",
+          "expected": 0.7198697068403909,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 5
+        },
+        {
+          "method": "autocorrelation",
+          "expected": 0.6136807817589577,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 7
+        }
+      ]
+    },
+    {
+      "name": "autocorrelation_uncentered_covariance",
+      "data": [
+        [
+          10.0,
+          12.0,
+          11.0,
+          13.0,
+          15.0,
+          14.0,
+          16.0,
+          18.0
+        ]
+      ],
+      "options": {
+        "lag_max": 2,
+        "type": "covariance",
+        "centered": false
+      },
+      "assertions": [
+        {
+          "method": "autocorrelation",
+          "expected": 191.875,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 1
+        },
+        {
+          "method": "autocorrelation",
+          "expected": 164,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 3
+        },
+        {
+          "method": "autocorrelation",
+          "expected": 138.125,
+          "mode": "abs",
+          "tol": 1e-11,
+          "index": 5
+        }
+      ]
+    }
+  ]
+}

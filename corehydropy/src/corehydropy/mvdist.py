@@ -380,6 +380,41 @@ class MultivariateDistribution:
             return {"trials": trials, "probabilities": mean / trials}
         raise ValueError(f"params() has no family-specific parameters for '{self._family}'")
 
+    def categorical_indices(
+        self, uniforms, cumulative_weights=None, inclusive: bool = False
+    ) -> np.ndarray:
+        """Map uniform draws in ``[0, 1]`` to 0-based category indices.
+
+        Mirrors ``Multinomial.CategoricalIndices``: binary-searches each value in ``uniforms``
+        against ``cumulative_weights`` (or this distribution's cumulative probabilities when
+        omitted). Available for ``"Multinomial"`` only.
+
+        Parameters
+        ----------
+        uniforms : array-like of float
+            Uniform values in ``[0, 1]`` to classify.
+        cumulative_weights : array-like of float, optional
+            Non-decreasing cumulative weights/probabilities. ``None`` uses the cumulative
+            probabilities of this :func:`mvdist_multinomial` instance.
+        inclusive : bool, default False
+            When ``False``, select the first bin with ``cw[i] > u`` (upper-bound semantics);
+            when ``True``, select the first bin with ``cw[i] >= u`` (lower-bound semantics).
+
+        Returns
+        -------
+        numpy.ndarray
+            1-D int array of 0-based category indices, same length as ``uniforms``.
+        """
+        u_v = [float(v) for v in np.atleast_1d(np.asarray(uniforms, dtype=float)).ravel()]
+        payload: dict = {"uniforms": u_v, "inclusive": bool(inclusive)}
+        if cumulative_weights is not None:
+            payload["cumulative_weights"] = [
+                float(v)
+                for v in np.atleast_1d(np.asarray(cumulative_weights, dtype=float)).ravel()
+            ]
+        res = _core.mvdist_run(self._spec, "categorical_indices", dumps_spec(payload))
+        return np.asarray(res["values"], dtype=int)
+
 
 def mvdist_normal(
     mean, covariance, seed: int | None = None, max_evaluations: int | None = None,
@@ -442,7 +477,15 @@ def mvdist_normal(
     return MultivariateDistribution._from_spec("MultivariateNormal", dumps_spec(spec))
 
 
-def mvdist_student_t(df: float, location, scale=None) -> MultivariateDistribution:
+def mvdist_student_t(
+    df: float,
+    location,
+    scale=None,
+    seed: int | None = None,
+    max_evaluations: int | None = None,
+    abs_error: float | None = None,
+    rel_error: float | None = None,
+) -> MultivariateDistribution:
     """Construct a multivariate Student-t distribution.
 
     Mirrors the C# ``MultivariateStudentT`` class of the Numerics library.
@@ -455,21 +498,18 @@ def mvdist_student_t(df: float, location, scale=None) -> MultivariateDistributio
         Location parameters, length ``d``.
     scale : array-like, optional
         ``d x d`` scale matrix; ``None`` (the default) uses the identity.
+    seed : int, optional
+        Seed for the Genz-Bretz MVTDST quasi-Monte-Carlo integrator behind
+        :meth:`MultivariateDistribution.cdf` at dimension two and above. ``None`` uses the
+        reproducible upstream default, 12345.
+    max_evaluations, abs_error, rel_error : optional
+        MVTDST integrator tuning; ``None`` (the default) for each leaves the ported upstream
+        default untouched.
 
     Returns
     -------
     MultivariateDistribution
         Family ``"MultivariateStudentT"``.
-
-    Notes
-    -----
-    ``MultivariateStudentT`` has no `seed` parameter here (unlike :func:`mvdist_normal`). Its CDF
-    at dimension three and above draws 200 inner ``MultivariateNormal.cdf()`` evaluations from a
-    clock-seeded stream that this class never lets the caller set, faithfully mirroring the
-    upstream C# ``_MVNUNI = new MersenneTwister()`` default; that CDF is therefore not
-    reproducible run to run, and R and Python cannot agree on a value there.
-    :meth:`MultivariateDistribution.random` draws from a separate, genuinely seedable stream and
-    is unaffected.
 
     Examples
     --------
@@ -484,6 +524,14 @@ def mvdist_student_t(df: float, location, scale=None) -> MultivariateDistributio
         if scale_arr.ndim != 2 or scale_arr.shape[0] != scale_arr.shape[1] or scale_arr.shape[0] != len(location_v):
             raise ValueError("`scale` must be a square matrix matching the length of `location`")
         spec["scale"] = [row.tolist() for row in scale_arr]
+    if seed is not None:
+        spec["seed"] = int(seed)
+    if max_evaluations is not None:
+        spec["max_evaluations"] = int(max_evaluations)
+    if abs_error is not None:
+        spec["abs_error"] = float(abs_error)
+    if rel_error is not None:
+        spec["rel_error"] = float(rel_error)
     return MultivariateDistribution._from_spec("MultivariateStudentT", dumps_spec(spec))
 
 

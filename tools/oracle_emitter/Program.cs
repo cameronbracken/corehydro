@@ -15,6 +15,7 @@ using Numerics.Data;
 using Numerics.Data.Statistics;
 using Numerics.Distributions;
 using Numerics.Distributions.Copulas;
+using Numerics.Distributions.Regional;
 using Numerics.MachineLearning;
 using Numerics.Mathematics;
 using Numerics.Mathematics.LinearAlgebra;
@@ -70,6 +71,50 @@ static ParameterEstimationMethod ParseMethod(string m) => m switch
     _ => ParameterEstimationMethod.MaximumLikelihood,
 };
 
+static double[] ParseFixedParameters(JsonElement arr)
+{
+    var list = new List<double>();
+    foreach (var v in arr.EnumerateArray())
+    {
+        if (v.ValueKind == JsonValueKind.Null) list.Add(double.NaN);
+        else list.Add(ParseNum(v));
+    }
+    return list.ToArray();
+}
+
+static void EstimateDistribution(UnivariateDistributionBase dist, string target, JsonElement container,
+                                 JsonElement fit, Dictionary<string, double[]> datasets)
+{
+    var data = datasets[fit.GetProperty("dataset").GetString()!];
+    var peMethod = ParseMethod(fit.TryGetProperty("method", out var mEl) ? mEl.GetString()! : "mle");
+    bool fitHasFp = fit.TryGetProperty("fixed_parameters", out var fitFp) && fitFp.ValueKind != JsonValueKind.Null;
+    bool topHasFp = container.TryGetProperty("fixed_parameters", out var topFp) && topFp.ValueKind != JsonValueKind.Null;
+    bool fitHasFl = fit.TryGetProperty("fixed_location", out var fitFl) && fitFl.ValueKind != JsonValueKind.Null;
+    bool topHasFl = container.TryGetProperty("fixed_location", out var topFl) && topFl.ValueKind != JsonValueKind.Null;
+    if (fitHasFp || topHasFp || fitHasFl || topHasFl)
+    {
+        if (dist is not IFixedParameterEstimation fest)
+            throw new Exception($"{target} does not support fixed-parameter estimation");
+        double[] fixedParams;
+        if (fitHasFp || topHasFp)
+        {
+            fixedParams = ParseFixedParameters(fitHasFp ? fitFp : topFp);
+        }
+        else
+        {
+            fixedParams = new double[dist.NumberOfParameters];
+            Array.Fill(fixedParams, double.NaN);
+            if (fixedParams.Length > 0) fixedParams[0] = ParseNum(fitHasFl ? fitFl : topFl);
+        }
+        fest.Estimate(data, peMethod, fixedParams);
+        return;
+    }
+    if (dist is IEstimation est)
+        est.Estimate(data, peMethod);
+    else
+        throw new Exception($"{target} does not support estimation");
+}
+
 // Build a component distribution from {"target": "...", "params": [...]} (or "fit").
 // Recursive: components can nest for future Mixture / CompetingRisks.
 static UnivariateDistributionBase BuildComponent(JsonElement desc,
@@ -88,11 +133,7 @@ static UnivariateDistributionBase BuildComponent(JsonElement desc,
     }
     if (desc.TryGetProperty("fit", out var compFit))
     {
-        var compData = datasets[compFit.GetProperty("dataset").GetString()!];
-        if (compDist is IEstimation compEst)
-            compEst.Estimate(compData, ParseMethod(compFit.GetProperty("method").GetString()!));
-        else
-            throw new Exception($"{compTarget} does not support estimation");
+        EstimateDistribution(compDist, compTarget, desc, compFit, datasets);
         return compDist;
     }
     throw new Exception($"BuildComponent: missing 'params' or 'fit' for {compTarget}");
@@ -234,11 +275,7 @@ static UnivariateDistributionBase Build(string target, JsonElement construct,
         return dist;
     }
     var fit = construct.GetProperty("fit");
-    var data = datasets[fit.GetProperty("dataset").GetString()!];
-    if (dist is IEstimation est)
-        est.Estimate(data, ParseMethod(fit.GetProperty("method").GetString()!));
-    else
-        throw new Exception($"{target} does not support estimation");
+    EstimateDistribution(dist, target, construct, fit, datasets);
     return dist;
 }
 
@@ -298,6 +335,7 @@ static double? Dispatch(UnivariateDistributionBase d, string m, JsonElement[] a)
         case "log_pdf": return d.LogPDF(a[0].GetDouble());
         case "cdf": return d.CDF(a[0].GetDouble());
         case "quantile": return d.InverseCDF(a[0].GetDouble());
+        case "inverse_ccdf": return d.InverseCCDF(a[0].GetDouble());
         case "param":
             if (a[0].ValueKind == JsonValueKind.String)
             {
@@ -1024,6 +1062,15 @@ static Optimizer BuildOptimizerFromConstruct(JsonElement construct)
     return BuildOne(method, objective, lower, upper, initial, seed, control, gradient);
 }
 
+static LocalMethod ParseOptimizerLocalMethod(string? s) => s switch
+{
+    "bfgs" => LocalMethod.BFGS,
+    "nelder_mead" => LocalMethod.NelderMead,
+    "powell" => LocalMethod.Powell,
+    "lbfgsb" => LocalMethod.LBFGSB,
+    _ => throw new Exception($"unknown local_method: {s}")
+};
+
 // The per-method construction switch, split out of BuildOptimizerFromConstruct so the constrained
 // arm above can build its INNER optimizer through the identical path rather than a second copy.
 static Optimizer BuildOne(string method, Func<double[], double> objective, double[] lower,
@@ -1036,8 +1083,15 @@ static Optimizer BuildOne(string method, Func<double[], double> objective, doubl
         "particle_swarm" => new ParticleSwarm(objective, lower.Length, lower, upper),
         "sce" => new ShuffledComplexEvolution(objective, lower.Length, lower, upper),
         "simulated_annealing" => new SimulatedAnnealing(objective, lower.Length, lower, upper),
+        "cmaes" => initial.Length == 0
+            ? new CMAES(objective, lower.Length, lower, upper)
+            : new CMAES(objective, lower.Length, initial, lower, upper),
+        "dds" => initial.Length == 0
+            ? new DynamicallyDimensionedSearch(objective, lower.Length, lower, upper)
+            : new DynamicallyDimensionedSearch(objective, lower.Length, initial, lower, upper),
         "multi_start" => new MultiStart(objective, initial.Length, initial, lower, upper),
-        "bfgs" => new BFGS(objective, initial.Length, initial, lower, upper),
+        "bfgs" => new BFGS(objective, initial.Length, initial, lower, upper, gradient),
+        "lbfgsb" => new LBFGSB(objective, initial.Length, initial, lower, upper, gradient),
         "powell" => new Powell(objective, initial.Length, initial, lower, upper),
         // Alpha is left at the ctor default here and applied from `control` below like every other
         // knob, so one code path handles it rather than two.
@@ -1046,7 +1100,7 @@ static Optimizer BuildOne(string method, Func<double[], double> objective, doubl
             new GradientDescent(objective, initial.Length, initial, lower, upper, 0.001, gradient),
         "mlsl" => new MLSL(objective, initial.Length, initial, lower, upper),
         "nelder_mead" => new NelderMead(objective, initial.Length, initial, lower, upper),
-        "brent" => new BrentSearch(x => objective([x]), lower[0], upper[0]),
+        "brent" => new BrentSearch(x => objective([x]), lower[0], upper[0]) { ComputeHessian = false },
         "golden_section" => new GoldenSection(x => objective([x]), lower[0], upper[0]),
         _ => throw new Exception($"unknown optimizer method: {method}")
     };
@@ -1057,6 +1111,8 @@ static Optimizer BuildOne(string method, Func<double[], double> objective, doubl
         else if (optimizer is ParticleSwarm psOptimizer) psOptimizer.PRNGSeed = seed.Value;
         else if (optimizer is ShuffledComplexEvolution sceOptimizer) sceOptimizer.PRNGSeed = seed.Value;
         else if (optimizer is SimulatedAnnealing saOptimizer) saOptimizer.PRNGSeed = seed.Value;
+        else if (optimizer is CMAES cmaesOptimizer) cmaesOptimizer.PRNGSeed = seed.Value;
+        else if (optimizer is DynamicallyDimensionedSearch ddsOptimizer) ddsOptimizer.PRNGSeed = seed.Value;
         else if (optimizer is MultiStart msOptimizer) msOptimizer.PRNGSeed = seed.Value;
     }
     ApplyOptimizerControls(optimizer, control);
@@ -1103,7 +1159,58 @@ static void ApplyOptimizerControls(Optimizer optimizer, JsonElement? control)
                 case "compute_hessian": optimizer.ComputeHessian = knob.Value.GetBoolean(); break;
                 case "population_size":
                     if (optimizer is DifferentialEvolution dePop) dePop.PopulationSize = knob.Value.GetInt32();
+                    else if (optimizer is CMAES cmaPop) cmaPop.PopulationSize = knob.Value.GetInt32();
                     else ((ParticleSwarm)optimizer).PopulationSize = knob.Value.GetInt32();
+                    break;
+                case "integer_parameters":
+                    if (knob.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        var deInt = (DifferentialEvolution)optimizer;
+                        var items = knob.Value.EnumerateArray().ToArray();
+                        if (items.Length > 0)
+                        {
+                            if (items[0].ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
+                                deInt.IntegerParameters = items.Select(v => v.GetBoolean()).ToArray();
+                            }
+                            else
+                            {
+                                var flags = new bool[deInt.NumberOfParameters];
+                                foreach (var v in items) flags[v.GetInt32()] = true;
+                                deInt.IntegerParameters = flags;
+                            }
+                        }
+                    }
+                    break;
+                case "initial_population":
+                    if (knob.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        var deInitPop = (DifferentialEvolution)optimizer;
+                        var items = knob.Value.EnumerateArray().ToArray();
+                        if (items.Length > 0)
+                        {
+                            if (items[0].ValueKind == JsonValueKind.Array)
+                            {
+                                deInitPop.InitialPopulation = items
+                                    .Select(row => row.EnumerateArray().Select(ParseNum).ToArray())
+                                    .ToList();
+                            }
+                            else
+                            {
+                                double[] flat = items.Select(ParseNum).ToArray();
+                                int dLen = deInitPop.NumberOfParameters;
+                                int rCount = flat.Length / dLen;
+                                var pop = new List<double[]>(rCount);
+                                for (int r = 0; r < rCount; r++)
+                                {
+                                    var row = new double[dLen];
+                                    Array.Copy(flat, r * dLen, row, 0, dLen);
+                                    pop.Add(row);
+                                }
+                                deInitPop.InitialPopulation = pop;
+                            }
+                        }
+                    }
                     break;
                 case "complexes":
                     ((ShuffledComplexEvolution)optimizer).Complexes = knob.Value.GetInt32(); break;
@@ -1123,15 +1230,23 @@ static void ApplyOptimizerControls(Optimizer optimizer, JsonElement? control)
                     ((SimulatedAnnealing)optimizer).UpdateCycles = knob.Value.GetInt32(); break;
                 case "temperature_cycles":
                     ((SimulatedAnnealing)optimizer).TemperatureCycles = knob.Value.GetInt32(); break;
+                case "initial_step_size":
+                    ((CMAES)optimizer).InitialStepSize = ParseNum(knob.Value); break;
+                case "restarts":
+                    ((CMAES)optimizer).Restarts = knob.Value.GetInt32(); break;
+                case "evaluation_budget":
+                    ((DynamicallyDimensionedSearch)optimizer).EvaluationBudget = knob.Value.GetInt32(); break;
+                case "perturbation_size":
+                    ((DynamicallyDimensionedSearch)optimizer).PerturbationSize = ParseNum(knob.Value); break;
+                case "scale_initial_inverse_hessian":
+                    ((BFGS)optimizer).ScaleInitialInverseHessian = knob.Value.GetBoolean(); break;
+                case "memory_size":
+                    ((LBFGSB)optimizer).MemorySize = knob.Value.GetInt32(); break;
+                case "max_line_search_steps":
+                    ((LBFGSB)optimizer).MaxLineSearchSteps = knob.Value.GetInt32(); break;
                 case "local_method":
                     {
-                        LocalMethod lm = knob.Value.GetString() switch
-                        {
-                            "bfgs" => LocalMethod.BFGS,
-                            "nelder_mead" => LocalMethod.NelderMead,
-                            "powell" => LocalMethod.Powell,
-                            _ => throw new Exception($"unknown local_method: {knob.Value.GetString()}")
-                        };
+                        LocalMethod lm = ParseOptimizerLocalMethod(knob.Value.GetString());
                         if (optimizer is MLSL mlslLm) mlslLm.Method = lm;
                         else ((MultiStart)optimizer).Method = lm;
                         break;
@@ -1140,7 +1255,31 @@ static void ApplyOptimizerControls(Optimizer optimizer, JsonElement? control)
                     ((MultiStart)optimizer).LocalAbsoluteTolerance = ParseNum(knob.Value); break;
                 case "local_relative_tolerance":
                     ((MultiStart)optimizer).LocalRelativeTolerance = ParseNum(knob.Value); break;
-                case "polish": ((MultiStart)optimizer).Polish = knob.Value.GetBoolean(); break;
+                case "polish":
+                    {
+                        bool pFlag = knob.Value.GetBoolean();
+                        if (optimizer is MultiStart msPol) msPol.Polish = pFlag;
+                        else if (optimizer is DifferentialEvolution dePol) dePol.Polish = pFlag;
+                        else if (optimizer is ParticleSwarm psPol) psPol.Polish = pFlag;
+                        else if (optimizer is ShuffledComplexEvolution scePol) scePol.Polish = pFlag;
+                        else if (optimizer is SimulatedAnnealing saPol) saPol.Polish = pFlag;
+                        else if (optimizer is CMAES cmaPol) cmaPol.Polish = pFlag;
+                        else if (optimizer is DynamicallyDimensionedSearch ddsPol) ddsPol.Polish = pFlag;
+                        else throw new Exception($"optimizer {optimizer.GetType().Name} has no Polish property");
+                        break;
+                    }
+                case "polish_method":
+                    {
+                        LocalMethod pm = ParseOptimizerLocalMethod(knob.Value.GetString());
+                        if (optimizer is DifferentialEvolution dePm) dePm.PolishMethod = pm;
+                        else if (optimizer is ParticleSwarm psPm) psPm.PolishMethod = pm;
+                        else if (optimizer is ShuffledComplexEvolution scePm) scePm.PolishMethod = pm;
+                        else if (optimizer is SimulatedAnnealing saPm) saPm.PolishMethod = pm;
+                        else if (optimizer is CMAES cmaPm) cmaPm.PolishMethod = pm;
+                        else if (optimizer is DynamicallyDimensionedSearch ddsPm) ddsPm.PolishMethod = pm;
+                        else throw new Exception($"optimizer {optimizer.GetType().Name} has no PolishMethod property");
+                        break;
+                    }
                 case "alpha":
                     if (optimizer is ADAM adamAlpha) adamAlpha.Alpha = ParseNum(knob.Value);
                     else ((GradientDescent)optimizer).Alpha = ParseNum(knob.Value);
@@ -2323,14 +2462,31 @@ static MultivariateDistribution BuildMultivariate(string target, JsonElement con
     {
         double df = construct.GetProperty("df").GetDouble();
         var location = construct.GetProperty("location").EnumerateArray().Select(ParseNum).ToArray();
-        var scaleRows = construct.GetProperty("scale").EnumerateArray().ToArray();
-        var scale = new double[scaleRows.Length, location.Length];
-        for (int i = 0; i < scaleRows.Length; i++)
+        MultivariateStudentT mvt;
+        if (!construct.TryGetProperty("scale", out var scaleEl) || scaleEl.ValueKind == JsonValueKind.Null)
         {
-            var row = scaleRows[i].EnumerateArray().Select(ParseNum).ToArray();
-            for (int j = 0; j < row.Length; j++) scale[i, j] = row[j];
+            mvt = new MultivariateStudentT(df, location);
         }
-        return new MultivariateStudentT(df, location, scale);
+        else
+        {
+            var scaleRows = scaleEl.EnumerateArray().ToArray();
+            var scale = new double[scaleRows.Length, location.Length];
+            for (int i = 0; i < scaleRows.Length; i++)
+            {
+                var row = scaleRows[i].EnumerateArray().Select(ParseNum).ToArray();
+                for (int j = 0; j < row.Length; j++) scale[i, j] = row[j];
+            }
+            mvt = new MultivariateStudentT(df, location, scale);
+        }
+        if (construct.TryGetProperty("seed", out var seedEl) && seedEl.ValueKind != JsonValueKind.Null)
+            mvt.MVNUNI = new MersenneTwister(seedEl.GetInt32());
+        if (construct.TryGetProperty("max_evaluations", out var maxEvalEl) && maxEvalEl.ValueKind != JsonValueKind.Null)
+            mvt.MaxEvaluations = maxEvalEl.GetInt32();
+        if (construct.TryGetProperty("abs_error", out var absErrEl) && absErrEl.ValueKind != JsonValueKind.Null)
+            mvt.AbsoluteError = absErrEl.GetDouble();
+        if (construct.TryGetProperty("rel_error", out var relErrEl) && relErrEl.ValueKind != JsonValueKind.Null)
+            mvt.RelativeError = relErrEl.GetDouble();
+        return mvt;
     }
     throw new Exception($"unknown multivariate target: {target}");
 }
@@ -2384,6 +2540,47 @@ static double DispatchMultivariate(MultivariateDistribution d, string target, st
             case "variance": return mm.Variance[a[0].GetInt32()];
             case "covariance": return mm.Covariance(a[0].GetInt32(), a[1].GetInt32());
             case "random_value": return SampleValueAt(mm.GenerateRandomValues, a);
+            case "categorical_indices":
+            {
+                double[] DefaultCumulative()
+                {
+                    var probs = mm.Probabilities;
+                    var cum = new double[probs.Length];
+                    double acc = 0d;
+                    for (int i = 0; i < probs.Length; i++) { acc += probs[i]; cum[i] = acc; }
+                    return cum;
+                }
+                double[] cw;
+                double[] u;
+                bool inclusive = false;
+                var specArg = a[0];
+                if (specArg.ValueKind == JsonValueKind.Object)
+                {
+                    u = specArg.GetProperty("uniforms").EnumerateArray().Select(ParseNum).ToArray();
+                    inclusive = specArg.TryGetProperty("inclusive", out var incEl) && incEl.GetBoolean();
+                    cw = specArg.TryGetProperty("cumulative_weights", out var cwEl) && cwEl.ValueKind != JsonValueKind.Null
+                        ? cwEl.EnumerateArray().Select(ParseNum).ToArray()
+                        : DefaultCumulative();
+                }
+                else
+                {
+                    var items = specArg.EnumerateArray().ToArray();
+                    if (items.Length > 0 && items[0].ValueKind == JsonValueKind.Array)
+                    {
+                        cw = items[0].EnumerateArray().Select(ParseNum).ToArray();
+                        u = items[1].EnumerateArray().Select(ParseNum).ToArray();
+                        if (items.Length >= 3)
+                            inclusive = items[2].ValueKind is JsonValueKind.True or JsonValueKind.False
+                                ? items[2].GetBoolean() : ParseNum(items[2]) != 0d;
+                    }
+                    else
+                    {
+                        cw = DefaultCumulative();
+                        u = items.Select(ParseNum).ToArray();
+                    }
+                }
+                return Multinomial.CategoricalIndices(cw, u, inclusive)[a[1].GetInt32()];
+            }
         }
     }
     else if (target == "BivariateEmpirical")
@@ -5134,6 +5331,10 @@ static double ToolboxDispatch(string group, string method, List<double[]> data, 
             return MLDispatch(method, data, options, asrt);
         case "timeseries":
             return TimeSeriesToolboxDispatch(method, data, options, asrt);
+        case "regional":
+            return RegionalDispatch(method, data, options, asrt);
+        case "dynamic":
+            return DynamicDispatch(method, data, options, asrt);
         default:
             throw new Exception($"unknown toolbox group: {group}");
     }
@@ -5333,6 +5534,73 @@ static double LinalgDispatch(string method, List<double[]> data, JsonElement opt
             for (int j = 0; j < result.NumberOfColumns; j++) flat[i * result.NumberOfColumns + j] = result[i, j];
         return ToolboxSelectFlat(asrt, flat, result.NumberOfRows, result.NumberOfColumns);
     }
+    if (method == "eigen_values" || method == "eigen_vectors" || method == "eigen_summary")
+    {
+        string solverStr = OptString(options, "method", "jacobi");
+        var solver = solverStr switch
+        {
+            "jacobi" or "Jacobi" => EigenSolverMethod.Jacobi,
+            "ql" or "QL" => EigenSolverMethod.QL,
+            _ => throw new Exception($"unknown linalg eigen method '{solverStr}'")
+        };
+        var eig = new EigenValueDecomposition(a, solver);
+        if (method == "eigen_values")
+            return ToolboxSelectFlatNoDims(asrt, eig.EigenValues.ToArray());
+        if (method == "eigen_vectors")
+        {
+            var v = eig.EigenVectors;
+            var flat = new double[v.NumberOfRows * v.NumberOfColumns];
+            for (int i = 0; i < v.NumberOfRows; i++)
+                for (int j = 0; j < v.NumberOfColumns; j++) flat[i * v.NumberOfColumns + j] = v[i, j];
+            return ToolboxSelectFlat(asrt, flat, v.NumberOfRows, v.NumberOfColumns);
+        }
+        return ToolboxSelectNamed(asrt, new[] { "converged", "effective_sample_size" },
+                                  new[] { eig.IsConverged ? 1.0 : 0.0, eig.EffectiveSampleSize() });
+    }
+    if (method == "try_cholesky" || method == "try_cholesky_status")
+    {
+        JsonElement minEl = default, maxEl = default;
+        bool hasMin = options.ValueKind == JsonValueKind.Object &&
+                      options.TryGetProperty("min_relative_jitter", out minEl) &&
+                      minEl.ValueKind != JsonValueKind.Null;
+        bool hasMax = options.ValueKind == JsonValueKind.Object &&
+                      options.TryGetProperty("max_relative_jitter", out maxEl) &&
+                      maxEl.ValueKind != JsonValueKind.Null;
+        bool ok = hasMin || hasMax
+            ? CholeskyDecomposition.TryCholesky(a, hasMin ? ParseNum(minEl) : 1E-10,
+                                                hasMax ? ParseNum(maxEl) : 1E-2,
+                                                out var decomp, out double jitter)
+            : CholeskyDecomposition.TryCholesky(a, out decomp, out jitter);
+        if (method == "try_cholesky_status")
+            return ToolboxSelectNamed(asrt, new[] { "succeeded", "jitter" },
+                                      new[] { ok ? 1.0 : 0.0, jitter });
+        if (!ok || decomp is null)
+            return ToolboxSelectFlat(asrt, Array.Empty<double>(), 0, 0);
+        var l = decomp.L;
+        var flat = new double[l.NumberOfRows * l.NumberOfColumns];
+        for (int i = 0; i < l.NumberOfRows; i++)
+            for (int j = 0; j < l.NumberOfColumns; j++) flat[i * l.NumberOfColumns + j] = l[i, j];
+        return ToolboxSelectFlat(asrt, flat, l.NumberOfRows, l.NumberOfColumns);
+    }
+    if (method == "transpose_multiply")
+    {
+        Matrix res;
+        if (data.Count == 1)
+        {
+            res = a.TransposeMultiply(a);
+        }
+        else
+        {
+            int bRows = OptInt(options, "b_rows", rows);
+            int bCols = options.GetProperty("b_cols").GetInt32();
+            var b = LinalgMatrixFromFlat(data[1], bRows, bCols);
+            res = a.TransposeMultiply(b);
+        }
+        var flat = new double[res.NumberOfRows * res.NumberOfColumns];
+        for (int i = 0; i < res.NumberOfRows; i++)
+            for (int j = 0; j < res.NumberOfColumns; j++) flat[i * res.NumberOfColumns + j] = res[i, j];
+        return ToolboxSelectFlat(asrt, flat, res.NumberOfRows, res.NumberOfColumns);
+    }
     throw new Exception($"unknown linalg method: {method}");
 }
 
@@ -5347,6 +5615,39 @@ static double LinalgDispatch(string method, List<double[]> data, JsonElement opt
 // Network rather than standing in with the free solver.
 static double NetworkDispatch(string method, List<double[]> data, JsonElement options, JsonElement asrt)
 {
+    if (method == "dijkstra_shortest_distances")
+    {
+        int csrNodeCount = options.GetProperty("node_count").GetInt32();
+        int[] rowStart = data[0].Select(v => (int)v).ToArray();
+        int[] toNode = data[1].Select(v => (int)v).ToArray();
+        double[] csrWeight = data[2];
+        var srcList = new List<int>();
+        var srcEl = options.GetProperty("sources");
+        if (srcEl.ValueKind == JsonValueKind.Array)
+            foreach (var s in srcEl.EnumerateArray()) srcList.Add((int)ParseNum(s));
+        else
+            srcList.Add((int)ParseNum(srcEl));
+        double limit = options.ValueKind == JsonValueKind.Object && options.TryGetProperty("limit", out var limEl)
+            ? ParseNum(limEl) : double.PositiveInfinity;
+        bool includeDetails = OptBool(options, "include_details", false);
+        if (!includeDetails)
+            return ToolboxSelectFlatNoDims(asrt,
+                Dijkstra.ShortestDistances(csrNodeCount, rowStart, toNode, csrWeight, srcList, limit));
+        int[] pred = new int[csrNodeCount];
+        int[] nearest = new int[csrNodeCount];
+        double[] dist = Dijkstra.ShortestDistances(csrNodeCount, rowStart, toNode, csrWeight, srcList,
+                                                   limit, pred, nearest);
+        var detFlat = new double[csrNodeCount * 3];
+        for (int i = 0; i < csrNodeCount; i++)
+        {
+            detFlat[i * 3] = dist[i];
+            detFlat[i * 3 + 1] = pred[i];
+            detFlat[i * 3 + 2] = nearest[i];
+        }
+        return ToolboxSelectNamedFlat(asrt, new[] { "distance", "predecessor", "nearest_source" },
+                                      detFlat, csrNodeCount, 3);
+    }
+
     double[] from = data[0], to = data[1], weight = data[2], index = data[3];
     var edges = new List<Edge>();
     for (int i = 0; i < from.Length; i++)
@@ -5421,7 +5722,8 @@ static double SpecialDispatch(string method, List<double[]> data, JsonElement op
         double[] values = xs.Select(x => Debye.Function(x)).ToArray();
         return ToolboxSelectFlatNoDims(asrt, values);
     }
-    if (method == "polynomial" || method == "polynomial_rev" || method == "polynomial_rev_1")
+    if (method == "polynomial" || method == "polynomial_rev" || method == "polynomial_rev_1" ||
+        method == "chebyshev")
     {
         double[] coefficients = data[0];
         double[] xs = data[1];
@@ -5436,12 +5738,56 @@ static double SpecialDispatch(string method, List<double[]> data, JsonElement op
                 ? nEl.GetInt32() : -1;
             values = xs.Select(x => Evaluate.PolynomialRev(coefficients, x, n)).ToArray();
         }
-        else
+        else if (method == "polynomial_rev_1")
         {
             values = xs.Select(x => Evaluate.PolynomialRev_1(coefficients, x)).ToArray();
         }
+        else
+        {
+            if (options.ValueKind == JsonValueKind.Object &&
+                options.TryGetProperty("terms", out var tEl) && tEl.ValueKind != JsonValueKind.Null)
+            {
+                int terms = tEl.GetInt32();
+                values = xs.Select(x => Evaluate.Chebyshev(coefficients, x, terms)).ToArray();
+            }
+            else
+            {
+                values = xs.Select(x => Evaluate.Chebyshev(coefficients, x)).ToArray();
+            }
+        }
         return ToolboxSelectFlatNoDims(asrt, values);
     }
+    if (method == "bessel_i0e")
+        return ToolboxSelectFlatNoDims(asrt, Bessel.I0e(data[0]));
+    if (method == "bessel_i1e")
+        return ToolboxSelectFlatNoDims(asrt, Bessel.I1e(data[0]));
+    if (method == "beta_log")
+        return ToolboxSelectFlatNoDims(asrt, Beta.LogFunction(data[0], data[1]));
+    if (method == "compensated_sum")
+        return ToolboxSelectFlatNoDims(asrt, new[] { Tools.CompensatedSum(data[0], OptBool(options, "kahan", false)) });
+    if (method == "log_sum_exp")
+        return ToolboxSelectFlatNoDims(asrt, new[] { Tools.LogSumExp(data[0]) });
+    if (method == "log_sum_exp_axis")
+    {
+        int rows = options.GetProperty("rows").GetInt32();
+        int cols = options.GetProperty("cols").GetInt32();
+        int axis = options.GetProperty("axis").GetInt32();
+        var mat = new double[rows, cols];
+        for (int i = 0; i < rows; i++)
+            for (int j = 0; j < cols; j++) mat[i, j] = data[0][i * cols + j];
+        return ToolboxSelectFlatNoDims(asrt, Tools.LogSumExp(mat, axis));
+    }
+    if (method == "hypot")
+    {
+        double[] a = data[0], b = data[1];
+        var outv = new double[a.Length];
+        for (int i = 0; i < a.Length; i++) outv[i] = Tools.Hypot(a[i], b[i]);
+        return ToolboxSelectFlatNoDims(asrt, outv);
+    }
+    if (method == "log1p")
+        return ToolboxSelectFlatNoDims(asrt, Tools.Log1p(data[0]));
+    if (method == "expm1")
+        return ToolboxSelectFlatNoDims(asrt, Tools.Expm1(data[0]));
     throw new Exception($"unknown special method: {method}");
 }
 
@@ -5495,7 +5841,30 @@ static double HypothesisDispatch(string method, List<double[]> data, JsonElement
     if (method == "linear_trend")
         return ToolboxSelectFlatNoDims(asrt, new[] { HypothesisTests.LinearTrendTest(data[0], data[1]) });
     if (method == "unimodality")
+    {
+        if (options.ValueKind == JsonValueKind.Object &&
+            options.TryGetProperty("realizations", out var realEl) &&
+            realEl.ValueKind != JsonValueKind.Null)
+        {
+            int realizations = realEl.GetInt32();
+            int seed = options.TryGetProperty("seed", out var seedEl) && seedEl.ValueKind != JsonValueKind.Null
+                ? seedEl.GetInt32() : 12345;
+            return ToolboxSelectFlatNoDims(asrt,
+                new[] { HypothesisTests.UnimodalityTest(data[0], realizations, seed) });
+        }
         return ToolboxSelectFlatNoDims(asrt, new[] { HypothesisTests.UnimodalityTest(data[0]) });
+    }
+    if (method == "two_sample_ks")
+        return ToolboxSelectFlatNoDims(asrt, new[] { HypothesisTests.TwoSampleKolmogorovSmirnov(data[0], data[1]) });
+    if (method == "hartigan_dip")
+        return ToolboxSelectFlatNoDims(asrt, new[] { HypothesisTests.HartiganDip(data[0]) });
+    if (method == "hartigan_dip_test")
+    {
+        int realizations = OptInt(options, "realizations", 2000);
+        int seed = OptInt(options, "seed", 12345);
+        return ToolboxSelectFlatNoDims(asrt,
+            new[] { HypothesisTests.HartiganDipTest(data[0], realizations, seed) });
+    }
     throw new Exception($"unknown hypothesis method: {method}");
 }
 
@@ -5608,6 +5977,89 @@ static double MLDispatch(string method, List<double[]> data, JsonElement options
             return ToolboxSelectFlat(asrt, flat.ToArray(), gmm.K * p, p);
         }
         throw new Exception($"unknown ml method: {method}");
+    }
+
+    // --- Principal Component Analysis (unsupervised) ---
+    if (method.StartsWith("pca_"))
+    {
+        static string NormTok(string s) =>
+            new string(s.Where(c => c != '_' && c != '-' && c != ' ').ToArray()).ToLowerInvariant();
+        var basis = NormTok(OptS("basis", "covariance")) switch
+        {
+            "covariance" or "cov" => PrincipalComponentBasis.Covariance,
+            "correlation" or "cor" or "corr" => PrincipalComponentBasis.Correlation,
+            var s => throw new Exception($"unknown pca basis '{s}'")
+        };
+        int nComp = 0;
+        if (options.ValueKind == JsonValueKind.Object &&
+            options.TryGetProperty("n_components", out var nc1) && nc1.ValueKind != JsonValueKind.Null)
+            nComp = nc1.GetInt32();
+        else if (options.ValueKind == JsonValueKind.Object &&
+                 options.TryGetProperty("number_of_components", out var nc2) && nc2.ValueKind != JsonValueKind.Null)
+            nComp = nc2.GetInt32();
+        var pca = new PrincipalComponentAnalysis(Reshape(data[0], rows, cols), basis, nComp);
+        pca.Train();
+        if (method == "pca_components")
+            return ToolboxSelectFlat(asrt, Flatten(pca.Components),
+                                     pca.Components.GetLength(0), pca.Components.GetLength(1));
+        if (method == "pca_loadings")
+            return ToolboxSelectFlat(asrt, Flatten(pca.Loadings),
+                                     pca.Loadings.GetLength(0), pca.Loadings.GetLength(1));
+        if (method == "pca_scores")
+            return ToolboxSelectFlat(asrt, Flatten(pca.Scores),
+                                     pca.Scores.GetLength(0), pca.Scores.GetLength(1));
+        if (method == "pca_transform" || method == "pca_inverse_transform")
+        {
+            double[] flatIn = data.Count >= 3 ? data[2] : data[1];
+            if (method == "pca_transform")
+            {
+                var res = pca.Transform(Reshape(flatIn, predictRows, pca.NumberOfFeatures));
+                return ToolboxSelectFlat(asrt, Flatten(res), res.GetLength(0), res.GetLength(1));
+            }
+            var inv = pca.InverseTransform(Reshape(flatIn, predictRows, pca.NumberOfComponents));
+            return ToolboxSelectFlat(asrt, Flatten(inv), inv.GetLength(0), inv.GetLength(1));
+        }
+        if (method == "pca_summary")
+        {
+            var names = new List<string>();
+            var values = new List<double>();
+            int k = pca.NumberOfComponents;
+            int p = pca.NumberOfFeatures;
+            names.Add("n_samples"); values.Add(pca.NumberOfSamples);
+            names.Add("n_features"); values.Add(p);
+            names.Add("n_components"); values.Add(k);
+            names.Add("total_variance"); values.Add(pca.TotalVariance);
+            for (int i = 0; i < k; i++) { names.Add($"explained_variance_{i}"); values.Add(pca.ExplainedVariance[i]); }
+            for (int i = 0; i < k; i++) { names.Add($"explained_variance_ratio_{i}"); values.Add(pca.ExplainedVarianceRatio[i]); }
+            for (int i = 0; i < k; i++) { names.Add($"cumulative_variance_ratio_{i}"); values.Add(pca.CumulativeExplainedVarianceRatio[i]); }
+            for (int i = 0; i < k; i++) { names.Add($"singular_values_{i}"); values.Add(pca.SingularValues[i]); }
+            for (int j = 0; j < p; j++) { names.Add($"means_{j}"); values.Add(pca.Means[j]); }
+            for (int j = 0; j < p; j++) { names.Add($"scales_{j}"); values.Add(pca.Scales[j]); }
+            return ToolboxSelectNamed(asrt, names.ToArray(), values.ToArray());
+        }
+        throw new Exception($"unknown ml method: {method}");
+    }
+
+    // --- Kriging variogram evaluation (one-dimensional lag vector in data[0]) ---
+    if (method == "kriging_semivariance" || method == "kriging_covariance")
+    {
+        static string NormTok(string s) =>
+            new string(s.Where(c => c != '_' && c != '-' && c != ' ').ToArray()).ToLowerInvariant();
+        var vModel = NormTok(OptS("model", "spherical")) switch
+        {
+            "spherical" => VariogramModel.Spherical,
+            "exponential" => VariogramModel.Exponential,
+            "gaussian" => VariogramModel.Gaussian,
+            var s => throw new Exception($"unknown variogram model '{s}'")
+        };
+        double nugget = OptD("nugget", 0d);
+        double partialSill = options.GetProperty("partial_sill").GetDouble();
+        double range = options.GetProperty("range").GetDouble();
+        var krig = new Kriging(new double[,] { { 0d } }, new[] { 0d }, vModel, nugget, partialSill,
+                               range, KrigingType.Simple, 0d);
+        double[] outv = data[0].Select(h => method == "kriging_semivariance"
+            ? krig.Semivariance(h) : krig.Covariance(h)).ToArray();
+        return ToolboxSelectFlatNoDims(asrt, outv);
     }
 
     // --- Supervised: the response is data[1] ---
@@ -5744,7 +6196,603 @@ static double MLDispatch(string method, List<double[]> data, JsonElement options
         throw new Exception($"unknown ml method: {method}");
     }
 
+    if (method.StartsWith("gpr_"))
+    {
+        static string NormTok(string s) =>
+            new string(s.Where(c => c != '_' && c != '-' && c != ' ').ToArray()).ToLowerInvariant();
+        var kernel = NormTok(OptS("kernel", "matern52")) switch
+        {
+            "squaredexponential" or "rbf" or "se" => GaussianProcessKernel.SquaredExponential,
+            "matern32" => GaussianProcessKernel.Matern32,
+            "matern52" => GaussianProcessKernel.Matern52,
+            "exponential" or "matern12" => GaussianProcessKernel.Exponential,
+            var s => throw new Exception($"unknown gpr kernel '{s}'")
+        };
+        var meanFn = NormTok(OptS("mean", "constant")) switch
+        {
+            "zero" => GaussianProcessMean.Zero,
+            "constant" => GaussianProcessMean.Constant,
+            "linear" => GaussianProcessMean.Linear,
+            var s => throw new Exception($"unknown gpr mean '{s}'")
+        };
+        var gpr = new GaussianProcessRegression(X, Y, kernel, meanFn)
+        {
+            UseARD = OptB("use_ard", true),
+            MaxIterations = Opt("max_iterations", 200),
+            Tolerance = OptD("tolerance", 1e-5)
+        };
+        if (options.ValueKind == JsonValueKind.Object)
+        {
+            if (options.TryGetProperty("number_of_restarts", out var nr1) && nr1.ValueKind != JsonValueKind.Null)
+                gpr.NumberOfRestarts = nr1.GetInt32();
+            else if (options.TryGetProperty("restarts", out var nr2) && nr2.ValueKind != JsonValueKind.Null)
+                gpr.NumberOfRestarts = nr2.GetInt32();
+            if (options.TryGetProperty("seed", out var sd1) && sd1.ValueKind != JsonValueKind.Null)
+                gpr.PRNGSeed = sd1.GetInt32();
+            else if (options.TryGetProperty("prng_seed", out var sd2) && sd2.ValueKind != JsonValueKind.Null)
+                gpr.PRNGSeed = sd2.GetInt32();
+        }
+        JsonElement sf2El = default, ellEl = default, sn2El = default;
+        bool hasSf2 = options.ValueKind == JsonValueKind.Object &&
+                      options.TryGetProperty("signal_variance", out sf2El) && sf2El.ValueKind != JsonValueKind.Null;
+        bool hasEll = options.ValueKind == JsonValueKind.Object &&
+                      ((options.TryGetProperty("length_scales", out ellEl) && ellEl.ValueKind != JsonValueKind.Null) ||
+                       (options.TryGetProperty("length_scale", out ellEl) && ellEl.ValueKind != JsonValueKind.Null));
+        bool hasSn2 = options.ValueKind == JsonValueKind.Object &&
+                      options.TryGetProperty("noise_variance", out sn2El) && sn2El.ValueKind != JsonValueKind.Null;
+        if (hasSf2 && hasEll)
+        {
+            double[] ell = ellEl.ValueKind == JsonValueKind.Number
+                ? new[] { ParseNum(ellEl) }
+                : ellEl.EnumerateArray().Select(ParseNum).ToArray();
+            gpr.SetHyperparameters(ParseNum(sf2El), ell, hasSn2 ? ParseNum(sn2El) : 0d);
+        }
+        else if (hasSn2)
+        {
+            gpr.Train(ParseNum(sn2El));
+        }
+        else
+        {
+            gpr.Train();
+        }
+
+        if (method == "gpr_fit")
+        {
+            var names = new List<string>();
+            var values = new List<double>();
+            double[] ell = gpr.LengthScales;
+            double[] beta = gpr.MeanCoefficients;
+            names.Add("log_marginal_likelihood"); values.Add(gpr.LogMarginalLikelihood);
+            names.Add("signal_variance"); values.Add(gpr.SignalVariance);
+            names.Add("noise_variance"); values.Add(gpr.NoiseVariance);
+            names.Add("jitter"); values.Add(gpr.Jitter);
+            names.Add("n_length_scales"); values.Add(ell.Length);
+            for (int i = 0; i < ell.Length; i++) { names.Add($"length_scale_{i}"); values.Add(ell[i]); }
+            names.Add("n_mean_coefficients"); values.Add(beta.Length);
+            for (int i = 0; i < beta.Length; i++) { names.Add($"mean_coef_{i}"); values.Add(beta[i]); }
+            return ToolboxSelectNamed(asrt, names.ToArray(), values.ToArray());
+        }
+        if (method == "gpr_loo")
+        {
+            var (mLoo, vLoo) = gpr.LeaveOneOut();
+            var flat = new double[mLoo.Length * 2];
+            for (int i = 0; i < mLoo.Length; i++) { flat[i * 2] = mLoo[i]; flat[i * 2 + 1] = vLoo[i]; }
+            return ToolboxSelectNamedFlat(asrt, new[] { "mean", "variance" }, flat, mLoo.Length, 2);
+        }
+        var nd = NewData();
+        if (method == "gpr_predict")
+            return ToolboxSelectFlatNoDims(asrt, gpr.Predict(nd));
+        bool includeNoise = OptB("include_noise", false);
+        if (method == "gpr_predict_with_variance")
+        {
+            var (mPred, vPred) = gpr.PredictWithVariance(nd.ToArray(), includeNoise);
+            var flat = new double[mPred.Length * 2];
+            for (int i = 0; i < mPred.Length; i++) { flat[i * 2] = mPred[i]; flat[i * 2 + 1] = vPred[i]; }
+            return ToolboxSelectNamedFlat(asrt, new[] { "mean", "variance" }, flat, mPred.Length, 2);
+        }
+        if (method == "gpr_predict_intervals")
+        {
+            var pi = gpr.Predict(nd, OptD("alpha", 0.05), includeNoise);
+            return ToolboxSelectNamedFlat(asrt, new[] { "lower", "mean", "upper" },
+                                          Flatten(pi), nd.NumberOfRows, 3);
+        }
+        throw new Exception($"unknown ml method: {method}");
+    }
+
+    if (method.StartsWith("kriging_"))
+    {
+        static string NormTok(string s) =>
+            new string(s.Where(c => c != '_' && c != '-' && c != ' ').ToArray()).ToLowerInvariant();
+        var vModel = NormTok(OptS("model", "spherical")) switch
+        {
+            "spherical" => VariogramModel.Spherical,
+            "exponential" => VariogramModel.Exponential,
+            "gaussian" => VariogramModel.Gaussian,
+            var s => throw new Exception($"unknown variogram model '{s}'")
+        };
+        var kType = NormTok(OptS("type", "ordinary")) switch
+        {
+            "simple" => KrigingType.Simple,
+            "ordinary" => KrigingType.Ordinary,
+            "universal" => KrigingType.Universal,
+            var s => throw new Exception($"unknown kriging type '{s}'")
+        };
+        var krig = new Kriging(X.ToArray(), data[1], vModel, OptD("nugget", 0d),
+                               options.GetProperty("partial_sill").GetDouble(),
+                               options.GetProperty("range").GetDouble(),
+                               kType, OptD("mean", 0d));
+        if (method == "kriging_fit")
+        {
+            var names = new List<string>();
+            var values = new List<double>();
+            double[] trend = krig.TrendCoefficients;
+            names.Add("nugget"); values.Add(krig.Nugget);
+            names.Add("partial_sill"); values.Add(krig.PartialSill);
+            names.Add("sill"); values.Add(krig.Sill);
+            names.Add("range"); values.Add(krig.Range);
+            names.Add("known_mean"); values.Add(krig.KnownMean);
+            names.Add("n"); values.Add(krig.SampleSize);
+            names.Add("dimensions"); values.Add(krig.NumberOfDimensions);
+            names.Add("n_trend_coefficients"); values.Add(trend.Length);
+            for (int i = 0; i < trend.Length; i++) { names.Add($"trend_{i}"); values.Add(trend[i]); }
+            return ToolboxSelectNamed(asrt, names.ToArray(), values.ToArray());
+        }
+        if (method == "kriging_cross_validate")
+        {
+            var (mCv, vCv) = krig.CrossValidate();
+            var flat = new double[mCv.Length * 2];
+            for (int i = 0; i < mCv.Length; i++) { flat[i * 2] = mCv[i]; flat[i * 2 + 1] = vCv[i]; }
+            return ToolboxSelectNamedFlat(asrt, new[] { "mean", "variance" }, flat, mCv.Length, 2);
+        }
+        var nd = NewData();
+        if (method == "kriging_predict")
+            return ToolboxSelectFlatNoDims(asrt, krig.Predict(nd.ToArray()));
+        if (method == "kriging_predict_with_variance")
+        {
+            var (mPred, vPred) = krig.PredictWithVariance(nd.ToArray());
+            var flat = new double[mPred.Length * 2];
+            for (int i = 0; i < mPred.Length; i++) { flat[i * 2] = mPred[i]; flat[i * 2 + 1] = vPred[i]; }
+            return ToolboxSelectNamedFlat(asrt, new[] { "mean", "variance" }, flat, mPred.Length, 2);
+        }
+        throw new Exception($"unknown ml method: {method}");
+    }
+
+    if (method.StartsWith("elastic_net_"))
+    {
+        static string NormTok(string s) =>
+            new string(s.Where(c => c != '_' && c != '-' && c != ' ').ToArray()).ToLowerInvariant();
+        var model = new ElasticNetRegression(X, Y)
+        {
+            Alpha = OptD("alpha", 1.0),
+            Standardize = OptB("standardize", true),
+            Tolerance = OptD("tolerance", 1e-7),
+            MaxIterations = Opt("max_iterations", 100000)
+        };
+        if (options.ValueKind == JsonValueKind.Object)
+        {
+            if (options.TryGetProperty("number_of_lambdas", out var nl1) && nl1.ValueKind != JsonValueKind.Null)
+                model.NumberOfLambdas = nl1.GetInt32();
+            else if (options.TryGetProperty("n_lambdas", out var nl2) && nl2.ValueKind != JsonValueKind.Null)
+                model.NumberOfLambdas = nl2.GetInt32();
+            if (options.TryGetProperty("lambda_min_ratio", out var lmr) && lmr.ValueKind != JsonValueKind.Null)
+                model.LambdaMinRatio = ParseNum(lmr);
+            if (options.TryGetProperty("lambda", out var lam1) && lam1.ValueKind != JsonValueKind.Null)
+                model.UserLambdas = new[] { ParseNum(lam1) };
+            else if (options.TryGetProperty("lambdas", out var lamArr) && lamArr.ValueKind != JsonValueKind.Null)
+                model.UserLambdas = lamArr.EnumerateArray().Select(ParseNum).ToArray();
+            else if (options.TryGetProperty("user_lambdas", out var uLam) && uLam.ValueKind != JsonValueKind.Null)
+                model.UserLambdas = uLam.EnumerateArray().Select(ParseNum).ToArray();
+            if (options.TryGetProperty("has_intercept", out var hi) && hi.ValueKind != JsonValueKind.Null)
+                model.HasIntercept = hi.GetBoolean();
+            else
+                model.HasIntercept = OptB("intercept", true);
+            if (options.TryGetProperty("penalty_factors", out var pf) && pf.ValueKind != JsonValueKind.Null)
+                model.PenaltyFactors = pf.EnumerateArray().Select(ParseNum).ToArray();
+        }
+        void RunCv()
+        {
+            if (options.ValueKind == JsonValueKind.Object &&
+                options.TryGetProperty("fold_ids", out var fids) && fids.ValueKind != JsonValueKind.Null)
+                model.CrossValidate(fids.EnumerateArray().Select(e => e.GetInt32()).ToArray());
+            else
+                model.CrossValidate(Opt("folds", 10), Opt("seed", 12345));
+        }
+        model.Fit();
+        int m = model.Lambdas.Length;
+        int p = model.NumberOfPredictors;
+
+        if (method == "elastic_net_coefficients")
+            return ToolboxSelectFlat(asrt, Flatten(model.Coefficients), m, p);
+        if (method == "elastic_net_path")
+        {
+            var flat = new double[m * 4];
+            for (int k = 0; k < m; k++)
+            {
+                flat[k * 4] = model.Lambdas[k];
+                flat[k * 4 + 1] = model.Intercepts[k];
+                flat[k * 4 + 2] = model.DevianceRatio[k];
+                flat[k * 4 + 3] = model.NonzeroCount[k];
+            }
+            return ToolboxSelectNamedFlat(asrt, new[] { "lambda", "intercept", "deviance_ratio", "nonzero_count" },
+                                          flat, m, 4);
+        }
+        if (method == "elastic_net_fit")
+        {
+            int idx = Opt("lambda_index", m - 1);
+            double[] coefs = model.GetCoefficients(idx);
+            var names = new List<string>
+            {
+                "path_length", "n", "p", "alpha", "iterations", "converged",
+                "lambda_index", "lambda", "intercept", "deviance_ratio", "nonzero_count"
+            };
+            var values = new List<double>
+            {
+                m, model.SampleSize, p, model.Alpha, model.Iterations, model.Converged ? 1d : 0d,
+                idx, model.Lambdas[idx], model.Intercepts[idx], model.DevianceRatio[idx], model.NonzeroCount[idx]
+            };
+            for (int j = 0; j < p; j++) { names.Add($"coef_{j}"); values.Add(coefs[j]); }
+            return ToolboxSelectNamed(asrt, names.ToArray(), values.ToArray());
+        }
+        if (method == "elastic_net_predict")
+        {
+            var nd = NewData();
+            int idx = m - 1;
+            if (options.ValueKind == JsonValueKind.Object &&
+                options.TryGetProperty("s", out var sEl) && sEl.ValueKind != JsonValueKind.Null)
+            {
+                string sel = NormTok(sEl.GetString()!);
+                RunCv();
+                idx = sel switch
+                {
+                    "lambdamin" or "min" => model.LambdaMinIndex,
+                    "lambda1se" or "1se" or "lambdaonestandarderror" => model.LambdaOneStandardErrorIndex,
+                    _ => throw new Exception($"unknown elastic_net selection '{sEl.GetString()}'")
+                };
+            }
+            else if (options.ValueKind == JsonValueKind.Object &&
+                     options.TryGetProperty("lambda_index", out var liEl) && liEl.ValueKind != JsonValueKind.Null)
+            {
+                idx = liEl.GetInt32();
+            }
+            return ToolboxSelectFlatNoDims(asrt, model.Predict(nd.ToArray(), idx));
+        }
+
+        RunCv();
+        double[] cvm = model.CrossValidationError;
+        double[] cvsd = model.CrossValidationStandardError;
+        if (method == "elastic_net_cv_curve")
+        {
+            var flat = new double[m * 6];
+            for (int k = 0; k < m; k++)
+            {
+                flat[k * 6] = model.Lambdas[k];
+                flat[k * 6 + 1] = cvm[k];
+                flat[k * 6 + 2] = cvsd[k];
+                flat[k * 6 + 3] = model.Intercepts[k];
+                flat[k * 6 + 4] = model.DevianceRatio[k];
+                flat[k * 6 + 5] = model.NonzeroCount[k];
+            }
+            return ToolboxSelectNamedFlat(asrt,
+                new[] { "lambda", "cvm", "cvsd", "intercept", "deviance_ratio", "nonzero_count" },
+                flat, m, 6);
+        }
+        if (method == "elastic_net_cv")
+        {
+            int imin = model.LambdaMinIndex;
+            int i1se = model.LambdaOneStandardErrorIndex;
+            var names = new List<string>
+            {
+                "path_length", "n_predictors", "iterations", "converged",
+                "lambda_min_index", "lambda_1se_index", "lambda_min", "lambda_1se",
+                "cvm_min", "cvsd_min", "cvm_1se", "cvsd_1se", "intercept_min"
+            };
+            var values = new List<double>
+            {
+                m, p, model.Iterations, model.Converged ? 1d : 0d,
+                imin, i1se, model.LambdaMin, model.LambdaOneStandardError,
+                cvm[imin], cvsd[imin], cvm[i1se], cvsd[i1se], model.Intercepts[imin]
+            };
+            for (int j = 0; j < p; j++) { names.Add($"coef_min_{j}"); values.Add(model.Coefficients[imin, j]); }
+            names.Add("intercept_1se"); values.Add(model.Intercepts[i1se]);
+            for (int j = 0; j < p; j++) { names.Add($"coef_1se_{j}"); values.Add(model.Coefficients[i1se, j]); }
+            for (int k = 0; k < m; k++) { names.Add($"cv_mse_{k}"); values.Add(cvm[k]); }
+            for (int k = 0; k < m; k++) { names.Add($"cv_se_{k}"); values.Add(cvsd[k]); }
+            return ToolboxSelectNamed(asrt, names.ToArray(), values.ToArray());
+        }
+        throw new Exception($"unknown ml method: {method}");
+    }
+
     throw new Exception($"unknown ml method: {method}");
+}
+
+// Mirrors numerics/support/toolbox/regional.hpp against the real Numerics.Distributions.Regional classes.
+static double RegionalDispatch(string method, List<double[]> data, JsonElement options, JsonElement asrt)
+{
+    static string NormTok(string s) =>
+        new string(s.Where(c => c != '_' && c != '-' && c != ' ').ToArray()).ToLowerInvariant();
+    static UnivariateDistributionType ParseFamily(string s) => NormTok(s) switch
+    {
+        "glo" or "generalizedlogistic" => UnivariateDistributionType.GeneralizedLogistic,
+        "gev" or "generalizedextremevalue" => UnivariateDistributionType.GeneralizedExtremeValue,
+        "gno" or "generalizednormal" => UnivariateDistributionType.GeneralizedNormal,
+        "pe3" or "pearsontypeiii" or "pearsontype3" or "pearson3" or "pearsoniii" => UnivariateDistributionType.PearsonTypeIII,
+        "gpa" or "generalizedpareto" => UnivariateDistributionType.GeneralizedPareto,
+        "kap" or "kappa" or "kappafour" or "kappa4" => UnivariateDistributionType.KappaFour,
+        _ => throw new Exception($"unknown regional family '{s}'")
+    };
+    static string[] ParamNames(UnivariateDistributionType t) => t switch
+    {
+        UnivariateDistributionType.PearsonTypeIII => new[] { "mean", "sd", "skew" },
+        UnivariateDistributionType.KappaFour => new[] { "location", "scale", "shape_k", "shape_h" },
+        _ => new[] { "location", "scale", "shape" }
+    };
+    RegionalData BuildRegional()
+    {
+        bool fromMoments = OptBool(options, "from_moments", false);
+        string[]? siteNames = options.ValueKind == JsonValueKind.Object &&
+                              options.TryGetProperty("names", out var nmEl) && nmEl.ValueKind != JsonValueKind.Null
+            ? nmEl.EnumerateArray().Select(e => e.GetString()!).ToArray()
+            : null;
+        if (!fromMoments)
+            return RegionalData.FromSamples(data.Select(d => (IList<double>)d).ToList(), siteNames);
+        int[] n = data[0].Select(v => (int)v).ToArray();
+        double[] mean = data[1], lcv = data[2], t3 = data[3], t4 = data[4];
+        double[]? t5 = data.Count >= 6 && data[5].Length > 0 ? data[5] : null;
+        siteNames ??= Enumerable.Range(1, n.Length).Select(i => i.ToString()).ToArray();
+        return new RegionalData(siteNames, n, mean, lcv, t3, t4, t5);
+    }
+    RegionalGrowthCurve BuildCurve(RegionalData? rd)
+    {
+        var family = ParseFamily(options.GetProperty("family").GetString()!);
+        if (rd != null)
+        {
+            if (options.ValueKind == JsonValueKind.Object &&
+                options.TryGetProperty("weights", out var wEl) && wEl.ValueKind != JsonValueKind.Null)
+            {
+                double[] avg = rd.RegionalAverage(wEl.EnumerateArray().Select(ParseNum).ToArray());
+                return new RegionalGrowthCurve(family, avg[1], avg[2], avg[3]);
+            }
+            return new RegionalGrowthCurve(family, rd);
+        }
+        double lcv = ParseNum(options.GetProperty("l_cv"));
+        double tau3 = ParseNum(options.GetProperty("tau3"));
+        double tau4 = options.TryGetProperty("tau4", out var t4El) && t4El.ValueKind != JsonValueKind.Null
+            ? ParseNum(t4El) : double.NaN;
+        return new RegionalGrowthCurve(family, lcv, tau3, tau4);
+    }
+
+    if (method == "regional_summary")
+    {
+        var rd = BuildRegional();
+        double[] avg = options.ValueKind == JsonValueKind.Object &&
+                       options.TryGetProperty("weights", out var wEl) && wEl.ValueKind != JsonValueKind.Null
+            ? rd.RegionalAverage(wEl.EnumerateArray().Select(ParseNum).ToArray())
+            : rd.RegionalAverage();
+        long totalN = rd.RecordLengths.Sum(v => (long)v);
+        double sig = options.ValueKind == JsonValueKind.Object &&
+                     options.TryGetProperty("significance", out var sigEl) ? ParseNum(sigEl) : 0.10;
+        double crit = RegionalData.DiscordancyCriticalValue(rd.SiteCount, sig);
+        var names = new[]
+        {
+            "n_sites", "total_n", "regional_l1", "regional_l2", "regional_t",
+            "regional_t3", "regional_t4", "regional_t5", "discordancy_critical_value"
+        };
+        var vals = new[] { (double)rd.SiteCount, (double)totalN, avg[0], avg[1], avg[1], avg[2], avg[3], avg[4], crit };
+        return ToolboxSelectNamed(asrt, names, vals);
+    }
+    if (method == "regional_sites")
+    {
+        var rd = BuildRegional();
+        double[] disc = rd.Discordancy();
+        int k = rd.SiteCount;
+        var flat = new double[k * 7];
+        for (int i = 0; i < k; i++)
+        {
+            double l1 = rd.Mean[i];
+            double t = rd.LCV[i];
+            flat[i * 7 + 0] = rd.RecordLengths[i];
+            flat[i * 7 + 1] = l1;
+            flat[i * 7 + 2] = l1 * t;
+            flat[i * 7 + 3] = t;
+            flat[i * 7 + 4] = rd.Tau3[i];
+            flat[i * 7 + 5] = rd.Tau4[i];
+            flat[i * 7 + 6] = disc[i];
+        }
+        return ToolboxSelectNamedFlat(asrt, new[] { "n", "l1", "l2", "t", "t3", "t4", "discordancy" }, flat, k, 7);
+    }
+    if (method == "regional_growth_parameters" || method == "regional_growth_factors" ||
+        method == "regional_site_quantiles")
+    {
+        RegionalData? rd = data.Count > 0 ? BuildRegional() : null;
+        var curve = BuildCurve(rd);
+        if (method == "regional_growth_parameters")
+            return ToolboxSelectNamed(asrt, ParamNames(curve.DistributionType), curve.Parameters);
+        double[] probs = options.GetProperty("probabilities").EnumerateArray().Select(ParseNum).ToArray();
+        if (method == "regional_growth_factors")
+            return ToolboxSelectFlatNoDims(asrt, curve.GrowthFactors(probs));
+        bool hasMean = options.TryGetProperty("site_mean", out var smEl) && smEl.ValueKind != JsonValueKind.Null;
+        bool hasIdx = options.TryGetProperty("index_flood", out var ifEl) && ifEl.ValueKind != JsonValueKind.Null;
+        if (hasMean || hasIdx)
+            return ToolboxSelectFlatNoDims(asrt, curve.SiteQuantiles(ParseNum(hasMean ? smEl : ifEl), probs));
+        double[,] q = curve.SiteQuantiles(rd!, probs);
+        int rows = q.GetLength(0), cols = q.GetLength(1);
+        var flat = new double[rows * cols];
+        for (int i = 0; i < rows; i++)
+            for (int j = 0; j < cols; j++) flat[i * cols + j] = q[i, j];
+        return ToolboxSelectFlat(asrt, flat, rows, cols);
+    }
+    if (method == "regional_homogeneity")
+    {
+        var rd = BuildRegional();
+        int simulations = OptInt(options, "simulations", 500);
+        int seed = OptInt(options, "seed", 12345);
+        double critVal = options.ValueKind == JsonValueKind.Object &&
+                         options.TryGetProperty("critical_value", out var cvEl) ? ParseNum(cvEl) : 1.64;
+        var test = new RegionalHomogeneityTest(rd, simulations, seed);
+        var accepted = test.AcceptableDistributions(critVal);
+        double Acc(UnivariateDistributionType t) => Array.IndexOf(accepted, t) >= 0 ? 1d : 0d;
+        var names = new List<string>();
+        var values = new List<double>();
+        void Push(string k, double v) { names.Add(k); values.Add(v); }
+        Push("h1", test.Heterogeneity[0]);
+        Push("h2", test.Heterogeneity[1]);
+        Push("h3", test.Heterogeneity[2]);
+        Push("observed_v1", test.ObservedDispersion[0]);
+        Push("observed_v2", test.ObservedDispersion[1]);
+        Push("observed_v3", test.ObservedDispersion[2]);
+        Push("sim_mean_v1", test.SimulatedDispersionMean[0]);
+        Push("sim_mean_v2", test.SimulatedDispersionMean[1]);
+        Push("sim_mean_v3", test.SimulatedDispersionMean[2]);
+        Push("sim_sd_v1", test.SimulatedDispersionStandardDeviation[0]);
+        Push("sim_sd_v2", test.SimulatedDispersionStandardDeviation[1]);
+        Push("sim_sd_v3", test.SimulatedDispersionStandardDeviation[2]);
+        Push("kappa_xi", test.KappaParameters[0]);
+        Push("kappa_alpha", test.KappaParameters[1]);
+        Push("kappa_k", test.KappaParameters[2]);
+        Push("kappa_h", test.KappaParameters[3]);
+        Push("is_glo_parent", test.IsGeneralizedLogisticParent ? 1d : 0d);
+        Push("nonpositive_mean_simulations", test.NonpositiveMeanSimulations);
+        Push("tau4_bias", test.Tau4Bias);
+        Push("tau4_sd", test.Tau4StandardDeviation);
+        Push("z_glo", test.GetZ(UnivariateDistributionType.GeneralizedLogistic));
+        Push("z_gev", test.GetZ(UnivariateDistributionType.GeneralizedExtremeValue));
+        Push("z_gno", test.GetZ(UnivariateDistributionType.GeneralizedNormal));
+        Push("z_pe3", test.GetZ(UnivariateDistributionType.PearsonTypeIII));
+        Push("z_gpa", test.GetZ(UnivariateDistributionType.GeneralizedPareto));
+        Push("tau4_glo", test.DistributionTau4[0]);
+        Push("tau4_gev", test.DistributionTau4[1]);
+        Push("tau4_gno", test.DistributionTau4[2]);
+        Push("tau4_pe3", test.DistributionTau4[3]);
+        Push("tau4_gpa", test.DistributionTau4[4]);
+        Push("acceptable_glo", Acc(UnivariateDistributionType.GeneralizedLogistic));
+        Push("acceptable_gev", Acc(UnivariateDistributionType.GeneralizedExtremeValue));
+        Push("acceptable_gno", Acc(UnivariateDistributionType.GeneralizedNormal));
+        Push("acceptable_pe3", Acc(UnivariateDistributionType.PearsonTypeIII));
+        Push("acceptable_gpa", Acc(UnivariateDistributionType.GeneralizedPareto));
+        return ToolboxSelectNamed(asrt, names.ToArray(), values.ToArray());
+    }
+    throw new Exception($"unknown regional method: {method}");
+}
+
+// Mirrors numerics/support/toolbox/dynamic.hpp against the real Knapsack and ParetoFront classes.
+static double DynamicDispatch(string method, List<double[]> data, JsonElement options, JsonElement asrt)
+{
+    static double SelectKnapsack(JsonElement asrt, double maxVal, int[] selected)
+    {
+        var names = new string[1 + selected.Length];
+        var vals = new double[1 + selected.Length];
+        names[0] = "max_value"; vals[0] = maxVal;
+        for (int i = 0; i < selected.Length; i++) { names[i + 1] = $"item_{i}"; vals[i + 1] = selected[i]; }
+        return ToolboxSelectNamed(asrt, names, vals);
+    }
+    static bool[] ParseMinimize(JsonElement options, int cols)
+    {
+        var res = new bool[cols];
+        Array.Fill(res, true);
+        if (options.ValueKind != JsonValueKind.Object ||
+            !options.TryGetProperty("minimize", out var mEl) || mEl.ValueKind == JsonValueKind.Null)
+            return res;
+        if (mEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            Array.Fill(res, mEl.GetBoolean());
+            return res;
+        }
+        var items = mEl.EnumerateArray().ToArray();
+        for (int j = 0; j < cols; j++) res[j] = items[j].GetBoolean();
+        return res;
+    }
+    static double[][] FlatToPoints(double[] flat, int rows, int cols)
+    {
+        var pts = new double[rows][];
+        for (int i = 0; i < rows; i++)
+        {
+            pts[i] = new double[cols];
+            for (int j = 0; j < cols; j++) pts[i][j] = flat[i * cols + j];
+        }
+        return pts;
+    }
+    static void ApplyMinimizeVec(double[] v, bool[] min)
+    {
+        for (int j = 0; j < v.Length && j < min.Length; j++) if (!min[j]) v[j] = -v[j];
+    }
+
+    if (method == "knapsack_01")
+    {
+        int[] weights = data[0].Select(v => (int)v).ToArray();
+        double[] values = data[1];
+        int capacity = options.GetProperty("capacity").GetInt32();
+        double maxVal = Knapsack.Solve(values, weights, capacity, out int[] selected);
+        return SelectKnapsack(asrt, maxVal, selected);
+    }
+    if (method == "knapsack_multi")
+    {
+        double[] wRaw = data[0];
+        double[] values = data[1];
+        int[] capacities = options.GetProperty("capacities").EnumerateArray().Select(e => e.GetInt32()).ToArray();
+        int rows = options.TryGetProperty("rows", out var rEl) && rEl.ValueKind != JsonValueKind.Null
+            ? rEl.GetInt32() : values.Length;
+        int cols = options.TryGetProperty("cols", out var cEl) && cEl.ValueKind != JsonValueKind.Null
+            ? cEl.GetInt32() : capacities.Length;
+        var weights = new int[rows, cols];
+        for (int i = 0; i < rows; i++)
+            for (int j = 0; j < cols; j++) weights[i, j] = (int)wRaw[i * cols + j];
+        double maxVal = Knapsack.Solve(values, weights, capacities, out int[] selected);
+        return SelectKnapsack(asrt, maxVal, selected);
+    }
+    if (method == "pareto_dominates")
+    {
+        var a = (double[])data[0].Clone();
+        var b = (double[])data[1].Clone();
+        if (a.Length == b.Length)
+        {
+            bool[] min = ParseMinimize(options, a.Length);
+            ApplyMinimizeVec(a, min);
+            ApplyMinimizeVec(b, min);
+        }
+        return ToolboxSelectFlatNoDims(asrt, new[] { ParetoFront.Dominates(a, b) ? 1d : 0d });
+    }
+    if (method == "pareto_front" || method == "pareto_non_dominated_sort" ||
+        method == "pareto_crowding_distance" || method == "pareto_hypervolume")
+    {
+        int rows = options.GetProperty("rows").GetInt32();
+        int cols = options.GetProperty("cols").GetInt32();
+        var pts = FlatToPoints(data[0], rows, cols);
+        bool[] min = ParseMinimize(options, cols);
+        foreach (var row in pts) ApplyMinimizeVec(row, min);
+        if (method == "pareto_front")
+            return ToolboxSelectFlatNoDims(asrt, ParetoFront.NonDominatedIndices(pts).Select(v => (double)v).ToArray());
+        if (method == "pareto_non_dominated_sort")
+        {
+            var fronts = ParetoFront.NonDominatedSort(pts);
+            var ranks = new double[rows];
+            for (int r = 0; r < fronts.Count; r++)
+                foreach (int idx in fronts[r]) ranks[idx] = r;
+            return ToolboxSelectFlatNoDims(asrt, ranks);
+        }
+        if (method == "pareto_crowding_distance")
+        {
+            double[] cd = data.Count > 1
+                ? ParetoFront.CrowdingDistance(pts, data[1].Select(v => (int)v).ToArray())
+                : ParetoFront.CrowdingDistance(pts);
+            return ToolboxSelectFlatNoDims(asrt, cd);
+        }
+        var refPt = (double[])data[1].Clone();
+        ApplyMinimizeVec(refPt, min);
+        return ToolboxSelectFlatNoDims(asrt, new[] { ParetoFront.Hypervolume(pts, refPt) });
+    }
+    if (method == "pareto_gd" || method == "pareto_igd")
+    {
+        int rows = options.GetProperty("rows").GetInt32();
+        int refRows = options.GetProperty("ref_rows").GetInt32();
+        int cols = options.GetProperty("cols").GetInt32();
+        var approx = FlatToPoints(data[0], rows, cols);
+        var refFront = FlatToPoints(data[1], refRows, cols);
+        double val = method == "pareto_gd"
+            ? ParetoFront.GenerationalDistance(approx, refFront)
+            : ParetoFront.InvertedGenerationalDistance(approx, refFront);
+        return ToolboxSelectFlatNoDims(asrt, new[] { val });
+    }
+    throw new Exception($"unknown dynamic method: {method}");
 }
 
 // A flat matrix result that ALSO carries column names (the `ml` group's interval tables). A
@@ -6261,6 +7309,16 @@ static double TimeSeriesToolboxDispatch(string method, List<double[]> data, Json
     if (method == "interval_in_hours")
         return ToolboxSelectFlatNoDims(asrt,
             new[] { TimeSeries.TimeIntervalInHours(ParseInterval(OptS("time_interval", "one_day"))) });
+    if (method == "anchored_dates")
+    {
+        double startSec = (data.Count > 0 && data[0].Length > 0)
+            ? data[0][0]
+            : ParseNum(options.GetProperty("start_date"));
+        int count = options.GetProperty("count").GetInt32();
+        var interval = ParseInterval(OptS("time_interval", "one_day"));
+        var dates = TimeSeries.AnchoredDates(FromEpoch(startSec), count, interval);
+        return ToolboxSelectFlatNoDims(asrt, dates.Select(ToEpoch).ToArray());
+    }
 
     // --- Everything below operates on a built series. ---
     var ts = new TimeSeries(ParseInterval(OptS("time_interval", "one_day")));
@@ -6291,7 +7349,8 @@ static double TimeSeriesToolboxDispatch(string method, List<double[]> data, Json
         case "cumulative_sum":
             return SeriesResult(ts.CumulativeSum());
         case "difference":
-            return SeriesResult(ts.Difference(Opt("lag", 1), Opt("differences", 1)));
+            return SeriesResult(ts.Difference(Opt("lag", 1), Opt("differences", 1),
+                                              OptB("label_at_later_date", false)));
         case "smoothed_series":
             return SeriesResult(ts.SmoothedSeries(
                 ParseSmoothing(OptS("smoothing", "none")), Opt("period", 1)));
@@ -6358,6 +7417,11 @@ static double TimeSeriesToolboxDispatch(string method, List<double[]> data, Json
             if (converted == null) throw new Exception("the time series cannot be converted between these intervals");
             return SeriesResult(converted);
         }
+        case "aggregate_by_interval":
+            return SeriesResult(ts.AggregateByInterval(
+                ParseInterval(OptS("to_interval", "one_day")),
+                ParseBlock(OptS("block_function", "average")),
+                Opt("min_valid_count", 1)));
         case "summary_statistics":
         {
             var stats = ts.SummaryStatistics();
@@ -6867,6 +7931,7 @@ static double SpectraDispatch(string method, List<double[]> data, JsonElement op
             ? lm.GetInt32() : -1;
         string typeName = options.ValueKind == JsonValueKind.Object && options.TryGetProperty("type", out var t)
             ? t.GetString()! : "correlation";
+        bool centered = OptBool(options, "centered", true);
         var type = typeName switch
         {
             "covariance" => Autocorrelation.Type.Covariance,
@@ -6874,10 +7939,12 @@ static double SpectraDispatch(string method, List<double[]> data, JsonElement op
             "correlation" => Autocorrelation.Type.Correlation,
             _ => throw new Exception($"unknown spectra.autocorrelation type: {typeName}")
         };
-        var acf = Autocorrelation.Function(x, lagMax, type);
+        var acf = Autocorrelation.Function(x, lagMax, type, centered);
         if (acf is null) throw new Exception("spectra.autocorrelation: series too short for the requested lag");
-        int flatIndex = ToolboxSelectIndex(asrt);
-        return acf[flatIndex / 2, flatIndex % 2];
+        int nRows = acf.GetLength(0);
+        var flat = new double[nRows * 2];
+        for (int i = 0; i < nRows; i++) { flat[i * 2] = acf[i, 0]; flat[i * 2 + 1] = acf[i, 1]; }
+        return ToolboxSelectFlat(asrt, flat, nRows, 2);
     }
     if (method == "autocorrelation_ci")
     {
@@ -6887,24 +7954,204 @@ static double SpectraDispatch(string method, List<double[]> data, JsonElement op
         var ci = Autocorrelation.CorrelationConfidenceInterval(sampleSize, interval);
         return ToolboxSelectNamed(asrt, new[] { "lower", "upper" }, ci);
     }
+    if (method == "cross_correlation")
+        return ToolboxSelectFlatNoDims(asrt, Fourier.Correlation(data[0], data[1]));
+    if (method == "convolve")
+        return ToolboxSelectFlatNoDims(asrt, Fourier.Convolve(data[0], data[1]));
+    if (method == "dft" || method == "dft_real" || method == "bluestein_fft")
+    {
+        var copy = (double[])data[0].Clone();
+        bool inverse = OptBool(options, "inverse", false);
+        if (method == "dft") Fourier.FFT(copy, inverse);
+        else if (method == "dft_real") Fourier.RealFFT(copy, inverse);
+        else Fourier.BluesteinFFT(copy, inverse);
+        return ToolboxSelectFlatNoDims(asrt, copy);
+    }
     throw new Exception($"spectra method '{method}' has no dumped oracle case wired in the emitter");
 }
 
-// Mirrors numerics/support/toolbox_runner.hpp's run_statistics arm for the three methods
-// fixtures/toolbox/statistics.json pins (product_moments/l_moments/ranks -- the only statistics
-// methods with no existing special_function pin). summary/running/percentile/running_covariance
-// are exercised by the ctest/testthat/pytest suites directly, not by a dumped C# oracle here.
+static PlottingPositions.PlottingPostionType ParsePlottingPositionToken(string s)
+{
+    string k = new string(s.Where(c => c != '_' && c != '-').ToArray()).ToLowerInvariant();
+    return k switch
+    {
+        "weibull" => PlottingPositions.PlottingPostionType.Weibull,
+        "median" => PlottingPositions.PlottingPostionType.Median,
+        "blom" => PlottingPositions.PlottingPostionType.Blom,
+        "cunnane" => PlottingPositions.PlottingPostionType.Cunnane,
+        "gringorten" => PlottingPositions.PlottingPostionType.Gringorten,
+        "hazen" => PlottingPositions.PlottingPostionType.Hazen,
+        "kaplanmeier" => PlottingPositions.PlottingPostionType.KaplanMeier,
+        _ => throw new Exception($"unknown plotting position '{s}'")
+    };
+}
+
 static double StatisticsDispatch(string method, List<double[]> data, JsonElement options, JsonElement asrt)
 {
+    if (method == "wilson_score_interval")
+    {
+        double successes = ParseNum(options.GetProperty("successes"));
+        double trials = ParseNum(options.GetProperty("trials"));
+        double cl = options.TryGetProperty("confidence_level", out var clEl) ? ParseNum(clEl) : 0.95;
+        var (lo, hi) = Statistics.WilsonScoreInterval(successes, trials, cl);
+        return ToolboxSelectNamed(asrt, new[] { "lower", "upper" }, new[] { lo, hi });
+    }
+
+    bool SortedOption()
+    {
+        if (options.ValueKind == JsonValueKind.Object &&
+            options.TryGetProperty("sorted", out var sEl) && sEl.ValueKind != JsonValueKind.Null)
+            return sEl.GetBoolean();
+        return OptBool(options, "data_is_sorted", false);
+    }
+
     double[] x = data[0];
     if (method == "product_moments")
         return ToolboxSelectNamed(asrt, new[] { "mean", "sd", "skewness", "kurtosis" }, Statistics.ProductMoments(x));
     if (method == "l_moments")
+    {
+        if (options.ValueKind == JsonValueKind.Object &&
+            options.TryGetProperty("nmom", out var nmEl) && nmEl.ValueKind != JsonValueKind.Null)
+        {
+            int nmom = nmEl.GetInt32();
+            var vals = Statistics.LinearMoments(x, nmom);
+            var names = new string[nmom];
+            for (int k = 0; k < nmom; k++)
+                names[k] = k == 0 ? "l1" : (k == 1 ? "l2" : $"t{k + 1}");
+            return ToolboxSelectNamed(asrt, names, vals);
+        }
         return ToolboxSelectNamed(asrt, new[] { "l1", "l2", "t3", "t4" }, Statistics.LinearMoments(x));
+    }
+    if (method == "median")
+        return ToolboxSelectFlatNoDims(asrt, new[] { Statistics.Median(x, SortedOption()) });
+    if (method == "effective_sample_size")
+        return ToolboxSelectFlatNoDims(asrt, new[] { Statistics.EffectiveSampleSize(x) });
     if (method == "ranks")
     {
         RejectDimsSelect(asrt, "statistics.ranks");
-        return Statistics.RanksInPlace(x)[ToolboxSelectIndex(asrt)];
+        return Statistics.RanksInPlace((double[])x.Clone())[ToolboxSelectIndex(asrt)];
+    }
+    if (method == "percentile")
+    {
+        bool sorted = SortedOption();
+        var vals = data[1].Select(p => Statistics.Percentile(x, p, sorted)).ToArray();
+        return ToolboxSelectFlatNoDims(asrt, vals);
+    }
+    if (method == "plotting_position_percentile")
+    {
+        var ppType = ParsePlottingPositionToken(options.GetProperty("plotting_position").GetString()!);
+        bool sorted = SortedOption();
+        double[] vals = data.Count > 2
+            ? Statistics.Percentile(x, data[1], data[2], ppType, sorted)
+            : Statistics.Percentile(x, data[1], ppType, sorted);
+        return ToolboxSelectFlatNoDims(asrt, vals);
+    }
+    if (method == "weighted_plotting_positions")
+    {
+        JsonElement aEl = default;
+        bool hasAlpha = options.ValueKind == JsonValueKind.Object &&
+                        options.TryGetProperty("alpha", out aEl) && aEl.ValueKind != JsonValueKind.Null;
+        double[] vals;
+        if (hasAlpha)
+        {
+            vals = PlottingPositions.Function(x, ParseNum(aEl));
+        }
+        else
+        {
+            var ppType = options.ValueKind == JsonValueKind.Object &&
+                         options.TryGetProperty("plotting_position", out var ppEl) && ppEl.ValueKind != JsonValueKind.Null
+                ? ParsePlottingPositionToken(ppEl.GetString()!)
+                : PlottingPositions.PlottingPostionType.Weibull;
+            vals = PlottingPositions.Function(x, ppType);
+        }
+        return ToolboxSelectFlatNoDims(asrt, vals);
+    }
+    if (method == "column_means" || method == "column_variances" ||
+        method == "column_standard_deviations" || method == "column_percentiles" ||
+        method == "column_linear_moments")
+    {
+        int rows = options.GetProperty("rows").GetInt32();
+        int cols = options.GetProperty("cols").GetInt32();
+        bool includeExcluded = OptBool(options, "include_excluded", false);
+        var mat = new double[rows, cols];
+        for (int i = 0; i < rows; i++)
+            for (int j = 0; j < cols; j++) mat[i, j] = x[i * cols + j];
+
+        double PackColVec(double[] stats, int[] excluded)
+        {
+            if (!includeExcluded) return ToolboxSelectFlatNoDims(asrt, stats);
+            var flat = new double[2 * cols];
+            for (int j = 0; j < cols; j++) { flat[j] = stats[j]; flat[cols + j] = excluded[j]; }
+            return ToolboxSelectFlat(asrt, flat, 2, cols);
+        }
+        double PackColMat(double[,] res, int[] excluded)
+        {
+            int rIn = res.GetLength(0);
+            int rOut = rIn + (includeExcluded ? 1 : 0);
+            var flat = new double[rOut * cols];
+            for (int i = 0; i < rIn; i++)
+                for (int j = 0; j < cols; j++) flat[i * cols + j] = res[i, j];
+            if (includeExcluded)
+                for (int j = 0; j < cols; j++) flat[rIn * cols + j] = excluded[j];
+            return ToolboxSelectFlat(asrt, flat, rOut, cols);
+        }
+
+        if (method == "column_means")
+        {
+            var s = Statistics.ColumnMeans(mat, out int[] ex);
+            return PackColVec(s, ex);
+        }
+        if (method == "column_variances")
+        {
+            var s = Statistics.ColumnVariances(mat, out int[] ex);
+            return PackColVec(s, ex);
+        }
+        if (method == "column_standard_deviations")
+        {
+            var s = Statistics.ColumnStandardDeviations(mat, out int[] ex);
+            return PackColVec(s, ex);
+        }
+        if (method == "column_percentiles")
+        {
+            double[] probs;
+            if (data.Count > 1) probs = data[1];
+            else
+            {
+                var pv = options.GetProperty("p");
+                probs = pv.ValueKind == JsonValueKind.Array
+                    ? pv.EnumerateArray().Select(ParseNum).ToArray()
+                    : new[] { ParseNum(pv) };
+            }
+            double[,] res;
+            int[] ex;
+            if (options.TryGetProperty("plotting_position", out var ppEl) && ppEl.ValueKind != JsonValueKind.Null)
+                res = Statistics.ColumnPercentiles(mat, probs, ParsePlottingPositionToken(ppEl.GetString()!), out ex);
+            else
+                res = Statistics.ColumnPercentiles(mat, probs, out ex);
+            return PackColMat(res, ex);
+        }
+        // column_linear_moments
+        if (options.TryGetProperty("nmom", out var nmEl2) && nmEl2.ValueKind != JsonValueKind.Null &&
+            nmEl2.GetInt32() != 4)
+        {
+            int nmom = nmEl2.GetInt32();
+            var res = new double[nmom, cols];
+            var ex = new int[cols];
+            for (int j = 0; j < cols; j++)
+            {
+                var colVals = new List<double>();
+                for (int i = 0; i < rows; i++)
+                {
+                    if (Tools.IsFinite(mat[i, j])) colVals.Add(mat[i, j]);
+                    else ex[j]++;
+                }
+                var lm = Statistics.LinearMoments(colVals, nmom);
+                for (int r = 0; r < nmom; r++) res[r, j] = lm[r];
+            }
+            return PackColMat(res, ex);
+        }
+        var clm = Statistics.ColumnLinearMoments(mat, out int[] exLm);
+        return PackColMat(clm, exLm);
     }
     double[] y = data.Count > 1 ? data[1] : Array.Empty<double>();
     int GetInt(string key, int fallback) =>
@@ -6918,7 +8165,6 @@ static double StatisticsDispatch(string method, List<double[]> data, JsonElement
         return GlobalSensitivity.PawnMedian(x, y, GetInt("bins", 20));
     if (method == "borgonovo_delta")
         return GlobalSensitivity.BorgonovoDelta(x, y, GetInt("x_bins", 20), GetInt("y_bins", 20));
-    if (method == "percentile") RejectDimsSelect(asrt, "statistics.percentile");
     throw new Exception($"statistics method '{method}' has no dumped oracle case wired in the emitter");
 }
 
@@ -6949,6 +8195,13 @@ static void RejectDimsSelect(JsonElement asrt, string context)
 
 static double ToolboxSelectNamed(JsonElement asrt, string[] names, double[] values)
 {
+    if (asrt.ValueKind == JsonValueKind.Object && asrt.TryGetProperty("select", out var selEl))
+    {
+        string sel = selEl.GetString()!;
+        if (sel == "length") return values.Length;
+        if (sel == "rows" || sel == "columns")
+            throw new Exception($"toolbox select '{sel}' has no dims for named result");
+    }
     if (asrt.ValueKind == JsonValueKind.Object && asrt.TryGetProperty("label", out var lbl))
     {
         string want = lbl.GetString()!;
@@ -6983,15 +8236,40 @@ static double GofDispatch(string method, List<double[]> data, JsonElement option
     if (method == "aic_weights") return GoodnessOfFit.AICWeights(o)[ToolboxSelectIndex(asrt)];
     if (method == "rmse_weights") return GoodnessOfFit.RMSEWeights(o)[ToolboxSelectIndex(asrt)];
 
+    if (method == "column_ks_uniform" || method == "column_ad_uniform")
+    {
+        int rows = options.GetProperty("rows").GetInt32();
+        int cols = options.GetProperty("cols").GetInt32();
+        var mat = new double[rows, cols];
+        for (int i = 0; i < rows; i++)
+            for (int j = 0; j < cols; j++) mat[i, j] = o[i * cols + j];
+        double[] res = method == "column_ks_uniform"
+            ? GoodnessOfFit.ColumnKolmogorovSmirnovUniform(mat)
+            : GoodnessOfFit.ColumnAndersonDarlingUniform(mat);
+        return ToolboxSelectFlatNoDims(asrt, res);
+    }
+
     if (method == "ks" || method == "ad" || method == "chi_squared" || method == "rmse_dist")
     {
+        var model = BuildSpecDistribution(options.GetProperty("model"));
+        if (method == "ks" || method == "ad")
+        {
+            bool dataIsSorted = OptBool(options, "data_is_sorted", false);
+            return method == "ks"
+                ? GoodnessOfFit.KolmogorovSmirnov(o, model, dataIsSorted)
+                : GoodnessOfFit.AndersonDarling(o, model, dataIsSorted);
+        }
+        if (method == "rmse_dist" && data.Count > 1)
+        {
+            var order = Enumerable.Range(0, o.Length).OrderBy(i => o[i]).ToArray();
+            var sortedObs = order.Select(i => o[i]).ToArray();
+            var sortedPp = order.Select(i => m[i]).ToArray();
+            return GoodnessOfFit.RMSE(sortedObs, sortedPp, model);
+        }
         var obs = (double[])o.Clone();
         Array.Sort(obs);
-        var model = BuildSpecDistribution(options.GetProperty("model"));
-        if (method == "ks") return GoodnessOfFit.KolmogorovSmirnov(obs, model);
-        if (method == "ad") return GoodnessOfFit.AndersonDarling(obs, model);
         if (method == "chi_squared") return GoodnessOfFit.ChiSquared(obs, model);
-        return data.Count > 1 ? GoodnessOfFit.RMSE(obs, m, model) : GoodnessOfFit.RMSE(obs, model);
+        return GoodnessOfFit.RMSE(obs, model);
     }
 
     if (method == "classification")
@@ -7350,6 +8628,22 @@ foreach (var file in Directory.EnumerateFiles(fixturesDir, "*.json", SearchOptio
             {
                 string am = asrt.GetProperty("method").GetString()!;
                 string where = $"optimizer/{caseName}/{am}";
+                if (dump)
+                {
+                    var dumpArgs = asrt.TryGetProperty("args", out var aEl)
+                        ? aEl.EnumerateArray().ToArray() : Array.Empty<JsonElement>();
+                    DumpLine("optimizer", caseName, am, dumpArgs, () => am switch
+                    {
+                        "value" => (object)value,
+                        "parameter" => (object)parameters[asrt.GetProperty("args")[0].GetInt32()],
+                        "iterations" => (object)optimizer.Iterations,
+                        "function_evaluations" => (object)optimizer.FunctionEvaluations,
+                        "multiplier" => (object)OptimizerMultiplier(optimizer, asrt.GetProperty("args")),
+                        "status" => (object)status,
+                        _ => throw new Exception($"unknown optimizer fixture assertion method: {am}")
+                    });
+                    continue;
+                }
                 if (am == "status")
                 {
                     string expected = asrt.GetProperty("expected").GetString()!;
@@ -7662,7 +8956,22 @@ foreach (var file in Directory.EnumerateFiles(fixturesDir, "*.json", SearchOptio
                 {
                     var agk = new Numerics.Mathematics.Integration.AdaptiveGaussKronrod(
                         f, Opt("lower", 0d), Opt("upper", 0d));
+                    if (options.ValueKind == JsonValueKind.Object &&
+                        options.TryGetProperty("agk_method", out var amEl) &&
+                        amEl.ValueKind != JsonValueKind.Null)
+                    {
+                        string am = amEl.GetString()!;
+                        agk.Method = am switch
+                        {
+                            "local_bisection" or "recursive" =>
+                                Numerics.Mathematics.Integration.AdaptiveGaussKronrodMethod.LocalBisection,
+                            "qags" => Numerics.Mathematics.Integration.AdaptiveGaussKronrodMethod.Qags,
+                            _ => throw new Exception($"math/quadrature (gauss_kronrod): unknown agk_method '{am}'")
+                        };
+                    }
                     ApplyTolerances(agk);
+                    if (Has("min_depth")) agk.MinDepth = (int)Opt("min_depth", 0d);
+                    if (Has("max_depth")) agk.MaxDepth = (int)Opt("max_depth", 100d);
                     agk.Integrate();
                     values = [agk.Result, agk.FunctionEvaluations, agk.StandardError];
                     dims = [];

@@ -1,0 +1,475 @@
+{
+  "kind": "toolbox",
+  "group": "dynamic",
+  "source": "Numerics/Mathematics/Optimization/{Dynamic/Knapsack.cs,MultiObjective/ParetoFront.cs}; curated via oracle_emitter --dump against Numerics v2.3.0.",
+  "datasets": {
+    "pareto_pts_2d": [
+      1.0,
+      5.0,
+      2.0,
+      3.0,
+      4.0,
+      2.0,
+      3.0,
+      4.0,
+      5.0,
+      1.0,
+      4.5,
+      3.5
+    ],
+    "pareto_pts_3d": [
+      1.0,
+      4.0,
+      3.0,
+      2.0,
+      2.0,
+      2.0,
+      3.0,
+      1.0,
+      4.0,
+      2.5,
+      3.0,
+      3.5,
+      4.0,
+      3.0,
+      1.0
+    ]
+  },
+  "cases": [
+    {
+      "name": "knapsack_01_basic",
+      "data": [
+        [
+          2,
+          3,
+          4,
+          5,
+          9
+        ],
+        [
+          3.0,
+          4.0,
+          5.0,
+          8.0,
+          10.0
+        ]
+      ],
+      "options": {
+        "capacity": 10
+      },
+      "assertions": [
+        {
+          "method": "knapsack_01",
+          "expected": 15,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "max_value"
+        },
+        {
+          "method": "knapsack_01",
+          "expected": 4,
+          "mode": "equal",
+          "select": "length"
+        },
+        {
+          "method": "knapsack_01",
+          "expected": 0,
+          "mode": "equal",
+          "label": "item_0"
+        },
+        {
+          "method": "knapsack_01",
+          "expected": 1,
+          "mode": "equal",
+          "label": "item_1"
+        },
+        {
+          "method": "knapsack_01",
+          "expected": 3,
+          "mode": "equal",
+          "label": "item_2"
+        }
+      ]
+    },
+    {
+      "name": "knapsack_multi_2d",
+      "data": [
+        [
+          2,
+          1,
+          3,
+          4,
+          4,
+          2,
+          5,
+          3,
+          1,
+          2
+        ],
+        [
+          6.0,
+          10.0,
+          12.0,
+          13.0,
+          4.0
+        ]
+      ],
+      "options": {
+        "capacities": [
+          8,
+          6
+        ],
+        "rows": 5,
+        "cols": 2
+      },
+      "assertions": [
+        {
+          "method": "knapsack_multi",
+          "expected": 23,
+          "mode": "abs",
+          "tol": 1e-12,
+          "label": "max_value"
+        },
+        {
+          "method": "knapsack_multi",
+          "expected": 4,
+          "mode": "equal",
+          "select": "length"
+        },
+        {
+          "method": "knapsack_multi",
+          "expected": 0,
+          "mode": "equal",
+          "label": "item_0"
+        },
+        {
+          "method": "knapsack_multi",
+          "expected": 3,
+          "mode": "equal",
+          "label": "item_1"
+        }
+      ]
+    },
+    {
+      "name": "pareto_dominates_minimize",
+      "data": [
+        [
+          1.0,
+          2.0
+        ],
+        [
+          1.0,
+          3.0
+        ]
+      ],
+      "options": {
+        "minimize": true
+      },
+      "assertions": [
+        {
+          "method": "pareto_dominates",
+          "expected": 1,
+          "mode": "equal",
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "pareto_dominates_maximize",
+      "data": [
+        [
+          1.0,
+          2.0
+        ],
+        [
+          1.0,
+          3.0
+        ]
+      ],
+      "options": {
+        "minimize": false
+      },
+      "assertions": [
+        {
+          "method": "pareto_dominates",
+          "expected": 0,
+          "mode": "equal",
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "pareto_dominates_mixed_directions",
+      "data": [
+        [
+          1.0,
+          5.0
+        ],
+        [
+          2.0,
+          4.0
+        ]
+      ],
+      "options": {
+        "minimize": [
+          true,
+          false
+        ]
+      },
+      "assertions": [
+        {
+          "method": "pareto_dominates",
+          "expected": 1,
+          "mode": "equal",
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "pareto_2d_minimize",
+      "data": [
+        "pareto_pts_2d",
+        [
+          6.0,
+          6.0
+        ]
+      ],
+      "options": {
+        "rows": 6,
+        "cols": 2,
+        "minimize": true
+      },
+      "assertions": [
+        {
+          "method": "pareto_front",
+          "expected": 4,
+          "mode": "equal",
+          "select": "length"
+        },
+        {
+          "method": "pareto_front",
+          "expected": 0,
+          "mode": "equal",
+          "index": 0
+        },
+        {
+          "method": "pareto_front",
+          "expected": 1,
+          "mode": "equal",
+          "index": 1
+        },
+        {
+          "method": "pareto_front",
+          "expected": 2,
+          "mode": "equal",
+          "index": 2
+        },
+        {
+          "method": "pareto_front",
+          "expected": 4,
+          "mode": "equal",
+          "index": 3
+        },
+        {
+          "method": "pareto_non_dominated_sort",
+          "expected": 0,
+          "mode": "equal",
+          "index": 0
+        },
+        {
+          "method": "pareto_non_dominated_sort",
+          "expected": 1,
+          "mode": "equal",
+          "index": 3
+        },
+        {
+          "method": "pareto_non_dominated_sort",
+          "expected": 1,
+          "mode": "equal",
+          "index": 5
+        },
+        {
+          "method": "pareto_hypervolume",
+          "expected": 16,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "pareto_2d_maximize",
+      "data": [
+        "pareto_pts_2d",
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "options": {
+        "rows": 6,
+        "cols": 2,
+        "minimize": false
+      },
+      "assertions": [
+        {
+          "method": "pareto_front",
+          "expected": 4,
+          "mode": "equal",
+          "select": "length"
+        },
+        {
+          "method": "pareto_front",
+          "expected": 0,
+          "mode": "equal",
+          "index": 0
+        },
+        {
+          "method": "pareto_front",
+          "expected": 3,
+          "mode": "equal",
+          "index": 1
+        },
+        {
+          "method": "pareto_non_dominated_sort",
+          "expected": 0,
+          "mode": "equal",
+          "index": 0
+        },
+        {
+          "method": "pareto_non_dominated_sort",
+          "expected": 1,
+          "mode": "equal",
+          "index": 1
+        },
+        {
+          "method": "pareto_hypervolume",
+          "expected": 18.75,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "pareto_crowding_distance_subset",
+      "data": [
+        "pareto_pts_2d",
+        [
+          0,
+          1,
+          2,
+          4
+        ]
+      ],
+      "options": {
+        "rows": 6,
+        "cols": 2,
+        "minimize": true
+      },
+      "assertions": [
+        {
+          "method": "pareto_crowding_distance",
+          "expected": "inf",
+          "mode": "equal",
+          "index": 0
+        },
+        {
+          "method": "pareto_crowding_distance",
+          "expected": 1.5,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 1
+        },
+        {
+          "method": "pareto_crowding_distance",
+          "expected": 1.25,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 2
+        },
+        {
+          "method": "pareto_crowding_distance",
+          "expected": "inf",
+          "mode": "equal",
+          "index": 3
+        }
+      ]
+    },
+    {
+      "name": "pareto_3d_hypervolume",
+      "data": [
+        "pareto_pts_3d",
+        [
+          5.0,
+          5.0,
+          5.0
+        ]
+      ],
+      "options": {
+        "rows": 5,
+        "cols": 3,
+        "minimize": true
+      },
+      "assertions": [
+        {
+          "method": "pareto_front",
+          "expected": 4,
+          "mode": "equal",
+          "select": "length"
+        },
+        {
+          "method": "pareto_hypervolume",
+          "expected": 33,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    },
+    {
+      "name": "pareto_gd_and_igd",
+      "data": [
+        [
+          1.2,
+          4.1,
+          2.3,
+          2.8,
+          4.2,
+          1.3
+        ],
+        [
+          1.0,
+          4.0,
+          2.0,
+          3.0,
+          3.0,
+          2.0,
+          4.0,
+          1.0
+        ]
+      ],
+      "options": {
+        "rows": 3,
+        "ref_rows": 4,
+        "cols": 2
+      },
+      "assertions": [
+        {
+          "method": "pareto_gd",
+          "expected": 0.3149056842809256,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        },
+        {
+          "method": "pareto_igd",
+          "expected": 0.5019329085290604,
+          "mode": "abs",
+          "tol": 1e-12,
+          "index": 0
+        }
+      ]
+    }
+  ]
+}

@@ -98,7 +98,8 @@ A list with, per statistic, \code{estimate} (the statistic of \code{parameters},
 average), \code{lower}, \code{upper}, \code{standard_error}, \code{mean} (the mean over valid replicates, so
 \code{mean - estimate} is the bias estimate) and \code{valid_count}; the same first three for the fitted
 parameters as \code{parameter_estimate}, \code{parameter_lower} and \code{parameter_upper}; and
-\code{replicates}, \code{failed_replicates}, \code{alpha}, \code{ci_method} and \code{run_type}. A pivotal run adds
+\code{replicates}, \code{failed_replicates}, \code{failed_attempts}, \code{alpha}, \code{ci_method} and \code{run_type}.
+A pivotal run adds
 \code{pivotal_diagnostics} (a list of the six replicate counts) and the raw block: \code{raw_estimate},
 \code{raw_lower}, \code{raw_upper}, \code{raw_standard_error}, \code{raw_mean}, \code{raw_valid_count},
 \code{raw_parameter_estimate}, \code{raw_parameter_lower} and \code{raw_parameter_upper}.
