@@ -125,11 +125,13 @@ void tie_and_float_contracts() {
     CHECK_EQ(first[0][0], 1.0f);
     CHECK_EQ(second[0][0], 2.0f);
 
+    // v2.3.0 accumulates edge weights in double before casting to float in ResultTable
+    // (verified bit-exact against .NET Numerics v2.3.0: 0x3F800000 and 0x3F666667).
     std::vector<Edge> chain;
     for (int i = 0; i < 10; ++i) chain.emplace_back(i, i + 1, 0.1f, i);
     auto table = dijkstra::solve(chain, 10, 11);
-    CHECK_EQ(table[0][2], 1.0000001192092896f);
-    CHECK_EQ(table[1][2], 0.90000009536743164f);
+    CHECK_EQ(table[0][2], 1.0f);
+    CHECK_EQ(table[1][2], 0.900000036f);
 }
 
 void path_reconstruction() {
@@ -188,11 +190,19 @@ void validation_contracts() {
     CHECK_THROWS(dijkstra::solve({Edge{0, 1, 1.0f, -1}}, 0, 2));
     CHECK_THROWS(dijkstra::solve_nearest(edges, {}, 3));
 
-    std::vector<Edge> special{{0, 1, -1.0f, 0},
-                              {1, 2, std::numeric_limits<float>::infinity(), 1},
+    // v2.3.0 Test_ShortestPath.cs: negative edge weights throw out_of_range at entry, whereas
+    // -0.0f, +inf, and NaN weights are accepted (with +inf impassable and NaN never relaxing).
+    CHECK_THROWS_MSG(dijkstra::solve({Edge{0, 1, -1.0f, 0}}, 1, 2),
+                     "The weight of the edge at position 0 must be non-negative.");
+
+    auto neg_zero = dijkstra::solve({Edge{0, 1, -0.0f, 0}}, 1, 2);
+    CHECK_EQ(neg_zero[0][2], 0.0f);
+
+    std::vector<Edge> special{{1, 2, std::numeric_limits<float>::infinity(), 1},
                               {0, 2, std::numeric_limits<float>::quiet_NaN(), 2}};
     auto table = dijkstra::solve(special, 2, 3);
-    CHECK_TRUE(std::isinf(table[0][2]));
+    CHECK_TRUE(std::isinf(table[0][2]) && table[0][2] > 0.0f);
+    CHECK_TRUE(std::isinf(table[1][2]) && table[1][2] > 0.0f);
 }
 
 void network_solve_contracts() {

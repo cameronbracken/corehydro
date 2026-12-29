@@ -10,7 +10,7 @@
         { "method": "mean",     "args": [],      "expected": 0.5,  "mode": "equal" },
         { "method": "median",   "args": [],      "expected": 0.5,  "mode": "equal" },
         { "method": "mode",     "args": [],      "expected": 0.5,  "mode": "equal" },
-        { "method": "sd",       "args": [],      "expected": "nan", "mode": "equal" },
+        { "method": "sd",       "args": [],      "expected": 0.0,  "mode": "equal" },
         { "method": "skewness", "args": [],      "expected": "nan", "mode": "equal" },
         { "method": "kurtosis", "args": [],      "expected": "nan", "mode": "equal" },
         { "method": "minimum",  "args": [],      "expected": 0.5,  "mode": "equal" },

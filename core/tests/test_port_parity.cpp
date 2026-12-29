@@ -164,11 +164,16 @@ void test_nan_propagation() {
     auto cm = exp_dist.conditional_moments(kNaN, 5.0);
     for (double m : cm) CHECK(std::isnan(m));
 
-    // MGBT with NaN does not turn NaN into 1e-88 (fake extreme low outlier)
+    // v2.3.0 parity with C# MultipleGrubbsBeckTest: AGK fails fast on a NaN integrand
+    // (pvaluew[0] = NaN), so Step 2/3 skips i=1 and breaks at i=2, counting the NaN itself as
+    // 1 low outlier; a NaN-free copy still returns 0.
     std::vector<double> floods{100.0, 110.0, 120.0, 130.0, 140.0, 150.0,
                                160.0, 170.0, 180.0, 190.0, 200.0, kNaN};
     int lo = corehydro::numerics::data::MultipleGrubbsBeckTest::function(floods);
-    CHECK(lo == 0);
+    CHECK(lo == 1);
+    std::vector<double> floods_clean{100.0, 110.0, 120.0, 130.0, 140.0, 150.0,
+                                     160.0, 170.0, 180.0, 190.0, 200.0};
+    CHECK(corehydro::numerics::data::MultipleGrubbsBeckTest::function(floods_clean) == 0);
 
     // NaiveBayes NaN propagation in variance clamp (>= 10 training points required)
     using namespace corehydro::numerics::machine_learning;

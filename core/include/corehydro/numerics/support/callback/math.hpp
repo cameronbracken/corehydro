@@ -718,7 +718,7 @@ inline CallbackResult run_math(const std::string& method, const JsonValue& o,
         integration::IntegrationStatus status = integration::IntegrationStatus::None;
         try {
             if (qmethod == "monte_carlo") {
-                integration::MonteCarloIntegration mc(fx, dimensions, min_v, max_v);
+                integration::MonteCarloIntegration mc(fx, dimensions, min_v, max_v, sobol_path);
                 if (o.contains("seed"))
                     mc.random = bfsampling::MersenneTwister(
                         static_cast<std::uint32_t>(o.at("seed").as_int()));

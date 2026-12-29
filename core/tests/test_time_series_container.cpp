@@ -68,17 +68,20 @@ void test_construction() {
     TimeSeries ts5(TimeInterval::OneYear, DateTime(2023, 1, 1),
                    std::vector<double>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
 
-    // corehydro supplement, cross-checked against the real library: the C# only checks that
-    // these construct, which would pass on a container that produced the wrong number of
-    // ordinates. The date-range constructors add the start ordinate FIRST and then walk while the
-    // last index is BELOW the end date, so a yearly series over 2023 holds 2023-01-01 and
-    // 2024-01-01 -- two ordinates, the second past the requested end date.
-    CHECK_EQ(ts3.count(), 2);
+    // corehydro supplement, cross-checked against the real library: in v2.3.0 the date-range
+    // constructors stop at the last stepped date on or before end_date rather than overshooting,
+    // so a yearly series over [2023-01-01, 2023-12-31] holds only 2023-01-01 (count == 1), while
+    // [2023-01-01, 2024-01-01] holds 2023-01-01 and 2024-01-01 (count == 2).
+    CHECK_EQ(ts3.count(), 1);
+    CHECK_TRUE(ts3[0].index() == DateTime(2023, 1, 1));
     CHECK_TRUE(std::isnan(ts3[0].value()));
-    CHECK_TRUE(ts3[1].index() == DateTime(2024, 1, 1));
-    CHECK_EQ(ts4.count(), 2);
+    CHECK_EQ(ts4.count(), 1);
+    CHECK_TRUE(ts4[0].index() == DateTime(2023, 1, 1));
     CHECK_NEAR(ts4[0].value(), 5.0, 0.0);
-    CHECK_NEAR(ts4[1].value(), 5.0, 0.0);
+    TimeSeries ts4_two(TimeInterval::OneYear, DateTime(2023, 1, 1), DateTime(2024, 1, 1), 5);
+    CHECK_EQ(ts4_two.count(), 2);
+    CHECK_TRUE(ts4_two[1].index() == DateTime(2024, 1, 1));
+    CHECK_NEAR(ts4_two[1].value(), 5.0, 0.0);
     CHECK_EQ(ts5.count(), 12);
     CHECK_TRUE(ts5[11].index() == DateTime(2034, 1, 1));
 

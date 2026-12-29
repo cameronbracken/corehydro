@@ -1,7 +1,7 @@
 {
   "target": "MaximumLikelihood",
   "kind": "model_estimation",
-  "source": "RMC-BestFit/src/RMC.BestFit/Estimation/MaximumLikelihood.cs @ fc28c0c -- EXACT EMITTER ORACLES (Task B12). B7 un-gated BFGS/Powell/MultilevelSingleLinkage in the MLE/MAP optimizer switch and B11 exposed them in the fixture optimizer parser against SELF-COMPUTED smoke values; B12 replaces every value with the exact C# oracle dumped from the real RMC.BestFit MaximumLikelihood (tools/oracle_emitter) and reproduced by tools/verify_oracles.py. These three cases fit a Normal by MLE selecting each optimizer over the Phase 4 annual_peaks 10-value dataset. The C++/R/Python cores reproduce every value bit-close (~1e-16) to the real library, INCLUDING the seeded MultilevelSingleLinkage multistart -- confirming the hard invariant that C# MersenneTwister(12345) reproduces bit-identically in the C++ port (no stream divergence). Tolerances follow fixtures/README.md's optimizer-dependent-quantity policy: parameter/max_log_likelihood/aic at rel 1e-8.",
+  "source": "RMC-BestFit/src/RMC.BestFit/Estimation/MaximumLikelihood.cs @ fc28c0c over Numerics v2.3.0 (@ f97fb00) -- EXACT EMITTER ORACLES (Task B12, refreshed for Numerics v2.3.0 @ f97fb00). B7 un-gated BFGS/Powell/MultilevelSingleLinkage in the MLE/MAP optimizer switch and B11 exposed them in the fixture optimizer parser against SELF-COMPUTED smoke values; B12 replaces every value with the exact C# oracle dumped from the real RMC.BestFit MaximumLikelihood (tools/oracle_emitter) and reproduced by tools/verify_oracles.py. These three cases fit a Normal by MLE selecting each optimizer over the Phase 4 annual_peaks 10-value dataset. Under -ffp-contract=off, the C++ core reproduces every value to < 1e-12 relative against the real library, INCLUDING the seeded MultilevelSingleLinkage multistart -- confirming the hard invariant that C# MersenneTwister(12345) reproduces bit-identically in the C++ port (no stream divergence). Under default FMA contraction (Apple clang arm64), Powell's inner BrentSearch lands at sigma = 5059.3438947867044 (6.55e-9 relative from .NET's 5059.3438616410131), still inside the file's rel 1e-8 tolerance. Tolerances follow fixtures/README.md's optimizer-dependent-quantity policy: parameter/max_log_likelihood/aic at rel 1e-8.",
   "datasets": {
     "annual_peaks": [12500, 15300, 9870, 21000, 18400, 11200, 26800, 14100, 19500, 11600]
   },
@@ -27,7 +27,7 @@
       },
       "assertions": [
         { "method": "parameter", "args": [0], "expected": 16026.999999749589, "mode": "rel", "tol": 1e-8 },
-        { "method": "parameter", "args": [1], "expected": 5059.343940439784, "mode": "rel", "tol": 1e-8 },
+        { "method": "parameter", "args": [1], "expected": 5059.3438616410131, "mode": "rel", "tol": 1e-8 },
         { "method": "max_log_likelihood", "args": [], "expected": -99.47930628937465, "mode": "rel", "tol": 1e-8 },
         { "method": "aic", "args": [], "expected": 202.9586125787493, "mode": "rel", "tol": 1e-8 }
       ]
@@ -39,8 +39,8 @@
         "optimizer": "MultilevelSingleLinkage"
       },
       "assertions": [
-        { "method": "parameter", "args": [0], "expected": 16027.657719238821, "mode": "rel", "tol": 1e-8 },
-        { "method": "parameter", "args": [1], "expected": 5059.333989431876, "mode": "rel", "tol": 1e-8 },
+        { "method": "parameter", "args": [0], "expected": 16026.475485424231, "mode": "rel", "tol": 1e-8 },
+        { "method": "parameter", "args": [1], "expected": 5058.9475946859575, "mode": "rel", "tol": 1e-8 },
         { "method": "max_log_likelihood", "args": [], "expected": -99.47930637391478, "mode": "rel", "tol": 1e-8 },
         { "method": "aic", "args": [], "expected": 202.95861274782956, "mode": "rel", "tol": 1e-8 }
       ]

@@ -746,9 +746,10 @@
         {
           "method": "theta",
           "args": [],
-          "expected": 2.031034,
+          "expected": 2.0311984663549505,
           "mode": "abs",
-          "tol": 0.0001
+          "tol": 0.0001,
+          "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"
         }
       ]
     },
@@ -901,10 +902,10 @@
             0,
             1
           ],
-          "expected": 0.03318358450810758,
+          "expected": 0.033183585997314864,
           "mode": "abs",
           "tol": 1e-12,
-          "source": "curated via oracle_emitter --dump"
+          "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"
         },
         {
           "method": "random_value",
@@ -914,10 +915,10 @@
             4,
             1
           ],
-          "expected": 0.481091018160018,
+          "expected": 0.48109101795721332,
           "mode": "abs",
           "tol": 1e-12,
-          "source": "curated via oracle_emitter --dump"
+          "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"
         }
       ]
     },

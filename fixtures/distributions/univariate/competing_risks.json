@@ -245,7 +245,7 @@
         "minimum_of_random_variables": true
       },
       "assertions": [
-        { "method": "mode",           "args": [], "expected": 97.38075467325922, "mode": "abs", "tol": 1e-9, "source": "curated via oracle_emitter --dump" },
+        { "method": "mode",           "args": [], "expected": 97.380754704331281, "mode": "abs", "tol": 1e-9, "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)" },
         { "method": "log_likelihood", "args": [85.0, 95.0, 100.0, 105.0, 115.0], "expected": -18.944771162131772, "mode": "rel", "tol": 1e-10, "source": "curated via oracle_emitter --dump" },
         { "method": "random_value",   "args": [5, 42, 0], "expected": 96.80147607403502, "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump" },
         { "method": "random_value",   "args": [5, 42, 1], "expected": 96.46471052862614, "mode": "abs", "tol": 1e-12, "source": "curated via oracle_emitter --dump" },

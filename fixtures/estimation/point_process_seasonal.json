@@ -1,7 +1,7 @@
 {
   "target": "Simulation",
   "kind": "model_estimation",
-  "source": "RMC-BestFit/src/RMC.BestFit/Models/UnivariateDistribution/PointProcessModel.cs @ 0d478ef (v2.0.1: positional GetBlockDay seasonal SetAMSData + Madsen Poisson-GPA simulation). The dated exact series is upstream's own CreateSeasonalPOTDataFrame shape from src/RMC.BestFit.Tests/Univariate/PointProcessModelTests.cs, extended from ten years to fifteen; the seeded draw values are curated with verify_oracles.py against the real library.",
+  "source": "RMC-BestFit/src/RMC.BestFit/Models/UnivariateDistribution/PointProcessModel.cs @ 0d478ef over Numerics v2.3.0 (@ f97fb00) (v2.0.1: positional GetBlockDay seasonal SetAMSData + Madsen Poisson-GPA simulation). The dated exact series is upstream's own CreateSeasonalPOTDataFrame shape from src/RMC.BestFit.Tests/Univariate/PointProcessModelTests.cs, extended from ten years to fifteen; the seeded draw values are curated with verify_oracles.py against the real library.",
   "reference": "This file exists to pin the CONSEQUENCE of the un-gate rather than an intermediate. Through P5 the seasonal branch was a silent no-op, so the AMS frame stayed empty, the two seasonal GEV marginals were left NaN-parameterized, and Validate() reported missing seasonal data. Every assertion here would have failed then: the model validates, and a seeded draw off its two-season competing-risks distribution is a finite number the C# reproduces. The Simulation target is used rather than MaximumLikelihood because an eight-parameter seasonal fit on thirty synthetic observations is not a convergence test (the same reason plotting_position.json uses it), and the seasonal path is reachable under any target.",
   "datasets": {},
   "cases": [
@@ -156,40 +156,40 @@
           "args": [
             0
           ],
-          "expected": 1551.8091191307524,
+          "expected": 1551.5993189858432,
           "mode": "rel",
           "tol": 1e-08,
-          "source": "curated against RMC-BestFit v2.0.1 real library (seasonal Madsen Poisson-GPA simulation)"
+          "source": "curated against RMC-BestFit v2.0.1 over Numerics v2.3.0 (@ f97fb00) real library (seasonal Madsen Poisson-GPA simulation)"
         },
         {
           "method": "simulated_value",
           "args": [
             1
           ],
-          "expected": 1644.9440281732182,
+          "expected": 1644.6146408351485,
           "mode": "rel",
           "tol": 1e-08,
-          "source": "curated against RMC-BestFit v2.0.1 real library"
+          "source": "curated against RMC-BestFit v2.0.1 over Numerics v2.3.0 (@ f97fb00) real library"
         },
         {
           "method": "simulated_value",
           "args": [
             2
           ],
-          "expected": 2155.0433921831445,
+          "expected": 2154.1911601116849,
           "mode": "rel",
           "tol": 1e-08,
-          "source": "curated against RMC-BestFit v2.0.1 real library"
+          "source": "curated against RMC-BestFit v2.0.1 over Numerics v2.3.0 (@ f97fb00) real library"
         },
         {
           "method": "simulated_value",
           "args": [
             3
           ],
-          "expected": 3782.3352023264165,
+          "expected": 3781.7702401897741,
           "mode": "rel",
           "tol": 1e-08,
-          "source": "curated against RMC-BestFit v2.0.1 real library"
+          "source": "curated against RMC-BestFit v2.0.1 over Numerics v2.3.0 (@ f97fb00) real library"
         }
       ]
     }

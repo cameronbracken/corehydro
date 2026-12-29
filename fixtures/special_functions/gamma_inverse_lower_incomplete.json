@@ -2,7 +2,7 @@
   "kind": "special_function",
   "target": "Gamma.inverse_lower_incomplete",
   "source": "Numerics/Mathematics/Special Functions/Gamma.cs",
-  "reference": "Numerics @ a2c4dbf; Gamma.InverseLowerIncomplete — delegates to Gamma.Inverse(a, 1-y). Oracle values from Test_Gamma.cs Test_InverseLowerIncomplete + dotnet run.",
+  "reference": "Numerics v2.3.0 (@ f97fb00); Gamma.InverseLowerIncomplete — delegates to Gamma.Inverse(a, 1-y). Oracle values from Test_Gamma.cs Test_InverseLowerIncomplete + dotnet run.",
   "cases": [
     {
       "name": "inv_lower_a1_y01",
@@ -67,22 +67,22 @@
     {
       "name": "inv_lower_a1_y0_boundary",
       "args": [1.0, 0.0],
-      "assertions": [ { "method": "value", "expected": 1.474514954580286e-17, "mode": "abs", "tol": 1e-24 } ]
+      "assertions": [ { "method": "value", "expected": 0.0, "mode": "abs", "tol": 1e-24 } ]
     },
     {
       "name": "inv_lower_a1_y1_boundary",
       "args": [1.0, 1.0],
-      "assertions": [ { "method": "value", "expected": 8.9884656743115785e+307, "mode": "rel", "tol": 1e-6 } ]
+      "assertions": [ { "method": "value", "expected": "inf", "mode": "equal" } ]
     },
     {
       "name": "inv_lower_a2_y0_boundary",
       "args": [2.0, 0.0],
-      "assertions": [ { "method": "value", "expected": 1.9790604710578918e-09, "mode": "abs", "tol": 1e-15 } ]
+      "assertions": [ { "method": "value", "expected": 0.0, "mode": "abs", "tol": 1e-15 } ]
     },
     {
       "name": "inv_lower_a2_y1_boundary",
       "args": [2.0, 1.0],
-      "assertions": [ { "method": "value", "expected": 8.9884656743115785e+307, "mode": "rel", "tol": 1e-6 } ]
+      "assertions": [ { "method": "value", "expected": "inf", "mode": "equal" } ]
     }
   ]
 }

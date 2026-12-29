@@ -31,7 +31,7 @@
         { "method": "mean",     "args": [], "expected": 105.77215664901533, "mode": "abs", "tol": 1e-4 },
         { "method": "median",   "args": [], "expected": 103.6651292058166, "mode": "abs", "tol": 1e-5 },
         { "method": "sd",       "args": [], "expected": 12.82549830161864, "mode": "abs", "tol": 1e-4 },
-        { "method": "skewness", "args": [], "expected": 1.1396, "mode": "equal" },
+        { "method": "skewness", "args": [], "expected": 1.1395470994046486, "mode": "equal" },
         { "method": "kurtosis", "args": [], "expected": 5.4, "mode": "equal" },
         { "method": "minimum",  "args": [], "expected": "-inf", "mode": "equal" },
         { "method": "maximum",  "args": [], "expected": "inf", "mode": "equal" },

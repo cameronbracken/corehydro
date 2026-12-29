@@ -2,12 +2,12 @@
   "kind": "special_function",
   "target": "Gamma.upper_incomplete",
   "source": "Numerics/Mathematics/Special Functions/Gamma.cs",
-  "reference": "Numerics @ a2c4dbf; Gamma.UpperIncomplete. Oracle values from Test_Gamma.cs Test_UpperIncomplete + dotnet run. Uses continued-fraction when x>=1 and x>=a; delegates to lower otherwise.",
+  "reference": "Numerics v2.3.0 (@ f97fb00); Gamma.UpperIncomplete. Oracle values from Test_Gamma.cs Test_UpperIncomplete + dotnet run. Uses continued-fraction when x>=1 and x>=a; delegates to lower otherwise.",
   "cases": [
     {
       "name": "upper_inc_a0_x2_boundary",
       "args": [0.0, 2.0],
-      "assertions": [ { "method": "value", "expected": 1.0, "mode": "equal" } ]
+      "assertions": [ { "method": "value", "expected": 0.0, "mode": "equal" } ]
     },
     {
       "name": "upper_inc_a025_x2",

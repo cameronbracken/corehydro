@@ -48,7 +48,9 @@ void test_tools_log1p_and_log_sum_exp() {
 
     std::vector<double> vals = {1000.0, 1000.0, 1000.0};
     CHECK_NEAR(num::log_sum_exp(vals), 1000.0 + std::log(3.0), 1e-12);
-    CHECK_TRUE(std::isnan(num::log_sum_exp(std::vector<double>{})));
+    // v2.3.0 Tools.LogSumExp({}) returns -inf (log(0)) rather than NaN.
+    const double empty_lse = num::log_sum_exp(std::vector<double>{});
+    CHECK_TRUE(std::isinf(empty_lse) && empty_lse < 0.0);
 }
 
 void test_brent_bracket() {

@@ -98,6 +98,7 @@ void mc_gsl() {
     mc.random = MersenneTwister(12345);
     mc.min_iterations = 1000;
     mc.max_iterations = 100000000;
+    mc.max_function_evaluations = 100000000;
     mc.absolute_tolerance = 1E-8;
     mc.relative_tolerance = 1E-4;
     mc.integrate();

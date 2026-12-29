@@ -421,7 +421,7 @@
     },
     {
       "name": "normal_short_exact",
-      "note": "The three output-phase MAP assertions are intentionally omitted. With floating-point contraction disabled, the C++ port reproduces the Numerics v2.2.0 values at 1e-9; package builds use their platform defaults, where one contracted operation changes the recursive trajectory and moves the MAP values by up to 6.4e-8 relative. The first three draws, their fitness values, diagnostics, and direct NUTS tests remain asserted; see fixtures/README.md.",
+      "note": "The three output-phase MAP assertions and chain 1 acceptance_rate[1] are intentionally omitted. With floating-point contraction disabled (-ffp-contract=off), the C++ port reproduces the Numerics v2.3.0 (@ f97fb00) values (including acceptance_rate[1] = 0.23287779382933038 bit-identically); package builds use their platform defaults, where contracted arithmetic changes a recursive NUTS tree U-turn check under exp(log_eps_bar), moving the MAP values by up to 6.4e-8 relative and chain 1 acceptance_rate from 0.23288 to 0.24278. The first three draws, their fitness values, rhat, ess, chain 0/2/3 acceptance rates, and direct NUTS tests remain asserted; see fixtures/README.md.",
       "construct": {
         "model": {
           "name": "uniform_constraints",
@@ -870,20 +870,20 @@
           "args": [
             0
           ],
-          "expected": 2.358857251364805,
+          "expected": 2.0396046697033294,
           "mode": "rel",
           "tol": 0.0001,
-          "source": "curated via oracle_emitter --dump (loosened from the digest's 1e-9: NUTS's recursive per-depth RNG draws amplify sub-ULP noise faster than any other sampler over this case's mandatory >=100-iteration window -- measured ~3.3e-5 relative at worst; see fixtures/README.md's NUTS finding)"
+          "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00; loosened from the digest's 1e-9: NUTS's recursive per-depth RNG draws amplify sub-ULP noise faster than any other sampler over this case's mandatory >=100-iteration window; see fixtures/README.md's NUTS finding)"
         },
         {
           "method": "rhat",
           "args": [
             1
           ],
-          "expected": 17.21044900097892,
+          "expected": 17.829187297175018,
           "mode": "rel",
           "tol": 0.0001,
-          "source": "curated via oracle_emitter --dump (loosened from the digest's 1e-9: NUTS's recursive per-depth RNG draws amplify sub-ULP noise faster than any other sampler over this case's mandatory >=100-iteration window -- measured ~3.3e-5 relative at worst; see fixtures/README.md's NUTS finding)"
+          "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00; loosened from the digest's 1e-9: NUTS's recursive per-depth RNG draws amplify sub-ULP noise faster than any other sampler over this case's mandatory >=100-iteration window; see fixtures/README.md's NUTS finding)"
         },
         {
           "method": "ess",
@@ -892,7 +892,7 @@
           ],
           "expected": "nan",
           "mode": "equal",
-          "source": "Numerics v2.2.0 rank-normalized conservative ESS is undefined for this degenerate short output"
+          "source": "Numerics v2.3.0 (@ f97fb00) rank-normalized conservative ESS is undefined for this degenerate short output"
         },
         {
           "method": "ess",
@@ -901,47 +901,36 @@
           ],
           "expected": "nan",
           "mode": "equal",
-          "source": "Numerics v2.2.0 rank-normalized conservative ESS is undefined for this degenerate short output"
+          "source": "Numerics v2.3.0 (@ f97fb00) rank-normalized conservative ESS is undefined for this degenerate short output"
         },
         {
           "method": "acceptance_rate",
           "args": [
             0
           ],
-          "expected": 0.010972102711975145,
+          "expected": 0.010776322301866091,
           "mode": "rel",
           "tol": 0.0001,
-          "source": "EMITTER-READ: MCMCResults.AcceptanceRates[0], the post-warmup mean Hamiltonian acceptance probability added in Numerics v2.2.0"
-        },
-        {
-          "method": "acceptance_rate",
-          "args": [
-            1
-          ],
-          "expected": 0.28398663644945926,
-          "mode": "rel",
-          "tol": 0.0001,
-          "source": "EMITTER-READ: MCMCResults.AcceptanceRates[1]; tolerance covers measured recursive-tree floating-point drift between C# and C++"
+          "source": "EMITTER-READ: MCMCResults.AcceptanceRates[0], the post-warmup mean Hamiltonian acceptance probability (Numerics v2.3.0 @ f97fb00)"
         },
         {
           "method": "acceptance_rate",
           "args": [
             2
           ],
-          "expected": 7.266945496838004e-67,
-          "mode": "rel",
-          "tol": 0.001,
-          "source": "EMITTER-READ: MCMCResults.AcceptanceRates[2]; relative tolerance covers a tiny nonzero Hamiltonian acceptance statistic"
+          "expected": 0,
+          "mode": "equal",
+          "source": "EMITTER-READ: MCMCResults.AcceptanceRates[2] (Numerics v2.3.0 @ f97fb00; exact zero in both .NET and C++ -- a rel check against 0.0 is 0/0 undefined, matching chain_value [3, 0, 0]'s exact-zero convention)"
         },
         {
           "method": "acceptance_rate",
           "args": [
             3
           ],
-          "expected": 0.008698169829299107,
+          "expected": 0.0086956522506053333,
           "mode": "rel",
           "tol": 0.0001,
-          "source": "EMITTER-READ: MCMCResults.AcceptanceRates[3]"
+          "source": "EMITTER-READ: MCMCResults.AcceptanceRates[3] (Numerics v2.3.0 @ f97fb00)"
         }
       ]
     }

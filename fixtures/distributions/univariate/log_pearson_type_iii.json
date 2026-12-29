@@ -89,22 +89,22 @@
     },
     {
       "name": "lmom_forward_signed_small_skew_positive",
-      "comment": "Mirrors Test_LinearMoments_SignedSmallAndZeroSkew (positive branch); alpha=4/gamma^2=400 exercises the alpha>=100 Stirling branch (retiring the earlier one-sided intentional divergence -- see docs/upstream-csharp-issues.md).",
+      "comment": "Mirrors Test_LinearMoments_SignedSmallAndZeroSkew (positive branch; refreshed for Numerics v2.3.0 @ f97fb00); alpha=4/gamma^2=400 exercises the alpha>=100 Stirling branch.",
       "construct": { "params": [2.0, 0.3, 0.1] },
       "assertions": [
         { "method": "linear_moment", "args": [0], "expected": 2.0,                   "mode": "abs", "tol": 1e-14 },
-        { "method": "linear_moment", "args": [1], "expected": 0.16920399055536514,   "mode": "abs", "tol": 1e-13 },
+        { "method": "linear_moment", "args": [1], "expected": 0.16920399056827415,   "mode": "abs", "tol": 1e-13 },
         { "method": "linear_moment", "args": [2], "expected": 0.016288820701197349,  "mode": "abs", "tol": 1e-13 },
         { "method": "linear_moment", "args": [3], "expected": 0.12267996090847449,   "mode": "abs", "tol": 1e-13 }
       ]
     },
     {
       "name": "lmom_forward_signed_small_skew_negative",
-      "comment": "Mirrors Test_LinearMoments_SignedSmallAndZeroSkew (negative branch): same L1/L2/T4 as the positive-skew twin, T3 opposite sign (the SIGNED L-skewness fix -- v2.1.4 resolves docs/upstream-csharp-issues.md's PearsonTypeIII/LogPearsonTypeIII L-skewness-sign entry).",
+      "comment": "Mirrors Test_LinearMoments_SignedSmallAndZeroSkew (negative branch; refreshed for Numerics v2.3.0 @ f97fb00): same L1/L2/T4 as the positive-skew twin, T3 opposite sign.",
       "construct": { "params": [2.0, 0.3, -0.1] },
       "assertions": [
         { "method": "linear_moment", "args": [0], "expected": 2.0,                   "mode": "abs", "tol": 1e-14 },
-        { "method": "linear_moment", "args": [1], "expected": 0.16920399055536514,   "mode": "abs", "tol": 1e-13 },
+        { "method": "linear_moment", "args": [1], "expected": 0.16920399056827415,   "mode": "abs", "tol": 1e-13 },
         { "method": "linear_moment", "args": [2], "expected": -0.016288820701197349, "mode": "abs", "tol": 1e-13 },
         { "method": "linear_moment", "args": [3], "expected": 0.12267996090847449,   "mode": "abs", "tol": 1e-13 }
       ]

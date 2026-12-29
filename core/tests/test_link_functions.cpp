@@ -671,11 +671,11 @@ void test_yeo_johnson_log_jacobian() {
 }
 
 void test_yeo_johnson_log_likelihood_lambda_one() {
-    // At lambda = 1 the transform is the identity and the log-Jacobian is 0, so the C#
-    // formula reduces to -n/2*LogSqrt2PI - n/2*log(sigmaSq) - sse/(2*sigmaSq).
+    // At lambda = 1 the transform is the identity and the log-Jacobian is 0, so the v2.3.0
+    // full normal log-likelihood reduces to -n*LogSqrt2PI - n/2*log(sigmaSq) - sse/(2*sigmaSq).
     std::vector<double> values = {1.0, 2.0, 3.0, 4.0};
     // mu = 2.5, sse = 5, sigmaSq = 1.25.
-    double expected = -2.0 * corehydro::numerics::kLogSqrt2PI - 2.0 * std::log(1.25) - 2.0;
+    double expected = -4.0 * corehydro::numerics::kLogSqrt2PI - 2.0 * std::log(1.25) - 2.0;
     CHECK_NEAR(YeoJohnson::log_likelihood(values, 1.0), expected, 1e-12);
 }
 

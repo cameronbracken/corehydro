@@ -439,34 +439,85 @@ void test_run_regular_bootstrap_ignores_pivotal_only_properties() {
 }
 
 void test_regular_bca_ties_and_failed_jackknife_are_deterministic() {
-    Boot boot(Data{1.0, 2.0, 3.0, 4.0},
-              ParameterSet(std::vector<double>{2.5}, kNaN));
-    boot.replicates = 4;
-    boot.max_retries = 1;
-    boot.resample_function = [](const Data& data, const ParameterSet&, MersenneTwister&) {
-        return data;
-    };
-    boot.fit_function = [](const Data& data) {
-        if (data.size() == 3 && data.front() == 2.0)
-            throw std::runtime_error("intentional jackknife failure");
-        return ParameterSet(std::vector<double>{2.5}, kNaN);
-    };
-    boot.statistic_function = [](const ParameterSet& parameters) {
-        return std::vector<double>{parameters.values[0]};
-    };
-    boot.sample_size_function = [](const Data& data) { return static_cast<int>(data.size()); };
-    boot.jackknife_function = [](const Data& data, int omitted) {
-        Data result;
-        for (std::size_t i = 0; i < data.size(); ++i)
-            if (static_cast<int>(i) != omitted) result.push_back(data[i]);
+    // (a) C# Numerics v2.3.0 parity: when every bootstrap replicate is <= population_estimate,
+    // Bootstrap.cs computes P0 = (validN + 1) / (validN + 1) = 1.0 and Normal.StandardZ(1.0) =
+    // +Inf, so a * (Z0 + ZLower) = 0 * Inf = NaN and Percentile(..., NaN) throws out_of_range.
+    {
+        Boot boot(Data{1.0, 2.0, 3.0, 4.0},
+                  ParameterSet(std::vector<double>{2.5}, kNaN));
+        boot.replicates = 4;
+        boot.max_retries = 1;
+        boot.resample_function = [](const Data& data, const ParameterSet&, MersenneTwister&) {
+            return data;
+        };
+        boot.fit_function = [](const Data& data) {
+            if (data.size() == 3 && data.front() == 2.0)
+                throw std::runtime_error("intentional jackknife failure");
+            return ParameterSet(std::vector<double>{2.5}, kNaN);
+        };
+        boot.statistic_function = [](const ParameterSet& parameters) {
+            return std::vector<double>{parameters.values[0]};
+        };
+        boot.sample_size_function = [](const Data& data) { return static_cast<int>(data.size()); };
+        boot.jackknife_function = [](const Data& data, int omitted) {
+            Data result;
+            for (std::size_t i = 0; i < data.size(); ++i)
+                if (static_cast<int>(i) != omitted) result.push_back(data[i]);
+            return result;
+        };
+
+        boot.run();
+        CHECK_THROWS_MSG(boot.get_confidence_intervals(BootstrapCIMethod::BCa, 0.1),
+                         "k must be in [0,1].");
+        CHECK_EQ(boot.failed_jackknife_replicates(), 1);
+    }
+
+    // (b) Failed jackknife + partial ties where not all replicates are <= population_estimate:
+    // BCa acceleration skips the failed leave-one-out replicate and yields finite, deterministic
+    // confidence intervals.
+    auto run_partial_ties = []() {
+        Boot boot(Data{1.0, 2.0, 3.0, 4.0},
+                  ParameterSet(std::vector<double>{2.5}, kNaN));
+        boot.replicates = 4;
+        boot.max_retries = 1;
+        const std::array<double, 4> replicate_means = {2.5, 2.5, 3.0, 3.5};
+        int rep_index = 0;
+        boot.resample_function = [&replicate_means, &rep_index](const Data&, const ParameterSet&,
+                                                                MersenneTwister&) {
+            double v = replicate_means[static_cast<std::size_t>(rep_index++)];
+            return Data{v, v, v, v};
+        };
+        boot.fit_function = [](const Data& data) {
+            if (data.size() == 3 && data.front() == 2.0)
+                throw std::runtime_error("intentional jackknife failure");
+            double sum = 0.0;
+            for (double x : data) sum += x;
+            return ParameterSet(std::vector<double>{sum / static_cast<double>(data.size())}, kNaN);
+        };
+        boot.statistic_function = [](const ParameterSet& parameters) {
+            return std::vector<double>{parameters.values[0]};
+        };
+        boot.sample_size_function = [](const Data& data) { return static_cast<int>(data.size()); };
+        boot.jackknife_function = [](const Data& data, int omitted) {
+            Data result;
+            for (std::size_t i = 0; i < data.size(); ++i)
+                if (static_cast<int>(i) != omitted) result.push_back(data[i]);
+            return result;
+        };
+
+        boot.run();
+        auto result = boot.get_confidence_intervals(BootstrapCIMethod::BCa, 0.1);
+        CHECK_EQ(boot.failed_jackknife_replicates(), 1);
         return result;
     };
 
-    boot.run();
-    const auto result = boot.get_confidence_intervals(BootstrapCIMethod::BCa, 0.1);
-    CHECK_EQ(boot.failed_jackknife_replicates(), 1);
-    CHECK_NEAR(result.statistic_results[0].lower_ci, 2.5, 0.0);
-    CHECK_NEAR(result.statistic_results[0].upper_ci, 2.5, 0.0);
+    const auto first = run_partial_ties();
+    const auto second = run_partial_ties();
+    CHECK_TRUE(std::isfinite(first.statistic_results[0].lower_ci));
+    CHECK_TRUE(std::isfinite(first.statistic_results[0].upper_ci));
+    CHECK_TRUE(first.statistic_results[0].lower_ci <= first.statistic_results[0].upper_ci);
+    CHECK_NEAR(first.statistic_results[0].lower_ci, second.statistic_results[0].lower_ci, 0.0);
+    CHECK_NEAR(first.statistic_results[0].upper_ci, second.statistic_results[0].upper_ci, 0.0);
 }
 
 // RunPivotalBootstrap_WithoutFitWithCovarianceFunction_Throws (line 327).

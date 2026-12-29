@@ -460,10 +460,10 @@
               5.0
             ]
           ],
-          "expected": 0.9167522856018597,
+          "expected": 0.91669187574727529,
           "mode": "abs",
           "tol": 1e-08,
-          "source": "curated via oracle_emitter --dump"
+          "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"
         },
         {
           "method": "cdf",
@@ -485,10 +485,10 @@
               0.0
             ]
           ],
-          "expected": 0.04530369215940764,
+          "expected": 0.045330531801717006,
           "mode": "abs",
           "tol": 1e-08,
-          "source": "curated via oracle_emitter --dump"
+          "source": "curated via oracle_emitter --dump (Numerics v2.3.0 @ f97fb00)"
         }
       ]
     },

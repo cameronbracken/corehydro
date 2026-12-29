@@ -2,7 +2,7 @@
  "kind": "toolbox",
  "group": "hypothesis",
  "source": "Numerics/Data/Statistics/HypothesisTests.cs; values scraped verbatim from Test_Numerics/Data/Statistics/Test_HypothesisTests.cs (one case per [TestMethod], Test_GrubbsBeck/Test_MultipleGrubbsBeck excluded -- they exercise MultipleGrubbsBeckTest, not this class). Test_UnimodalityTest was excluded at P4 as a documented severance and joined in P5 as two cases, one per sample, once GaussianMixtureModel landed.",
- "reference": "Numerics @ 2a0357a. Datasets reused verbatim from core/tests/test_hypothesis_tests.cpp, itself verified byte-identical against the checked-out submodule by scripted extraction.",
+ "reference": "Numerics v2.3.0 (@ f97fb00). Datasets reused verbatim from core/tests/test_hypothesis_tests.cpp, itself verified byte-identical against the checked-out submodule by scripted extraction.",
  "datasets": {
   "data30a": [
    8.782932,
@@ -811,10 +811,10 @@
    "assertions": [
     {
      "method": "jarque_bera",
-     "expected": 1.722e-05,
+     "expected": 3.4437780228269155e-05,
      "mode": "abs",
      "tol": 1e-05,
-     "source": "Test_JarqueBera: p (moments package literal / 2)"
+     "source": "Test_JarqueBera (Numerics v2.3.0 @ f97fb00): Jarque-Bera p-value (upper tail of chi-squared(2))"
     }
    ]
   },
@@ -826,10 +826,10 @@
    "assertions": [
     {
      "method": "jarque_bera",
-     "expected": 0.592128,
+     "expected": 0.60531041219801263,
      "mode": "abs",
      "tol": 1e-06,
-     "source": "Test_JarqueBera: JB (known example)"
+     "source": "Test_JarqueBera (Numerics v2.3.0 @ f97fb00): JB (known example)"
     }
    ]
   },
