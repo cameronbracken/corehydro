@@ -1,5 +1,5 @@
 // ported from: RMC-BestFit/src/RMC.BestFit/Models/UnivariateDistribution/
-//              Bulletin17CDistribution.cs @ c2e6192
+//              Bulletin17CDistribution.cs @ 0d478ef
 //
 // Bulletin 17C (B17C) distribution model. Task B9 landed the CONSTRUCTION slice: the ctors,
 // the six-family distribution factory + supported-type gate, LinkController wiring,
@@ -10,7 +10,14 @@
 // ConditionalMomentsForUncertainData, MomentConditionsForUncertainData,
 // UpdateMomentMeanCovariance, CensoringAsymmetryScore,
 // WeightedErrorDirectionScore(+FromLinked), PointwiseMomentConditionsImpl,
-// QuantileGradient, and QuantileVariance. The class stays ONE class mirroring the one C#
+// QuantileGradient, and QuantileVariance. BestFit v2.0.1 adds:
+//   - analytical SystematicMomentJacobian for systematic-only PearsonTypeIII / LogPearsonTypeIII,
+//   - skipping InverseCDF integration bounds in MomentConditions on systematic-only data,
+//   - Exponential GMM upper location bound override in GetGmmParameterConstraints,
+//   - resilient censored-data (ROS) initialization with warning/error reporting in Validate()
+//     and parameter/penalty name shells on initialization failure,
+//   - log-scale parameter penalty perturbation in SetRandomPenaltyFunction,
+//   - GetRankedBootstrapInitialValues and EvaluateBootstrapInitialObjective for bootstrap refits. The class stays ONE class mirroring the one C#
 // file; to keep this header under the repo's file-size cap the moment-machinery method
 // BODIES live in the companion header bulletin17c_moment_machinery.hpp (an .ipp-style
 // include pulled in at the bottom of this file), with the declarations and their C# line
@@ -127,7 +134,9 @@
 // InvalidOperationException -> std::runtime_error (the model-layer mapping; see
 // models/support/simulatable.hpp).
 #pragma once
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -310,8 +319,18 @@ class Bulletin17CDistribution : public IGMMModel,
         };
     }
 
-    // The optional analytical Jacobian function (C# line 495: `=> null`).
+    // The optional analytical Jacobian function (BestFit v2.0.1, C# line 493): returns
+    // SystematicMomentJacobian when every contributing observation is exact and not a low
+    // outlier AND the family is PearsonTypeIII or LogPearsonTypeIII; otherwise empty (so GMM
+    // retains numerical differentiation).
     estimation::JacobianFunction jacobian_function() const override {
+        if (has_systematic_data_only() &&
+            (distribution_type() == DistributionType::PearsonTypeIII ||
+             distribution_type() == DistributionType::LogPearsonTypeIII)) {
+            return [this](const std::vector<double>& parameters) {
+                return systematic_moment_jacobian(parameters);
+            };
+        }
         return estimation::JacobianFunction{};
     }
 
@@ -382,38 +401,225 @@ class Bulletin17CDistribution : public IGMMModel,
         }
     }
 
-    // Sets the default parameters and priors for this model (C# line 683). The empty /
-    // invalid-DataFrame branch builds parameter NAME SHELLS (values/bounds left at
-    // defaults) so the UI penalty grid has the correct row count before InputData is
-    // selected; the full branch seeds values from the distribution constraints (with the
-    // nonparametric ROS override for low-outlier/threshold data -- narrowed in v2.0.0, see
-    // the file header), Uniform(lower, upper) priors, and one ParameterPenalty per
-    // parameter. The catch leaves the lists empty (silent guard; C# Debug.WriteLine
-    // dropped).
+    // Builds and ranks deterministic starting-value candidates for one Bulletin 17C bootstrap
+    // refit (BestFit v2.0.1, C# internal GetRankedBootstrapInitialValues, line 821). Exposed
+    // public in C++ for Bulletin17CAnalysis. Considers bounded-midpoint moments, ROS moments
+    // (when mixed/censored), distribution defaults, and the fitted parent; removes invalid and
+    // duplicate candidates; and ranks by EvaluateBootstrapInitialObjective (ties broken by
+    // construction order).
+    std::vector<std::vector<double>> get_ranked_bootstrap_initial_values(
+        const std::vector<double>& parent_parameters) const {
+        if (static_cast<int>(parent_parameters.size()) != number_of_parameters()) {
+            throw std::invalid_argument(
+                "The parent parameter vector must match the model parameter count.");
+        }
+
+        std::vector<std::vector<double>> candidates;
+
+        auto add_optimizer_candidate = [&](const std::vector<double>& source) {
+            if (static_cast<int>(source.size()) != number_of_parameters()) return;
+
+            std::vector<double> candidate(static_cast<std::size_t>(number_of_parameters()));
+            for (int i = 0; i < number_of_parameters(); ++i) {
+                std::size_t si = static_cast<std::size_t>(i);
+                double value = source[si];
+                double lower = parameters_[si].lower_bound();
+                double upper = parameters_[si].upper_bound();
+                if (!numerics::is_finite(value) || !numerics::is_finite(lower) ||
+                    !numerics::is_finite(upper) || lower > upper) {
+                    return;
+                }
+
+                if (lower == upper) {
+                    candidate[si] = lower;
+                    continue;
+                }
+
+                double width = upper - lower;
+                double scale = std::max(1.0, std::max(std::fabs(lower), std::fabs(upper)));
+                double margin = std::min(
+                    0.25 * width,
+                    std::max(1E-8 * width, 32.0 * numerics::kDoubleMachineEpsilon * scale));
+                double interior_lower = lower + margin;
+                double interior_upper = upper - margin;
+
+                candidate[si] = (value <= lower || value >= upper)
+                                    ? (lower + 0.5 * width)
+                                    : std::max(interior_lower, std::min(interior_upper, value));
+            }
+
+            try {
+                std::vector<double> natural_parameters = link_controller_.inverse_link(candidate);
+                for (double v : natural_parameters) {
+                    if (!numerics::is_finite(v)) return;
+                }
+                std::unique_ptr<DistributionBase> probe = distribution_->clone();
+                probe->set_parameters(natural_parameters);
+                if (!probe->parameters_valid()) return;
+            } catch (const std::exception&) {
+                return;
+            }
+
+            bool duplicate = false;
+            for (const auto& existing : candidates) {
+                bool same = true;
+                for (int i = 0; i < number_of_parameters(); ++i) {
+                    std::size_t si = static_cast<std::size_t>(i);
+                    double tolerance =
+                        1E-12 *
+                        (1.0 + std::max(std::fabs(existing[si]), std::fabs(candidate[si])));
+                    if (std::fabs(existing[si] - candidate[si]) > tolerance) {
+                        same = false;
+                        break;
+                    }
+                }
+                if (same) {
+                    duplicate = true;
+                    break;
+                }
+            }
+
+            if (!duplicate) candidates.push_back(std::move(candidate));
+        };
+
+        auto add_natural_moment_candidate = [&](const std::optional<std::vector<double>>& moments) {
+            if (!moments.has_value() ||
+                static_cast<int>(moments->size()) < number_of_parameters())
+                return;
+            for (int i = 0; i < number_of_parameters(); ++i) {
+                if (!numerics::is_finite((*moments)[static_cast<std::size_t>(i)])) return;
+            }
+
+            try {
+                std::vector<double> natural_parameters =
+                    parameters_from_moments_dispatch(*distribution_, *moments);
+                add_optimizer_candidate(link_controller_.link(natural_parameters));
+            } catch (const std::exception&) {
+            }
+        };
+
+        bool use_log10 = distribution_type() == DistributionType::LogNormal ||
+                         distribution_type() == DistributionType::LogPearsonTypeIII;
+        bool has_mixed_or_censored_data =
+            has_data_frame() &&
+            (data_frame().number_of_low_outliers() > 0 ||
+             data_frame().threshold_series().count() > 0 ||
+             data_frame().uncertain_series().count() > 0 ||
+             data_frame().interval_series().count() > 0);
+
+        if (has_mixed_or_censored_data) {
+            add_natural_moment_candidate(
+                data_frame().get_nonparametric_moments_with_low_outlier_midpoints(use_log10));
+            add_natural_moment_candidate(data_frame().get_nonparametric_moments_ros(use_log10));
+        }
+
+        if (has_data_frame()) {
+            try {
+                std::vector<double> values;
+                const DataFrame& df = data_frame();
+                for (std::size_t i = 0; i < df.exact_series().count(); ++i)
+                    values.push_back(df.exact_series()[i].value());
+                for (std::size_t i = 0; i < df.uncertain_series().count(); ++i)
+                    values.push_back(df.uncertain_series()[i].value());
+                for (std::size_t i = 0; i < df.interval_series().count(); ++i)
+                    values.push_back(df.interval_series()[i].value());
+
+                const auto* ml_estimator =
+                    dynamic_cast<const numerics::distributions::IMaximumLikelihoodEstimation*>(
+                        distribution_.get());
+                if (ml_estimator != nullptr) {
+                    std::vector<double> default_natural, lowers, uppers;
+                    ml_estimator->get_parameter_constraints(values, default_natural, lowers,
+                                                            uppers);
+                    add_optimizer_candidate(link_controller_.link(default_natural));
+                }
+            } catch (const std::exception&) {
+            }
+        }
+
+        add_optimizer_candidate(parent_parameters);
+
+        if (candidates.empty()) {
+            throw std::runtime_error(
+                "No valid bootstrap initialization candidate could be constructed.");
+        }
+
+        struct RankedCandidate {
+            std::vector<double> values;
+            std::size_t index;
+            double objective;
+        };
+        std::vector<RankedCandidate> ranked;
+        ranked.reserve(candidates.size());
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            double obj = evaluate_bootstrap_initial_objective(candidates[i]);
+            ranked.push_back({std::move(candidates[i]), i, obj});
+        }
+
+        std::sort(ranked.begin(), ranked.end(),
+                  [](const RankedCandidate& a, const RankedCandidate& b) {
+                      if (a.objective != b.objective) return a.objective < b.objective;
+                      return a.index < b.index;
+                  });
+
+        std::vector<std::vector<double>> ordered;
+        ordered.reserve(ranked.size());
+        for (auto& rc : ranked) ordered.push_back(std::move(rc.values));
+        return ordered;
+    }
+
+    // Evaluates the first-pass penalized GMM objective for a bootstrap starting candidate
+    // (BestFit v2.0.1, C# internal EvaluateBootstrapInitialObjective, line 997). With an active
+    // penalty the objective is `0.5 * g'g + P`; otherwise `g'g`. Returns `double::max()` when
+    // moment conditions or penalty cannot be evaluated finitely.
+    double evaluate_bootstrap_initial_objective(const std::vector<double>& parameters) const {
+        if (static_cast<int>(parameters.size()) != number_of_parameters()) {
+            throw std::invalid_argument(
+                "The candidate parameter vector must match the model parameter count.");
+        }
+
+        try {
+            numerics::math::linalg::Vector moments = moment_conditions(parameters).G;
+            double objective = 0.0;
+            for (int i = 0; i < moments.length(); ++i) {
+                if (!numerics::is_finite(moments[i]))
+                    return std::numeric_limits<double>::max();
+                objective += moments[i] * moments[i];
+                if (!numerics::is_finite(objective))
+                    return std::numeric_limits<double>::max();
+            }
+
+            if (penalty_function_) {
+                objective *= 0.5;
+                double penalty = penalty_function_(parameters);
+                if (!numerics::is_finite(penalty))
+                    return std::numeric_limits<double>::max();
+                objective += penalty;
+            }
+
+            return numerics::is_finite(objective) ? objective
+                                                  : std::numeric_limits<double>::max();
+        } catch (const std::exception&) {
+            return std::numeric_limits<double>::max();
+        }
+    }
+
+    // Sets the default parameters and priors for this model (BestFit v2.0.1, C# line 1042).
+    // Empty/invalid DataFrame builds parameter name shells; valid DataFrame seeds from GMM
+    // parameter constraints + resilient censored-data (ROS) override; outright initialization
+    // failure records initial_parameter_error_ (reported in Validate()) and still builds
+    // parameter/penalty name shells so the model never reports zero parameters.
     void set_default_parameters() override {
         // (Old-handler removal for parameters and parameter penalties is INPC plumbing,
         // skipped.)
         parameters_.clear();
         parameter_penalties_.clear();
+        initial_parameter_warning_.clear();
+        initial_parameter_error_.clear();
 
         if (distribution_ == nullptr || !has_data_frame() ||
             !data_frame().validate().is_valid || data_frame().exact_series().count() == 0) {
-            // Build parameter name shells so the UI penalty grid shows the correct rows
-            // even before InputData is selected. Values/bounds are left at defaults.
-            // (Names stay "" -- ParametersToString is not on the ported distribution
-            // base; see the file header.)
-            if (distribution_ != nullptr) {
-                for (int i = 0; i < distribution_->number_of_parameters(); i++) {
-                    ModelParameter parameter;
-                    parameter.set_name("");
-                    parameters_.push_back(std::move(parameter));
-
-                    // Add penalty for parameter
-                    ParameterPenalty penalty;
-                    penalty.set_name(parameters_.back().display_name());
-                    parameter_penalties_.push_back(std::move(penalty));
-                }
-            }
+            populate_parameter_shells();
             return;
         }
 
@@ -443,12 +649,23 @@ class Bulletin17CDistribution : public IGMMModel,
                 penalty.set_name(parameters_.back().display_name());
                 parameter_penalties_.push_back(std::move(penalty));
             }
-        } catch (...) {
-            // C#: Debug.WriteLine("Bulletin17CDistribution.SetDefaultParameters failed:
-            // ...") -- silent guard. If parameter initialization fails, leave parameters
-            // empty.
+        } catch (const std::exception& ex) {
+            // Parameter initialization failed outright: keep parameter name shells so the model
+            // never reports zero parameters, and surface the failure through Validate() (TR-087).
+            initial_parameter_error_ =
+                std::string(
+                    "Error: The default parameter values could not be computed from the input "
+                    "data (") +
+                ex.what() + ").";
             parameters_.clear();
             parameter_penalties_.clear();
+            populate_parameter_shells();
+        } catch (...) {
+            initial_parameter_error_ =
+                "Error: The default parameter values could not be computed from the input data.";
+            parameters_.clear();
+            parameter_penalties_.clear();
+            populate_parameter_shells();
         }
     }
 
@@ -590,10 +807,22 @@ class Bulletin17CDistribution : public IGMMModel,
         for (std::size_t i = 0; i < parameter_penalties_.size(); i++) {
             param_penalties.push_back(parameter_penalties_[i].clone());
             if (param_penalties[i].enabled()) {
-                param_penalties[i].set_mean(
-                    parent_parameters[i] +
-                    std::sqrt(param_penalties[i].mse()) *
-                        numerics::distributions::Normal::standard_z(prng->next_double()));
+                double standard_normal =
+                    numerics::distributions::Normal::standard_z(prng->next_double());
+                if (param_penalties[i].use_log() && parent_parameters[i] > 0.0 &&
+                    param_penalties[i].mean() > 0.0) {
+                    // BestFit v2.0.1: center log-scale penalties on the log scale so the
+                    // perturbed center stays positive, using the penalty's delta-method
+                    // log-scale standard deviation sqrt(MSE) / Mean.
+                    double log_scale_sd =
+                        std::sqrt(param_penalties[i].mse()) / param_penalties[i].mean();
+                    param_penalties[i].set_mean(parent_parameters[i] *
+                                                std::exp(log_scale_sd * standard_normal));
+                } else {
+                    param_penalties[i].set_mean(
+                        parent_parameters[i] +
+                        std::sqrt(param_penalties[i].mse()) * standard_normal);
+                }
             }
         }
 
@@ -758,6 +987,17 @@ class Bulletin17CDistribution : public IGMMModel,
                 "' is not supported by the Bulletin 17C model. Supported types: "
                 "Exponential, Gamma, Log-Normal, Log-Pearson Type III, Normal, Pearson "
                 "Type III.");
+        }
+
+        // Initial-parameter diagnostics recorded by SetDefaultParameters (BestFit v2.0.1, TR-087):
+        // an error means default values could not be computed at all; a warning means the
+        // censored-data initial estimate fell back to the exact-observation constraints.
+        if (!initial_parameter_error_.empty()) {
+            result.is_valid = false;
+            result.validation_messages.push_back(initial_parameter_error_);
+        }
+        if (!initial_parameter_warning_.empty()) {
+            result.validation_messages.push_back(initial_parameter_warning_);
         }
 
         // Validate retained ME quantile bounds directly. This guard uses 1E-8 to avoid
@@ -938,20 +1178,111 @@ class Bulletin17CDistribution : public IGMMModel,
         return n;
     }
 
+    // Whether every contributing observation is exact and is not a low outlier (BestFit
+    // v2.0.1, C# HasSystematicDataOnly, line 499).
+    bool has_systematic_data_only() const {
+        return has_data_frame() && data_frame().exact_series().count() > 0 &&
+               data_frame().number_of_low_outliers() == 0 &&
+               data_frame().uncertain_series().count() == 0 &&
+               data_frame().interval_series().count() == 0 &&
+               data_frame().threshold_series().count() == 0;
+    }
+
+    // Differentiates the systematic Pearson III / Log-Pearson III moment conditions in
+    // optimizer coordinates (BestFit v2.0.1, C# SystematicMomentJacobian, line 511; body in
+    // bulletin17c_moment_machinery.hpp).
+    numerics::math::linalg::Matrix2D systematic_moment_jacobian(
+        const std::vector<double>& parameters) const;
+
+    // Populates parameter and parameter-penalty name shells when no valid data are available
+    // or default parameter initialization failed outright (BestFit v2.0.1, TR-087).
+    void populate_parameter_shells() {
+        if (distribution_ == nullptr) return;
+        for (int i = 0; i < distribution_->number_of_parameters(); i++) {
+            ModelParameter parameter;
+            parameter.set_name("");
+            parameters_.push_back(std::move(parameter));
+
+            ParameterPenalty penalty;
+            penalty.set_name(parameters_.back().display_name());
+            parameter_penalties_.push_back(std::move(penalty));
+        }
+    }
+
+    // Gets distribution parameter constraints for Bulletin 17C GMM estimation (BestFit v2.0.1,
+    // C# GetGmmParameterConstraints, line 730). Overrides the Exponential location upper bound
+    // back to the order-of-magnitude bound 10^(ceil(log10(|initial[0]|) + 1)) because GMM uses
+    // moments rather than MLE's sample-minimum support bound.
+    void get_gmm_parameter_constraints(const std::vector<double>& data,
+                                       std::vector<double>& initials,
+                                       std::vector<double>& lowers,
+                                       std::vector<double>& uppers) const {
+        const auto* ml_estimator =
+            dynamic_cast<const numerics::distributions::IMaximumLikelihoodEstimation*>(
+                distribution_.get());
+        if (ml_estimator == nullptr)
+            throw std::runtime_error(
+                "Distribution does not implement IMaximumLikelihoodEstimation.");
+        ml_estimator->get_parameter_constraints(data, initials, lowers, uppers);
+
+        if (distribution_type() == DistributionType::Exponential) {
+            double initial_location_magnitude = std::fabs(initials[0]);
+            uppers[0] =
+                std::pow(10.0, std::ceil(std::log10(initial_location_magnitude) + 1.0));
+        }
+    }
+
+    // Returns initial parameter values for censored or threshold data from nonparametric (ROS)
+    // moments, or falls back to constraint_initials while recording a validation warning when
+    // the ROS estimate is unavailable/throws or non-finite (BestFit v2.0.1, TR-087, C# line
+    // 675).
+    std::vector<double> get_initial_values_for_censored_data(
+        const std::vector<double>& constraint_initials) {
+        initial_parameter_warning_.clear();
+        if (data_frame().number_of_low_outliers() == 0 &&
+            data_frame().threshold_series().count() == 0)
+            return constraint_initials;
+
+        bool use_log10 = distribution_type() == DistributionType::LogNormal ||
+                         distribution_type() == DistributionType::LogPearsonTypeIII;
+        try {
+            std::optional<std::vector<double>> np_moments =
+                data_frame().get_nonparametric_moments_ros(use_log10);
+            if (!np_moments.has_value()) return constraint_initials;
+
+            bool all_finite = true;
+            for (int i = 0; i < distribution_->number_of_parameters(); ++i) {
+                if (!numerics::is_finite((*np_moments)[static_cast<std::size_t>(i)])) {
+                    all_finite = false;
+                    break;
+                }
+            }
+            if (all_finite)
+                return parameters_from_moments_dispatch(*distribution_, *np_moments);
+
+            initial_parameter_warning_ =
+                "Warning: The censored-data (ROS) initial-moment estimate was non-finite; "
+                "the initial parameter values are based on the exact observations only.";
+        } catch (const std::exception& ex) {
+            initial_parameter_warning_ =
+                std::string(
+                    "Warning: The censored-data (ROS) initial-moment estimate failed (") +
+                ex.what() +
+                "); the initial parameter values are based on the exact observations only. "
+                "Compute plotting positions before constructing the model to enable the "
+                "censored-data initial estimate.";
+        }
+        return constraint_initials;
+    }
+
     // The shared body of SetInitialParameters / SetDefaultParameters (C# duplicates it
-    // verbatim in both methods): collect the explicit data values, get the distribution's
-    // MLE parameter constraints, and override the initials with nonparametric ROS moment
-    // estimates when low outliers or a threshold series are present (v2.0.0, upstream-sync
-    // Task 18, c420d48 -- narrowed from also firing on bare uncertain/interval data; see the
-    // file header). Throws (into the callers' silent catch guards) when the frame is absent
-    // or a capability cast fails -- the C# NullReference/InvalidCast exceptions those same
-    // catches swallow.
+    // verbatim in both methods): collect explicit data values, get GMM parameter constraints,
+    // and apply the resilient censored-data (ROS) override.
     void compute_default_initials(std::vector<double>& initials, std::vector<double>& lowers,
-                                  std::vector<double>& uppers) const {
+                                  std::vector<double>& uppers) {
         if (!has_data_frame())
             throw std::runtime_error("DataFrame is null.");  // C# NullReferenceException
 
-        // Get data values for parameter constraints
         std::vector<double> data;
         const DataFrame& df = data_frame();
         for (std::size_t i = 0; i < df.exact_series().count(); i++)
@@ -961,39 +1292,8 @@ class Bulletin17CDistribution : public IGMMModel,
         for (std::size_t i = 0; i < df.interval_series().count(); i++)
             data.push_back(df.interval_series()[i].value());
 
-        // Get typical parameter constraints (initials, lower, upper bounds)
-        const auto* ml_estimator =
-            dynamic_cast<const numerics::distributions::IMaximumLikelihoodEstimation*>(
-                distribution_.get());
-        if (ml_estimator == nullptr)
-            throw std::runtime_error(
-                "Distribution does not implement IMaximumLikelihoodEstimation.");
-        ml_estimator->get_parameter_constraints(data, initials, lowers, uppers);
-
-        // Override initials with nonparametric moment estimates when low outliers or a
-        // threshold series are present (v2.0.0: uncertain/interval data ALONE no longer
-        // triggers this -- see the file header). Use ROS (Regression on Order Statistics)
-        // to impute low-outlier values, which avoids the severe moment distortion caused by
-        // log-transforming near-zero or zero flows.
-        if (df.number_of_low_outliers() > 0 || df.threshold_series().count() > 0) {
-            bool use_log10 = distribution_type() == DistributionType::LogNormal ||
-                             distribution_type() == DistributionType::LogPearsonTypeIII;
-            std::optional<std::vector<double>> np_moments =
-                df.get_nonparametric_moments_ros(use_log10);
-
-            if (np_moments.has_value()) {
-                bool all_finite = true;
-                for (int i = 0; i < distribution_->number_of_parameters(); i++) {
-                    if (!numerics::is_finite((*np_moments)[static_cast<std::size_t>(i)])) {
-                        all_finite = false;
-                        break;
-                    }
-                }
-                if (all_finite) {
-                    initials = parameters_from_moments_dispatch(*distribution_, *np_moments);
-                }
-            }
-        }
+        get_gmm_parameter_constraints(data, initials, lowers, uppers);
+        initials = get_initial_values_for_censored_data(initials);
     }
 
     // The C# `((IMomentEstimation)Distribution).ParametersFromMoments(...)` cast, as a
@@ -1083,6 +1383,8 @@ class Bulletin17CDistribution : public IGMMModel,
     std::vector<QuantilePenalty> quantile_penalties_;           // C# _quantilePenalties (294)
     estimation::PenaltyFunction penalty_function_;              // C# _penaltyFunction (295)
     LinkController link_controller_;                            // C# _linkController (296)
+    std::string initial_parameter_warning_;                     // C# _initialParameterWarning
+    std::string initial_parameter_error_;                       // C# _initialParameterError
 };
 
 }  // namespace corehydro::models

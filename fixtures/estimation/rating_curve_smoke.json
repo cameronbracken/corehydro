@@ -1,7 +1,7 @@
 {
   "target": "MaximumLikelihood",
   "kind": "model_estimation",
-  "source": "Emitter oracle (Task P4): fitted parameters, log-likelihood, AIC and the seeded ISimulatable draw dumped from the REAL RMC.BestFit RatingCurve (single-segment BaRatin) MLE (Numerics @ a2c4dbf, RMC-BestFit @ fc28c0c) via tools/oracle_emitter and reproduced by tools/verify_oracles.py. Stage and discharge are 15 date-aligned pairs (>= MinimumAlignedObservations = 10) built from a shared epoch so the C# DateTime inner-join matches the C++ integer-index adapter 1:1. Optimizer-dependent fit quantities carry rel 1e-8.",
+  "source": "Emitter oracle (Task P4, re-pinned at RMC-BestFit v2.0.1 @ 0d478ef): fitted parameters, log-likelihood (includes discharge-space Jacobian -log(Q * ln 10)), AIC and the seeded ISimulatable draw dumped from the REAL RMC.BestFit RatingCurve (single-segment BaRatin, default exponent lower bound 0.1) MLE via tools/oracle_emitter and reproduced by tools/verify_oracles.py. Stage and discharge are 15 date-aligned pairs (>= MinimumAlignedObservations = 10) built from a shared epoch so the C# DateTime inner-join matches the C++ integer-index adapter 1:1. Optimizer-dependent fit quantities carry rel 1e-8.",
   "cases": [
     {
       "name": "single_segment_nelder_mead",
@@ -17,12 +17,12 @@
         "seed": 42
       },
       "assertions": [
-        { "method": "parameter", "args": [1], "expected": 0.4536605628605306, "mode": "rel", "tol": 1e-8 },
-        { "method": "parameter", "args": [2], "expected": 2.4440983947154864, "mode": "rel", "tol": 1e-8 },
-        { "method": "max_log_likelihood", "args": [], "expected": 57.38013914140904, "mode": "rel", "tol": 1e-8 },
-        { "method": "aic", "args": [], "expected": -106.76027828281808, "mode": "rel", "tol": 1e-8 },
-        { "method": "simulated_value", "args": [0], "expected": 116.68265033167857, "mode": "rel", "tol": 1e-8 },
-        { "method": "simulated_value", "args": [3], "expected": 82.02211363277081, "mode": "rel", "tol": 1e-8 }
+        { "method": "parameter", "args": [1], "expected": 0.45364695889474227, "mode": "rel", "tol": 1e-8 },
+        { "method": "parameter", "args": [2], "expected": 2.4441154995556276, "mode": "rel", "tol": 1e-8 },
+        { "method": "max_log_likelihood", "args": [], "expected": -9.6808174266970486, "mode": "rel", "tol": 1e-8 },
+        { "method": "aic", "args": [], "expected": 27.361634853394097, "mode": "rel", "tol": 1e-8 },
+        { "method": "simulated_value", "args": [0], "expected": 116.68306596161973, "mode": "rel", "tol": 1e-8 },
+        { "method": "simulated_value", "args": [3], "expected": 82.022265567523831, "mode": "rel", "tol": 1e-8 }
       ]
     }
   ]

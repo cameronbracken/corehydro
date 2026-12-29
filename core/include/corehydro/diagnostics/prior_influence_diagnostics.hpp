@@ -1,4 +1,4 @@
-// ported from: src/RMC.BestFit/Diagnostics/PriorInfluenceDiagnostics.cs @ c2e6192
+// ported from: src/RMC.BestFit/Diagnostics/PriorInfluenceDiagnostics.cs @ 0d478ef
 //
 // Provides influence diagnostics for the prior components in a Bayesian analysis: how each prior
 // component (parameter prior, quantile prior, Jeffreys scale prior, ...) contributes to the
@@ -36,12 +36,14 @@
 #include <exception>
 #include <limits>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "corehydro/models/support/model_base.hpp"
 #include "corehydro/models/support/prior_component.hpp"
+#include "corehydro/models/univariate_distribution/mixture_model.hpp"
 #include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
 
 namespace corehydro::diagnostics {
@@ -214,10 +216,11 @@ class PriorInfluenceDiagnostics {
         std::vector<double> data_log_likelihoods;
 
         for (int s = 0; s < s_count; s += step) {
-            const std::vector<double>& values = samples[static_cast<std::size_t>(s)].values;
+            std::vector<double> model_parameters =
+                get_model_parameter_values(model, samples[static_cast<std::size_t>(s)].values);
 
             std::vector<corehydro::models::PriorComponent> prior_components =
-                model.pointwise_prior_log_likelihood(values);
+                model.pointwise_prior_log_likelihood(model_parameters);
             for (const auto& comp : prior_components) {
                 if (component_dict.find(comp.name()) == component_dict.end()) {
                     component_dict[comp.name()] = std::vector<double>();
@@ -227,9 +230,7 @@ class PriorInfluenceDiagnostics {
                 component_dict[comp.name()].push_back(comp.log_likelihood());
             }
 
-            // Mutable working copy (data_log_likelihood takes a non-const reference; see header).
-            std::vector<double> mutable_values = values;
-            data_log_likelihoods.push_back(model.data_log_likelihood(mutable_values));
+            data_log_likelihoods.push_back(model.data_log_likelihood(model_parameters));
         }
 
         // Create component summaries (insertion order).
@@ -250,11 +251,18 @@ class PriorInfluenceDiagnostics {
     }
 
     // Computes the per-parameter share of posterior precision contributed by the prior (C# 258).
-    // Reparameterization-invariant under linear changes; bounded in [0, 1].
+    // Reparameterization-invariant under linear changes; bounded in [0, 1]. Sizes to the stored
+    // sample dimension (`results.output[0].values.size()`) and maps K-1 MixtureModel coordinates
+    // to their public model-parameter indices via `get_model_parameter_index`.
     void compute_prior_precision_share(corehydro::models::ModelBase& model,
                                        const MCMCResults& results, int step) {
-        int p = model.number_of_parameters();
-        if (p == 0 || results.output.empty()) {
+        if (results.output.empty()) {
+            prior_precision_share_.clear();
+            mean_prior_precision_share_ = 0.0;
+            return;
+        }
+        int p = static_cast<int>(results.output[0].values.size());
+        if (p == 0) {
             prior_precision_share_.clear();
             mean_prior_precision_share_ = 0.0;
             return;
@@ -291,9 +299,12 @@ class PriorInfluenceDiagnostics {
         std::vector<double> prior_var(static_cast<std::size_t>(p));
         for (int i = 0; i < p; ++i) {
             std::size_t si = static_cast<std::size_t>(i);
+            int model_parameter_index = get_model_parameter_index(model, p, i);
             double v = std::numeric_limits<double>::infinity();
             try {
-                v = model.parameters()[si].prior_distribution().variance();
+                v = model.parameters()[static_cast<std::size_t>(model_parameter_index)]
+                        .prior_distribution()
+                        .variance();
             } catch (const std::exception&) {
                 // Improper prior -- variance undefined (e.g., flat / Jeffreys-1/scale); the
                 // fall-through treats it as positive infinity (C# Debug.WriteLine here).
@@ -321,6 +332,35 @@ class PriorInfluenceDiagnostics {
             }
         }
         mean_prior_precision_share_ = finite_count > 0 ? sum / finite_count : 0.0;
+    }
+
+    // Converts stored posterior coordinates to the public model parameter vector (C# 340).
+    static std::vector<double> get_model_parameter_values(
+        const corehydro::models::ModelBase& model, const std::vector<double>& stored_parameters) {
+        const auto* mixture_model = dynamic_cast<const corehydro::models::MixtureModel*>(&model);
+        if (mixture_model == nullptr) return stored_parameters;
+
+        std::vector<double> physical_parameters;
+        if (!mixture_model->try_get_physical_parameters(stored_parameters, physical_parameters)) {
+            throw std::runtime_error(
+                "The stored mixture result does not match the K-1 sampled or full-K public "
+                "parameterization.");
+        }
+        return physical_parameters;
+    }
+
+    // Maps a sampled result index to the corresponding public model-parameter index (C# 361),
+    // skipping the derived final weight index (K - 1) for K-1 MixtureModel draws.
+    static int get_model_parameter_index(const corehydro::models::ModelBase& model,
+                                         int stored_count, int stored_index) {
+        const auto* mixture_model = dynamic_cast<const corehydro::models::MixtureModel*>(&model);
+        if (mixture_model != nullptr && mixture_model->mixture() != nullptr &&
+            mixture_model->mixture()->component_count() > 1 &&
+            stored_count == model.number_of_parameters() - 1) {
+            int derived_weight_index = mixture_model->mixture()->component_count() - 1;
+            return stored_index < derived_weight_index ? stored_index : stored_index + 1;
+        }
+        return stored_index;
     }
 
     // Computes the prior-to-data ratio from the component data (C# 334): |prior| / (|prior| +

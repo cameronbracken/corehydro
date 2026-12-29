@@ -2210,3 +2210,45 @@ of each entry is retained verbatim as the pre-resolution record.
 - **Lesson worth carrying:** in this corpus, only ASSERTED values in a `[TestMethod]` are oracles.
   A commented-out `Debug.WriteLine` transcript has nothing keeping it honest.
 - **Suggested C# fix:** refresh or delete the stale block.
+
+
+## ROBUSTNESS — DIC / WAIC parallel-reduction non-reproducibility (related to the resolved BCa reduction finding)
+- **Status (RMC-BestFit v2.0.1, corehydro v0.15.0): RESOLVED UPSTREAM AND PORTED.** `BayesianAnalysis.ComputeDIC` and `ComputeWAIC` now store per-draw/per-observation terms in indexed arrays and reduce sequentially in index order, making DIC and WAIC deterministic run to run.
+
+- **Where:** `RMC.BestFit`'s `BayesianAnalysis.ComputeDIC` and `ComputeWAIC`.
+- **What:** like the BCa acceleration constant, DIC and WAIC parallel reductions over posterior
+  draws used `Tools.ParallelAdd`, making the last bits nondeterministic C#-to-C# run to run.
+- **Port handling:** C++ already used serial index-order reductions; both languages now agree
+  deterministically.
+
+
+## BUG — SetLowOutliersFromMGBT leaves plotting positions stale, so a headless Bulletin 17C fit over a censored record throws
+- **Status (RMC-BestFit v2.0.1, corehydro v0.15.0): RESOLVED UPSTREAM AND PORTED.** `DataFrame.SetLowOutliersFromMGBT()`, `SetLowOutliersFromThreshold()`, and `ClearLowOutliers()` now refresh plotting positions via `RecalculatePlottingPositionsAfterEdit()` directly instead of relying on GUI `INotifyPropertyChanged` cascades, and `DataFrame.BootstrapDataFrame()` calls `CalculatePlottingPositions()` unconditionally after `ProcessThresholdSeries()`.
+
+- **Where:** `RMC.BestFit/Models/DataFrame/DataFrame.cs`, `SetLowOutliersFromMGBT()` and
+  `SetLowOutliersFromThreshold()`; consumed by `GetNonparametricMomentsROS()` and
+  `Bulletin17CDistribution.ComputeDefaultInitials()`.
+- **What:** both public low-outlier setters previously changed `IsLowOutlier` flags without
+  recomputing Hirsch-Stedinger plotting positions, causing headless callers to hit `+Inf` normal
+  quantiles in ROS imputation.
+
+
+## ROBUSTNESS (not a port defect) — the over-identified GMM J-statistic inverts a matrix that is singular by construction, so it does not reproduce C#-vs-C++
+- **Status (RMC-BestFit v2.0.1, corehydro v0.15.0): RESOLVED UPSTREAM AND PORTED.** `GeneralizedMethodOfMoments` now removes `GetMomentResidualCovariance` / `V.Inverse()`, stores the unpenalized completed-weighting objective `g' W g`, computes Hansen's `J = n * g' W g` and its chi-squared p-value for unpenalized over-identified `TwoStep`/`Iterative` fits, and reports `NaN` for just-identified, penalized, or `OneStep` fits (resolving RMC-BestFit #18). `fixtures/callback/gmm.json` (`over_identified_three_moments`) now pins both `j_stat` and `j_stat_pval` to `rel 1e-7` across all four runners.
+
+- **Where:** `RMC.BestFit/Estimation/GeneralizedMethodOfMoments.cs`, `PostProcess`.
+- **What:** previously computed `g' V^-1 g` by inverting the rank-(q-p) matrix `V = S - D(D'S^-1 D)^-1 D'`,
+  amplifying optimizer stopping tolerances into arbitrary noise across runtimes and optimizers.
+
+
+## COSMETIC — `DataFrame.LinearTrendTest` computes a dead local and duplicates the expression, and does not call the identical `HypothesisTests.LinearTrendTest`
+- **Status (RMC-BestFit v2.0.1, corehydro v0.15.0): RESOLVED UPSTREAM AND PORTED.** `DataFrame.LinearTrendTest` now delegates directly to `HypothesisTests.LinearTrendTest(indexes, values)`, removing the duplicated regression/Student-t body and unused local `d`.
+
+- **Where:** `RMC.BestFit/src/RMC.BestFit/Models/DataFrame/DataFrame.cs`, `LinearTrendTest`.
+
+
+## BUG — `PointProcessModel`'s seasonal day-of-year list is date-sorted while the likelihood pairs it positionally with an unsorted series
+- **Status (RMC-BestFit v2.0.1, corehydro v0.15.0): RESOLVED UPSTREAM AND PORTED.** `PointProcessModel.SetAMSData()` now computes each ordinate's block day directly in `ExactSeries` order via `GetBlockDay(...)` rather than extracting days from a date-sorted shifted `TimeSeries`, eliminating the positional mismatch on unsorted water-year records.
+
+- **Where:** `RMC-BestFit/src/RMC.BestFit/Models/UnivariateDistribution/PointProcessModel.cs`,
+  `SetAMSData()`.

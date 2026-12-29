@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataTypes/IntervalData.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataTypes/IntervalData.cs @ 0d478ef
 //
 // Interval censored data ordinate: an observation with known bounds but an uncertain exact
 // value (Value is the most-likely value inside [LowerValue, UpperValue]).

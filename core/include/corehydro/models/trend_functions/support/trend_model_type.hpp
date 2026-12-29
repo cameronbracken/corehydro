@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/TrendFunctions/Support/TrendModelType.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/TrendFunctions/Support/TrendModelType.cs @ 0d478ef
 //
 // Enumeration of supported trend model types used to represent how distribution
 // parameters vary with time. Member names and order mirror the C# enum exactly.

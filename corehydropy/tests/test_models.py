@@ -208,12 +208,15 @@ def test_every_family_builds_and_validates(name):
 
 
 def test_training_time_steps_is_required_for_a_short_series():
-    # The model default is max(30, floor(0.8 * n)); for a 20-point series that is 30, which
-    # exceeds the series and fails validation until the caller sets it.
-    v = ch.model_validate(ch.model_ar(SERIES, p=1))
+    # BestFit v2.0.1 DefaultTrainingWindow uses max(order + 10, floor(0.8 * n)): a 20-point AR(1)
+    # series defaults to 16 (valid), whereas a 10-point AR(1) series defaults to 11 > 10 and fails
+    # validation until training_time_steps is set explicitly.
+    assert ch.model_validate(ch.model_ar(SERIES, p=1))["is_valid"] is True
+    short_series = SERIES[:10]
+    v = ch.model_validate(ch.model_ar(short_series, p=1))
     assert v["is_valid"] is False
-    assert any("Training time steps" in m for m in v["messages"])
-    assert ch.model_validate(ch.model_ar(SERIES, p=1, training_time_steps=15))["is_valid"]
+    assert any("default training window" in m for m in v["messages"])
+    assert ch.model_validate(ch.model_ar(short_series, p=1, training_time_steps=8))["is_valid"]
 
 
 def test_time_series_models_reject_a_censored_frame():

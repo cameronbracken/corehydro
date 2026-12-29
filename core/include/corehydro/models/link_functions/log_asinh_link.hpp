@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/LinkFunctions/LogASinHLink.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/LinkFunctions/LogASinHLink.cs @ 0d478ef
 //
 // A positive-support sinh-arcsinh link applied to log-relative scale. Maps a positive
 // parameter (a scale / standard deviation) to an unconstrained link-space variable by

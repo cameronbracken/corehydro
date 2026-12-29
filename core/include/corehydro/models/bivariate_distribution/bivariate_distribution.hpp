@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/BivariateDistribution/BivariateDistribution.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/BivariateDistribution/BivariateDistribution.cs @ 0d478ef
 //
 // A bivariate joint-distribution model: two pre-fit univariate marginals (X and Y) plus a
 // BivariateCopula describing their dependence. The estimators (MLE/MAP/Bayesian) fit ONLY the

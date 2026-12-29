@@ -240,7 +240,12 @@ list ch_analysis_b17c_run_(std::string model_json, doubles dataset, std::string 
 
     writable::doubles exceedance, point_estimates, lower_ci, upper_ci, beta1, nu, quantile_variance;
     double conf = NA_REAL;
-    auto ci = analysis.compute_cohn_style_confidence_intervals();
+    // BestFit v2.0.1 restricts Cohn CIs to exact-only LP3 fits; leave empty when unsupported.
+    std::optional<analyses::CohnConfidenceIntervalResult> ci;
+    try {
+        ci = analysis.compute_cohn_style_confidence_intervals();
+    } catch (const std::logic_error&) {
+    }
     if (ci.has_value()) {
         exceedance = writable::doubles(ci->exceedance_probabilities.begin(),
                                        ci->exceedance_probabilities.end());
@@ -264,11 +269,13 @@ list ch_analysis_b17c_run_(std::string model_json, doubles dataset, std::string 
         const std::vector<double>& best = analysis.gmm()->best_parameter_set().values;
         parameters = writable::doubles(best.begin(), best.end());
         int p = static_cast<int>(best.size());
-        cov_dim = p;
-        auto cov = analysis.gmm()->get_covariance_matrix();
-        covariance = writable::doubles(static_cast<R_xlen_t>(p) * p);
-        for (int i = 0; i < p; ++i)
-            for (int j = 0; j < p; ++j) covariance[i * p + j] = cov(i, j);
+        corehydro::numerics::math::linalg::Matrix cov(std::max(1, p));
+        if (analysis.gmm()->try_get_covariance(best, true, cov)) {
+            cov_dim = p;
+            covariance = writable::doubles(static_cast<R_xlen_t>(p) * p);
+            for (int i = 0; i < p; ++i)
+                for (int j = 0; j < p; ++j) covariance[i * p + j] = cov(i, j);
+        }
     }
 
     // T20: the ensemble frequency curves off AnalysisResults -- the ONLY B17C output that depends
@@ -290,6 +297,8 @@ list ch_analysis_b17c_run_(std::string model_json, doubles dataset, std::string 
         "total_replicates"_nm = writable::integers({boot != nullptr ? boot->total_replicates() : 0}),
         "attempted_replicates"_nm =
             writable::integers({boot != nullptr ? boot->attempted_replicates() : 0}),
+        "attempted_realizations"_nm =
+            writable::integers({boot != nullptr ? boot->attempted_realizations() : 0}),
         "failed_replicates"_nm = writable::integers({boot != nullptr ? boot->failed_replicates() : 0}),
         "valid_replicates"_nm = writable::integers({boot != nullptr ? boot->valid_replicates() : 0}),
         "retained_replicates"_nm =
@@ -300,6 +309,10 @@ list ch_analysis_b17c_run_(std::string model_json, doubles dataset, std::string 
             writable::doubles({boot != nullptr ? boot->average_retries() : NA_REAL}),
         "pivot_rejections"_nm =
             writable::integers({boot != nullptr ? boot->pivot_rejections() : 0}),
+        "bound_repairs"_nm =
+            writable::integers({boot != nullptr ? boot->bound_repairs() : 0}),
+        "bound_repair_rate"_nm =
+            writable::doubles({boot != nullptr ? boot->bound_repair_rate() : NA_REAL}),
         "mahalanobis_rejections"_nm =
             writable::integers({boot != nullptr ? boot->mahalanobis_rejections() : 0}),
         "transform_failures"_nm =

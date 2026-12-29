@@ -1,20 +1,37 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/SpatialExtremes/SpatialGEVSiteResults.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/SpatialExtremes/SpatialGEVSiteResults.cs @ 0d478ef
 //
 // Plain result DTO: the GEV (location/scale/shape) parameters and quantile curves for a single site
 // (or, when site_index == -1, an ungauged prediction location) produced by SpatialGEVAnalysis. Each
 // field mirrors the C# property one-for-one (snake_case), value-initialized. The C# XML docs carry
 // no numeric content and are dropped. The never-mutate rule is relaxed for this DTO (the analysis
-// fills and, in InflatePosteriorCovariance, edits it in place, mirroring the mutable C# class).
+// fills and, in InflatePosteriorCovariance / RunSpatialBootstrap, edits it in place, mirroring the
+// mutable C# class).
+//
+// `SpatialGEVUncertaintyMethod` (defined in SpatialGEVAnalysis.cs in C#) lives here so this DTO
+// header stays self-contained with no circular include against spatial_gev_analysis.hpp; both are
+// in `namespace corehydro::analyses`.
 #pragma once
 #include <vector>
 
 namespace corehydro::analyses {
 
+// C# `SpatialGEVUncertaintyMethod` (SpatialGEVAnalysis.cs:24-56). Order + members governed by C#;
+// the leading `BayesianPosterior` is the default.
+enum class SpatialGEVUncertaintyMethod {
+    BayesianPosterior,
+    BayesianInflated,
+    GodambeSandwich,
+    SpatialBootstrap,
+};
+
 struct SpatialGEVSiteResults {
     // Site index (0-based). -1 indicates an ungauged (predicted) location (C# 34).
     int site_index = 0;
 
-    // Site coordinates [X, Y] (C# 39).
+    // Uncertainty method that produced the interval bounds of this result (C# 40).
+    SpatialGEVUncertaintyMethod uncertainty_method = SpatialGEVUncertaintyMethod::BayesianPosterior;
+
+    // Site coordinates [X, Y] (C# 45).
     std::vector<double> coordinate;
 
     // GEV location parameter (xi): posterior mean + credible bounds (C# 48/53/58).

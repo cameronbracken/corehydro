@@ -1,6 +1,6 @@
 {
   "kind": "data_frame",
-  "source": "src/RMC.BestFit/Models/DataFrame/DataFrame.cs @ c2e6192; hypothesis-test literals from src/RMC.BestFit.Tests/DataFrame/ExactDataHypothesisTests.cs, already transcribed in core/tests/test_data_frame_facades.cpp (P4 Task 5). Datasets are the SAME arrays fixtures/toolbox/hypothesis.json already carries (harricana69/noise126/jb_known13/data30a+data30b/data10a+data10b/trend_cos100), reused verbatim rather than re-transcribed a second time, since that file's arrays are independently verified byte-identical against the checked-out submodule. summary_exact/summary_all/standardized have NO upstream test literal (ExactDataHypothesisTests.cs and NonparametricEmpiricalTests.cs only assert finiteness/NaN patterns for those three methods, not exact values) -- curated with `python3 tools/verify_oracles.py --dump`, each such assertion says so in its own `source`.",
+  "source": "src/RMC.BestFit/Models/DataFrame/DataFrame.cs @ 0d478ef; hypothesis-test literals from src/RMC.BestFit.Tests/DataFrame/ExactDataHypothesisTests.cs, already transcribed in core/tests/test_data_frame_facades.cpp (P4 Task 5). Datasets are the SAME arrays fixtures/toolbox/hypothesis.json already carries (harricana69/noise126/jb_known13/data30a+data30b/data10a+data10b/trend_cos100), reused verbatim rather than re-transcribed a second time, since that file's arrays are independently verified byte-identical against the checked-out submodule. summary_exact/summary_all/standardized have NO upstream test literal (ExactDataHypothesisTests.cs and NonparametricEmpiricalTests.cs only assert finiteness/NaN patterns for those three methods, not exact values) -- curated with `python3 tools/verify_oracles.py --dump`, each such assertion says so in its own `source`.",
   "datasets": {
     "unimodal30": [
       4.5, 5.2, 5.1, 4.9, 5.0, 5.3, 5.4, 4.8, 4.7, 5.2,
@@ -205,10 +205,10 @@
           "source": "no upstream test literal; structural (row count == exact count)" },
         { "method": "standardized", "select": "columns", "expected": 2, "mode": "abs", "tol": 1e-9,
           "source": "no upstream test literal; structural (2 columns: standardized value, standardized log10 value)" },
-        { "method": "standardized", "index": 0, "expected": 113.86615032707175, "mode": "rel", "tol": 1e-9,
-          "source": "no upstream test literal; curated with `python3 tools/verify_oracles.py --dump` (standardized_value of harricana[0] = 122)" },
-        { "method": "standardized", "index": 1, "expected": 2.0952017964896457, "mode": "rel", "tol": 1e-9,
-          "source": "no upstream test literal; curated with `python3 tools/verify_oracles.py --dump` (standardized_log10_value of harricana[0] = 122)" }
+        { "method": "standardized", "index": 0, "expected": 113.7110887940712, "mode": "rel", "tol": 1e-9,
+          "source": "no upstream test literal; curated with `python3 tools/verify_oracles.py --dump` at RMC-BestFit v2.0.1 (1000-step CentralMoments; standardized_value of harricana[0] = 122)" },
+        { "method": "standardized", "index": 1, "expected": 2.0948448242412798, "mode": "rel", "tol": 1e-9,
+          "source": "no upstream test literal; curated with `python3 tools/verify_oracles.py --dump` at RMC-BestFit v2.0.1 (1000-step CentralMoments; standardized_log10_value of harricana[0] = 122)" }
       ]
     },
     {

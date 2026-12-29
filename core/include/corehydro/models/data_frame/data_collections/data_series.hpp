@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataCollections/DataSeries.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataCollections/DataSeries.cs @ 0d478ef
 //
 // Abstract typed-list base over polymorphic Data ordinates. The C# class implements
 // IList<Data> over a protected List<Data>; the C++ port wraps a

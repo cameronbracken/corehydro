@@ -29,13 +29,22 @@
 
 #include "corehydro/analyses/rating_curve/rating_curve_analysis.hpp"
 #include "corehydro/models/rating_curve/rating_curve.hpp"
+#include "corehydro/numerics/data/goodness_of_fit.hpp"
 #include "corehydro/numerics/data/time_series/time_series.hpp"
+#include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
+#include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
 #include "check.hpp"
 
 using corehydro::analyses::RatingCurveAnalysis;
+using corehydro::estimation::PointEstimateType;
 using corehydro::models::RatingCurve;
+using corehydro::numerics::data::GoodnessOfFit;
 using corehydro::numerics::data::TimeInterval;
 using corehydro::numerics::data::TimeSeries;
+using corehydro::numerics::distributions::Normal;
+using corehydro::numerics::math::optimization::ParameterSet;
+using corehydro::numerics::sampling::mcmc::MCMCResults;
 
 namespace {
 
@@ -286,6 +295,80 @@ void test_run_invalid_configuration_throws() {
     CHECK_THROWS(a->run());
 }
 
+// Counting probe verifying RatingCurveAnalysis AIC/BIC calls data_log_likelihood once at MAP.
+class CountingRatingCurve : public RatingCurve {
+   public:
+    CountingRatingCurve(const TimeSeries& stage, const TimeSeries& discharge, double fixed_data_ll)
+        : RatingCurve(stage, discharge, 1), fixed_data_ll_(fixed_data_ll) {}
+
+    mutable int data_calls = 0;
+    mutable int prior_calls = 0;
+    mutable int posterior_calls = 0;
+    mutable std::vector<double> last_data_params;
+
+    double data_log_likelihood(std::vector<double>& parameters) const override {
+        ++data_calls;
+        last_data_params = parameters;
+        return fixed_data_ll_;
+    }
+    double prior_log_likelihood(std::vector<double>& /*parameters*/) const override {
+        ++prior_calls;
+        return 7.0;
+    }
+    double log_likelihood(std::vector<double>& /*parameters*/) const override {
+        ++posterior_calls;
+        return fixed_data_ll_ + 7.0;
+    }
+
+   private:
+    double fixed_data_ll_;
+};
+
+// ---- v2.0.1: AIC/BIC at MAP evaluate data_log_likelihood (excluding prior) ----
+void test_information_criteria_use_data_log_likelihood() {
+    constexpr double kDataLl = -42.5;
+    RatingCurve::SyntheticData d = make_single_segment_data(25);
+    auto probe = std::make_unique<CountingRatingCurve>(d.stage_data, d.discharge_data, kDataLl);
+    probe->parameters()[0].set_prior_distribution(std::make_unique<Normal>(0.5, 0.1));
+    CountingRatingCurve* probe_raw = probe.get();
+
+    RatingCurveAnalysis analysis(std::move(probe));
+    analysis.set_stage_bins(15);
+    analysis.bayesian_analysis().set_point_estimator(PointEstimateType::PosteriorMean);
+    analysis.bayesian_analysis().set_output_length(6);
+
+    std::vector<double> map_values = true_params();
+    std::vector<ParameterSet> draws = {
+        ParameterSet({0.48, 0.98, 1.98, 0.048}, -50.0),
+        ParameterSet({0.49, 0.99, 1.99, 0.049}, -49.0),
+        ParameterSet({0.50, 1.00, 2.00, 0.050}, -48.0),
+        ParameterSet({0.51, 1.01, 2.01, 0.051}, -48.5),
+        ParameterSet({0.52, 1.02, 2.02, 0.052}, -49.5),
+        ParameterSet({0.50, 1.00, 2.00, 0.050}, -48.2),
+    };
+    analysis.bayesian_analysis().set_custom_mcmc_results(
+        MCMCResults(ParameterSet(map_values, kDataLl + 7.0), draws, /*alpha=*/0.1),
+        /*skip_information_criteria=*/true);
+
+    analysis.create_uncertainty_analysis_results();
+
+    CHECK_EQ(probe_raw->data_calls, 1);
+    CHECK_EQ(probe_raw->prior_calls, 0);
+    CHECK_EQ(probe_raw->posterior_calls, 0);
+    CHECK_EQ(probe_raw->last_data_params.size(), map_values.size());
+    for (std::size_t i = 0; i < map_values.size(); ++i) {
+        CHECK_NEAR(probe_raw->last_data_params[i], map_values[i], 1e-12);
+    }
+
+    const auto* res = analysis.analysis_results();
+    CHECK_TRUE(res != nullptr);
+    int k = probe_raw->number_of_parameters();
+    int n_aligned = static_cast<int>(probe_raw->get_aligned_observations().size());
+    CHECK_NEAR(res->aic, GoodnessOfFit::aic(k, kDataLl), 1e-12);
+    CHECK_NEAR(res->bic, GoodnessOfFit::bic(n_aligned, k, kDataLl), 1e-12);
+    CHECK_TRUE(std::fabs(res->aic - GoodnessOfFit::aic(k, kDataLl + 7.0)) > 1.0);
+}
+
 }  // namespace
 
 int main() {
@@ -310,6 +393,7 @@ int main() {
     test_clear_uncertainty_results_safe_on_fresh();
     test_bayesian_analysis_can_be_configured();
     test_run_invalid_configuration_throws();
+    test_information_criteria_use_data_log_likelihood();
 
     return chtest::summary("rating_curve_analysis");
 }

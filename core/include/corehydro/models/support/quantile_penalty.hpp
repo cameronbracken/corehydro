@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/Support/QuantilePenalty.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/Support/QuantilePenalty.cs @ 0d478ef
 //
 // A penalty term for a specific quantile in Bulletin 17C analysis. Quantile penalties
 // incorporate prior information about specific flood quantiles (historical flood estimates,

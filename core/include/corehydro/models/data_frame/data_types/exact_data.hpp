@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataTypes/ExactData.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataTypes/ExactData.cs @ 0d478ef
 //
 // Exact data ordinate: a precisely measured observation (systematic record).
 //

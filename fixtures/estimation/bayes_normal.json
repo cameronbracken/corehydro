@@ -1,7 +1,7 @@
 {
   "target": "BayesianAnalysis",
   "kind": "model_estimation",
-  "source": "RMC-BestFit/src/RMC.BestFit/Estimation/BayesianAnalysis.cs @ fc28c0c -- exact oracle values dumped from the REAL C# BayesianAnalysis (DEMCzs sampler) via tools/oracle_emitter (Task T12), run with parallel:false so chain generation is serial (matching the C++ port). TOLERANCES: (1) chain_value at rel 1e-11 -- DEMCzs is pure-RNG (Mersenne Twister + differential-evolution + snooker proposals), no gradients; the seeded MarkovChains reproduce bit-identically across C#/C++/R/Python at the Phase-3 DEMCzs digest tier (see fixtures/sampling/mcmc/demczs.json's normal_short_exact; the first-iteration values 25229.185.../38800.788... are the SAME initial population, confirming the shared seed cascade). One entry (chain 3, draw 0, mu) froze on its prior's lower bound in both languages -> mode 'equal' (rel against exact 0 is undefined). (2) posterior_mean at rel 1e-9, and (3) dic/waic/looic at rel 1e-8 (waic/looic) and rel 1e-6 (dic). These read the pooled Output samples, which for a POPULATION sampler (DEMCz/DEMCzs) drift cross-language once the OutputLength-driven output phase runs long enough for sub-ULP accept/reject noise to amplify (see fixtures/README.md's population-sampler divergence finding). This case deliberately sets output_length=400 (output phase = ceil(400/4)=100 iterations, matching the 100-iteration MarkovChains window and staying BEFORE that amplification), so the Output-derived quantities reproduce to ~1e-11..1e-14 rather than needing the 0.05 output-phase tolerance the long-run rstan cases use. dic keeps rel 1e-6 headroom for its Parallel.For (Tools.ParallelAdd) reduction, which is not bit-reproducible even C#-to-C# (measured ~1e-13 absolute run-to-run); NOT faked. NOTE (port-fidelity): the C# univariate model applies a Jeffreys 1/scale prior by default (UseJeffreysRuleForScale=true); the C++ core's UnivariateDistributionModel::prior_log_likelihood was extended in T12 to match, which is why MAP and these Bayesian posteriors reproduce. Validate() bounds (chains 4-20, warmup>=50, iterations>=100, output_length>=100) are respected.",
+  "source": "RMC-BestFit/src/RMC.BestFit/Estimation/BayesianAnalysis.cs @ 0d478ef -- exact oracle values dumped from the REAL C# BayesianAnalysis (DEMCzs sampler) via tools/oracle_emitter, run with parallel:false so chain generation is serial (matching the C++ port). Re-pinned at BestFit v2.0.1 (0d478ef): PSIS-LOO now follows R loo 2.10.0 / Zhang-Stephens GPD fitting and DIC/WAIC reductions are deterministic. On the 100-iteration unconverged case (normal_demczs_short_exact), obs 6 sits 2 ULPs (3.33e-16) from the Zhang-Stephens degenerate-tail step !(reference_excess > ordered_excesses[0]), so normal cross-compiler libm/FMA rounding flips pareto_k[6] from 23.2 to +inf and jumps looic by 0.24% (observed on Ubuntu g++ 15.2 -O2); therefore looic is pinned on the well-conditioned 200-iteration case (normal_demczs_looic_well_conditioned, seed=42, all observations finite with min(eq - e0) = 1.94e-4), where looic/waic/dic/posterior_mean agree to <3e-13 across FMA, non-FMA, and .NET. TOLERANCES: (1) chain_value at rel 1e-11, (2) posterior_mean at rel 1e-9, (3) waic/looic at rel 1e-8 and dic at rel 1e-6.",
   "datasets": {
     "annual_peaks": [12500, 15300, 9870, 21000, 18400, 11200, 26800, 14100, 19500, 11600]
   },
@@ -38,8 +38,29 @@
         { "method": "posterior_mean", "args": [0], "expected": 16504.609040561045, "mode": "rel", "tol": 1e-9 },
         { "method": "posterior_mean", "args": [1], "expected": 6298.474717221676, "mode": "rel", "tol": 1e-9 },
         { "method": "dic", "args": [], "expected": 204.4064130540121, "mode": "rel", "tol": 1e-6 },
-        { "method": "waic", "args": [], "expected": 205.34413621649747, "mode": "rel", "tol": 1e-8 },
-        { "method": "looic", "args": [], "expected": 204.81725004232317, "mode": "rel", "tol": 1e-8 }
+        { "method": "waic", "args": [], "expected": 205.34413621649747, "mode": "rel", "tol": 1e-8 }
+      ]
+    },
+    {
+      "name": "normal_demczs_looic_well_conditioned",
+      "construct": {
+        "model": { "family": "Normal", "dataset": "annual_peaks" },
+        "sampler": "DEMCzs",
+        "settings": {
+          "seed": 42,
+          "number_of_chains": 4,
+          "iterations": 200,
+          "warmup_iterations": 100,
+          "thinning_interval": 1,
+          "output_length": 400
+        }
+      },
+      "assertions": [
+        { "method": "posterior_mean", "args": [0], "expected": 15584.725773565537, "mode": "rel", "tol": 1e-9 },
+        { "method": "posterior_mean", "args": [1], "expected": 7728.0475882506726, "mode": "rel", "tol": 1e-9 },
+        { "method": "dic", "args": [], "expected": 205.56625891451955, "mode": "rel", "tol": 1e-6 },
+        { "method": "waic", "args": [], "expected": 205.69983844092602, "mode": "rel", "tol": 1e-8 },
+        { "method": "looic", "args": [], "expected": 205.74071963296072, "mode": "rel", "tol": 1e-8 }
       ]
     }
   ]

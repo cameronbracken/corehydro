@@ -22,7 +22,7 @@
           "expected": 0.75,
           "mode": "rel",
           "tol": 1e-12,
-          "note": "C# Test_PlottingPositions_ValueBelowOwnThreshold_UsesCensoredBranch: an explicit value below its own covering threshold is classified as censored, not by a globally sorted band."
+          "note": "C# Test_PlottingPositions_ValueBelowOwnThreshold_RemainsObserved (v2.0.1): an explicit value below its covering threshold remains observed; with two explicit observations at a common threshold Weibull plotting positions are 0.75 and 0.25."
         },
         {
           "method": "plotting_position",

@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/TrendFunctions/CubicTrend.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/TrendFunctions/CubicTrend.cs @ 0d478ef
 //
 // Cubic trend model:
 //   y(t) = alpha + beta * (t - StartIndex) + gamma * (t - StartIndex)^2

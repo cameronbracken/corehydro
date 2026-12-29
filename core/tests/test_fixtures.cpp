@@ -3062,10 +3062,10 @@ static double dispatch_estimation(EstimationCase& ec, const std::string& m, cons
     if (m == "aic") return f.aic;
     if (m == "bic") {
         // `n` is a SAMPLE SIZE supplied by the assertion, not an index, so this stays live.
-        // MaximumLikelihood::get_bic(n) (maximum_likelihood.hpp:448-453) IS this call --
-        // GoodnessOfFit::bic(n, number_of_parameters(), maximum_log_likelihood()) -- evaluated
-        // off the runner's FitResult rather than re-derived.
-        return corehydro::numerics::data::GoodnessOfFit::bic(a[0].get<int>(), n, f.log_likelihood);
+        // At BestFit v2.0.1 both MaximumLikelihood::get_bic(n) and MaximumAPosteriori::get_bic(n)
+        // evaluate GoodnessOfFit::bic(n, number_of_parameters(), data_log_likelihood).
+        return corehydro::numerics::data::GoodnessOfFit::bic(a[0].get<int>(), n,
+                                                             f.data_log_likelihood);
     }
     throw std::runtime_error("unknown model_estimation fixture method: " + m);
 }
@@ -3500,7 +3500,13 @@ static AnalysisResult build_and_run_analysis(const std::string& target, const js
         if (construct.contains("seed")) ba.set_prng_seed(construct["seed"].get<int>());
         if (construct.contains("output_length")) ba.set_output_length(construct["output_length"].get<int>());
         analysis.run();
-        auto ci = analysis.compute_cohn_style_confidence_intervals();
+        // BestFit v2.0.1 throws on Cohn CI for non-LP3 or any censored/low-outlier frame; leave
+        // the optional Cohn fields empty when not supported (matches oracle_emitter/Program.cs).
+        std::optional<an::CohnConfidenceIntervalResult> ci;
+        try {
+            ci = analysis.compute_cohn_style_confidence_intervals();
+        } catch (const std::logic_error&) {
+        }
         if (ci.has_value()) {
             r.exceedance = ci->exceedance_probabilities;
             r.point_estimates = ci->point_estimates;

@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Estimation/NumericalDiff.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Estimation/NumericalDiff.cs @ 0d478ef
 //
 // Centralized numerical differentiation with adaptive step sizing and flat-spot
 // detection, used by the BestFit MLE/MAP estimators (Phase 4).

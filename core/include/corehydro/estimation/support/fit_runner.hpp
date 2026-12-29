@@ -59,11 +59,12 @@ struct FitResult {
     std::vector<std::string> parameter_names;
     std::vector<double> parameters;
     double log_likelihood = kNaN;
+    double data_log_likelihood = kNaN;
     double prior_log_likelihood = kNaN;
     double aic = kNaN;
     double bic = kNaN;
     int nobs = 0;
-    // Row-major n x n; empty when hessian was not requested, all-NaN when n < 2.
+    // Row-major n x n; empty when hessian was not requested, all-NaN when covariance fails.
     std::vector<double> covariance;
     std::vector<double> standard_errors;
     std::vector<double> correlation;
@@ -161,6 +162,38 @@ inline std::vector<std::string> parameter_names_of(const TModel& model) {
     return names;
 }
 
+// Parameter names aligned to the MCMC sampler's stored coordinates: for a K-component
+// MixtureModel (K > 1) at BestFit v2.0.1, BayesianAnalysis drops the derived final weight
+// coordinate at index K - 1, so the sampled vectors and diagnostics have length p - 1.
+inline std::vector<std::string> sampled_parameter_names_of(
+    const corehydro::models::ModelBase& model, std::size_t sampled_count) {
+    std::vector<std::string> all = parameter_names_of(model);
+    if (sampled_count == all.size()) return all;
+    if (const auto* mix = dynamic_cast<const corehydro::models::MixtureModel*>(&model)) {
+        if (mix->is_sampled_weight_vector_length(static_cast<int>(sampled_count)) &&
+            mix->mixture() != nullptr && mix->mixture()->component_count() > 1) {
+            std::size_t derived_idx =
+                static_cast<std::size_t>(mix->mixture()->component_count() - 1);
+            if (derived_idx < all.size()) {
+                all.erase(all.begin() + static_cast<std::ptrdiff_t>(derived_idx));
+                return all;
+            }
+        }
+    }
+    all.resize(sampled_count);
+    return all;
+}
+
+// Expands stored MCMC coordinates to full physical model parameters (needed for K-1 MixtureModel).
+inline std::vector<double> physical_parameters_of(
+    const corehydro::models::ModelBase& model, const std::vector<double>& sampled) {
+    if (const auto* mix = dynamic_cast<const corehydro::models::MixtureModel*>(&model)) {
+        std::vector<double> physical;
+        if (mix->try_get_physical_parameters(sampled, physical)) return physical;
+    }
+    return sampled;
+}
+
 // Builds a concrete Bulletin17CDistribution (NOT a ModelBase -- the GMM ctor takes it as
 // IGMMModel&; see model_spec.hpp's build_bulletin17c_model note) and fits it by GMM. Copied
 // verbatim from `build_and_fit_gmm` at corehydror/src/estimation.cpp:107-120, including
@@ -192,6 +225,7 @@ void fill_common(FitResult& r, TEstimator& e, corehydro::models::ModelBase& mode
     r.parameter_names = parameter_names_of(model);
     r.log_likelihood = e.maximum_log_likelihood();
     std::vector<double> values = best;
+    r.data_log_likelihood = model.data_log_likelihood(values);
     r.prior_log_likelihood = model.prior_log_likelihood(values);
     r.nobs = static_cast<int>(model.pointwise_data_log_likelihood(best).size());
     r.aic = e.get_aic();
@@ -201,14 +235,14 @@ void fill_common(FitResult& r, TEstimator& e, corehydro::models::ModelBase& mode
     r.function_evaluations = e.total_function_evaluations();
 
     if (!want_hessian) return;
-    if (n < 2) {
-        // C# GetCovarianceMatrix throws below two parameters; report NaN, never zeros.
+    Matrix cov(std::max(1, n));
+    if (n < 1 || !e.try_get_covariance_matrix(cov)) {
+        // Covariance unavailable (e.g. failed Hessian inversion); report NaN, never zeros.
         r.covariance.assign(static_cast<std::size_t>(n * n), FitResult::kNaN);
         r.standard_errors.assign(static_cast<std::size_t>(n), FitResult::kNaN);
         r.correlation.assign(static_cast<std::size_t>(n * n), FitResult::kNaN);
         return;
     }
-    auto cov = e.get_covariance_matrix();
     auto corr = e.get_correlation_matrix();
     r.covariance.resize(static_cast<std::size_t>(n * n));
     r.correlation.resize(static_cast<std::size_t>(n * n));
@@ -386,46 +420,43 @@ inline FitResult run_fit(const std::string& target, const std::string& construct
 
         FitResult r;
         r.method = "BayesianAnalysis";
-        r.parameter_names = parameter_names_of(*model);
 
         const auto& point = ba.point_estimate();
+        const int n_sampled = static_cast<int>(point.values.size());
+        r.parameter_names = sampled_parameter_names_of(*model, point.values.size());
         r.parameters.assign(point.values.begin(), point.values.end());
-        std::vector<double> values = point.values;
-        r.nobs = static_cast<int>(model->pointwise_data_log_likelihood(values).size());
+        std::vector<double> physical_values = physical_parameters_of(*model, point.values);
+        r.nobs = static_cast<int>(model->pointwise_data_log_likelihood(physical_values).size());
         // BayesianAnalysis exposes no get_aic()/get_bic() of its own (unlike MLE/MAP), so these
-        // are recomputed here from the point estimate with the same -2*logL + 2k / -2*logL +
-        // k*log(n) definitions GoodnessOfFit::aic/bic implement for every other estimator.
-        // `point.fitness` is the POSTERIOR (data + prior) log-likelihood the sampler tracked for
-        // MCMC ParameterSets (unlike the ML/MAP optimizers' negated-fitness convention -- see
-        // mcmc_sampler.hpp's mean_log_likelihood_ accumulation), matching MAP's own
-        // maximum_log_likelihood(), which is likewise the log-posterior at its optimum -- so aic/
-        // bic stay comparable across the MaximumLikelihood/MaximumAPosteriori/BayesianAnalysis
-        // targets.
+        // are recomputed here from the point estimate using DataLogLikelihood and effective
+        // parameter count `n_sampled` (matching BestFit v2.0.1 MixtureAnalysis / MAP AIC/BIC).
         r.log_likelihood = point.fitness;
-        r.prior_log_likelihood = model->prior_log_likelihood(values);
-        int n_params = model->number_of_parameters();
-        r.aic = corehydro::numerics::data::GoodnessOfFit::aic(n_params, r.log_likelihood);
-        r.bic = corehydro::numerics::data::GoodnessOfFit::bic(r.nobs, n_params, r.log_likelihood);
+        r.data_log_likelihood = model->data_log_likelihood(physical_values);
+        r.prior_log_likelihood = model->prior_log_likelihood(physical_values);
+        r.aic = corehydro::numerics::data::GoodnessOfFit::aic(n_sampled, r.data_log_likelihood);
+        r.bic = corehydro::numerics::data::GoodnessOfFit::bic(r.nobs, n_sampled,
+                                                              r.data_log_likelihood);
 
         const auto& results = *ba.results();
         int n_chains = static_cast<int>(results.markov_chains.size());
         int n_iterations = n_chains > 0 ? static_cast<int>(results.markov_chains[0].size()) : 0;
-        r.chain_dims = {n_chains, n_iterations, n_params};
+        r.chain_dims = {n_chains, n_iterations, n_sampled};
         r.draws.resize(static_cast<std::size_t>(n_chains) * static_cast<std::size_t>(n_iterations) *
-                       static_cast<std::size_t>(n_params));
+                       static_cast<std::size_t>(n_sampled));
         std::size_t k = 0;
         for (int c = 0; c < n_chains; ++c)
             for (int it = 0; it < n_iterations; ++it)
-                for (int p = 0; p < n_params; ++p)
+                for (int p = 0; p < n_sampled; ++p)
                     r.draws[k++] = results.markov_chains[static_cast<std::size_t>(c)]
                                        [static_cast<std::size_t>(it)]
                                        .values[static_cast<std::size_t>(p)];
 
         r.posterior_rows = results.output.size();
-        r.posterior.resize(r.posterior_rows * static_cast<std::size_t>(n_params));
+        r.posterior.resize(r.posterior_rows * static_cast<std::size_t>(n_sampled));
         for (std::size_t row = 0; row < r.posterior_rows; ++row)
-            for (int p = 0; p < n_params; ++p)
-                r.posterior[row * static_cast<std::size_t>(n_params) + static_cast<std::size_t>(p)] =
+            for (int p = 0; p < n_sampled; ++p)
+                r.posterior[row * static_cast<std::size_t>(n_sampled) +
+                            static_cast<std::size_t>(p)] =
                     results.output[row].values[static_cast<std::size_t>(p)];
 
         r.acceptance_rates = results.acceptance_rates;
@@ -434,14 +465,14 @@ inline FitResult run_fit(const std::string& target, const std::string& construct
         r.posterior_mean.assign(results.posterior_mean.values.begin(),
                                 results.posterior_mean.values.end());
 
-        r.rhat.resize(static_cast<std::size_t>(n_params));
-        r.ess.resize(static_cast<std::size_t>(n_params));
-        r.summary_mean.resize(static_cast<std::size_t>(n_params));
-        r.summary_median.resize(static_cast<std::size_t>(n_params));
-        r.summary_sd.resize(static_cast<std::size_t>(n_params));
-        r.summary_lower.resize(static_cast<std::size_t>(n_params));
-        r.summary_upper.resize(static_cast<std::size_t>(n_params));
-        for (int p = 0; p < n_params; ++p) {
+        r.rhat.resize(static_cast<std::size_t>(n_sampled));
+        r.ess.resize(static_cast<std::size_t>(n_sampled));
+        r.summary_mean.resize(static_cast<std::size_t>(n_sampled));
+        r.summary_median.resize(static_cast<std::size_t>(n_sampled));
+        r.summary_sd.resize(static_cast<std::size_t>(n_sampled));
+        r.summary_lower.resize(static_cast<std::size_t>(n_sampled));
+        r.summary_upper.resize(static_cast<std::size_t>(n_sampled));
+        for (int p = 0; p < n_sampled; ++p) {
             const auto& stats =
                 results.parameter_results[static_cast<std::size_t>(p)].summary_statistics;
             r.rhat[static_cast<std::size_t>(p)] = stats.rhat;
@@ -463,7 +494,7 @@ inline FitResult run_fit(const std::string& target, const std::string& construct
 
         r.converged = true;
         r.status = "Success";
-        r.model_spec = fitted_spec(model_json, r.parameters);
+        r.model_spec = fitted_spec(model_json, physical_values);
         return r;
     }
     if (target == "GMM") {
@@ -617,7 +648,7 @@ inline FitDiagnostics run_fit_diagnostics(const std::string& target,
         int thin_every = construct.value_or("thin_every", 10);
         auto pri = ba.compute_prior_influence_diagnostics(thin_every);
         d.prior_influence = pri.prior_precision_share();
-        d.prior_influence_names = parameter_names_of(*model);
+        d.prior_influence_names = sampled_parameter_names_of(*model, d.prior_influence.size());
         return d;
     }
     if (target == "GMM") {

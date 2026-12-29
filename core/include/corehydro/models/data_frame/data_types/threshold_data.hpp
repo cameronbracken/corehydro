@@ -1,4 +1,5 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataTypes/ThresholdData.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataTypes/ThresholdData.cs @ 0d478ef
+// (v2.0.1 had only an XML-doc em-dash encoding repair.)
 //
 // Threshold censored data ordinate: a perception threshold over the window
 // [StartIndex, EndIndex] with counts of observations above/below the threshold value.

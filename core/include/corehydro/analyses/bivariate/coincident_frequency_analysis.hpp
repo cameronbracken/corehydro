@@ -1,4 +1,4 @@
-// ported from: Analyses/Bivariate/CoincidentFrequencyAnalysis.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Bivariate/CoincidentFrequencyAnalysis.cs @ 0d478ef
 //
 // Coincident frequency analysis (X6). Consumes a fitted BivariateAnalysis (X3) -- two marginals
 // X, Y plus a copula with its posterior copula chain -- plus an M x N response grid Z = f(X, Y),
@@ -29,14 +29,15 @@
 //      compute-layer caller here.
 //
 //   3. PRESENTATION SETTINGS. C# CFA owns a full `BayesianAnalysis` built via the parameterless
-//      `BayesianAnalysis()` ctor purely for its presentation settings (CredibleIntervalWidth,
-//      OutputLength, PointEstimator) -- CFA runs no chain. The ported `estimation::BayesianAnalysis`
-//      REQUIRES a `ModelBase&` (a C++ reference cannot be null) and drags in the entire MCMC-knob
-//      surface, so a model-less instance is not expressible. This port therefore owns a small
-//      `BayesianSettings` value holding EXACTLY the three settings CFA reads. It is a distinct
-//      object from the upstream BivariateAnalysis's `BayesianAnalysis` (the C#
-//      `BayesianAnalysis_OwnedNotProxiedFromUpstream` invariant), reuses `estimation::PointEstimateType`
-//      for the estimator field, and defaults to CredibleIntervalWidth = 0.90.
+//      `BayesianAnalysis()` ctor purely for its presentation and resampling settings
+//      (CredibleIntervalWidth, OutputLength, PointEstimator, PRNGSeed) -- CFA runs no chain. The
+//      ported `estimation::BayesianAnalysis` REQUIRES a `ModelBase&` (a C++ reference cannot be
+//      null) and drags in the entire MCMC-knob surface, so a model-less instance is not
+//      expressible. This port therefore owns a small `BayesianSettings` value holding EXACTLY the
+//      four settings CFA reads. It is a distinct object from the upstream BivariateAnalysis's
+//      `BayesianAnalysis` (the C# `BayesianAnalysis_OwnedNotProxiedFromUpstream` invariant),
+//      reuses `estimation::PointEstimateType` for the estimator field, and defaults to
+//      CredibleIntervalWidth = 0.90 and PRNGSeed = 12345.
 //
 //   4. OWNERSHIP. The upstream `BivariateAnalysis` is a GC reference in C#; here CFA holds a
 //      NON-OWNING `const BivariateAnalysis*` (nullable, mirroring the settable C# property + the
@@ -60,11 +61,10 @@
 //      hand-derived conditional-frequency oracle directly (deterministic math; no MCMC needed).
 //      `find_u_star_in_column` / `clamp_unit` stay private (exercised through `compute_fz_at_bin`).
 //
-//   8. PRESENTATION HELPERS SKIPPED: `GetPointEstimateDistribution` / `GetEmpiricalDistribution`
-//      (C# 862-940) build `EmpiricalDistribution` objects for GUI plotting; no ported/consumer path
-//      needs them (they would require porting the EmpiricalDistribution SortOrder ctor). Skipped;
-//      the exact per-draw AEP curve is available via `compute_aep_curve_for_draw` if a follow-up
-//      needs it.
+//   8. EMPIRICAL ACCESSORS: `get_point_estimate_distribution()` and
+//      `get_empirical_distribution(int)` return `std::unique_ptr<EmpiricalDistribution>` (nullptr
+//      when unavailable) with `p_descending = true` (survival/AEP axis), reusing the cached
+//      randomized copula/X/Y posterior index mapping built by `PosteriorIndexResampler`.
 //
 //   9. RUN ERROR REPORTING. With events dropped, `run()` lets a validation failure propagate as a
 //      `std::runtime_error` (the C# `InvalidOperationException`); other exceptions propagate to the
@@ -82,11 +82,13 @@
 
 #include "corehydro/analyses/bivariate/bivariate_analysis.hpp"
 #include "corehydro/analyses/support/analysis_base.hpp"
+#include "corehydro/analyses/support/posterior_index_resampler.hpp"
 #include "corehydro/estimation/bayesian_analysis.hpp"
 #include "corehydro/models/support/validation_result.hpp"
 #include "corehydro/numerics/data/statistics.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/distributions/copulas/base/bivariate_copula.hpp"
+#include "corehydro/numerics/distributions/empirical_distribution.hpp"
 #include "corehydro/numerics/distributions/normal.hpp"
 #include "corehydro/numerics/distributions/uncertainty_analysis/uncertainty_analysis_results.hpp"
 #include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
@@ -101,14 +103,18 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
     using UncertaintyAnalysisResults = corehydro::numerics::distributions::UncertaintyAnalysisResults;
     using MCMCResults = corehydro::numerics::sampling::mcmc::MCMCResults;
     using PointEstimateType = corehydro::estimation::PointEstimateType;
+    using EmpiricalDistribution = corehydro::numerics::distributions::EmpiricalDistribution;
+    using EmpiricalTransform = corehydro::numerics::distributions::EmpiricalTransform;
     using Normal = corehydro::numerics::distributions::Normal;
     using Matrix = std::vector<std::vector<double>>;
 
-    // Presentation settings owned by CFA (deviation 3). Holds only the three fields CFA reads.
+    // Presentation and resampling settings owned by CFA (deviation 3). Holds the four fields CFA
+    // reads (`prng_seed` controls cross-source posterior index resampling).
     struct BayesianSettings {
         double credible_interval_width = 0.90;
         int output_length = 10000;
         PointEstimateType point_estimator = PointEstimateType::PosteriorMean;
+        int prng_seed = 12345;
     };
 
     // C# NumberOfBins default (C# 156).
@@ -137,9 +143,20 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
         clear_results();
     }
 
-    // C# `BayesianAnalysis` (C# 163): the owned presentation settings (deviation 3).
+    // C# `BayesianAnalysis` (C# 163): the owned presentation/resampling settings (deviation 3).
     BayesianSettings& bayesian_analysis() { return bayesian_settings_; }
     const BayesianSettings& bayesian_analysis() const { return bayesian_settings_; }
+
+    // Mutates `bayesian_analysis().prng_seed` and clears derived results + the cached cross-source
+    // posterior index mapping when the seed changes (mirrors C# `BayesianAnalysis_PropertyChanged`
+    // for `PRNGSeed`). Direct writes to `bayesian_analysis().prng_seed` also trigger cache
+    // regeneration automatically because the cache checks the active seed on every lookup.
+    void set_prng_seed(int value) {
+        if (bayesian_settings_.prng_seed != value) {
+            bayesian_settings_.prng_seed = value;
+            clear_results();
+        }
+    }
 
     // C# `XValues` (C# 192): primary ordinates. Setter clears results.
     const std::vector<double>& x_values() const { return x_values_; }
@@ -171,12 +188,27 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
         }
     }
 
-    // C# `MarginalXChain` / `MarginalYChain` (C# 259-265): optional marginal posterior chains
-    // (non-owning; nullptr => point-estimate marginal fall-back). Plain get/set.
+    // C# `MarginalXChain` / `MarginalYChain` (C# 267-293): optional marginal posterior chains
+    // (non-owning; nullptr => point-estimate marginal fall-back). Changing a chain clears derived
+    // results and invalidates the cached cross-source posterior index mapping.
     const MCMCResults* marginal_x_chain() const { return marginal_x_chain_; }
-    void set_marginal_x_chain(const MCMCResults* value) { marginal_x_chain_ = value; }
+    void set_marginal_x_chain(const MCMCResults* value) {
+        if (marginal_x_chain_ == value) return;
+        marginal_x_chain_ = value;
+        clear_results();
+    }
     const MCMCResults* marginal_y_chain() const { return marginal_y_chain_; }
-    void set_marginal_y_chain(const MCMCResults* value) { marginal_y_chain_ = value; }
+    void set_marginal_y_chain(const MCMCResults* value) {
+        if (marginal_y_chain_ == value) return;
+        marginal_y_chain_ = value;
+        clear_results();
+    }
+
+    // Transient cached cross-source posterior index mapping (null until populated or after
+    // invalidation). Exposed read-only for diagnostics and white-box tests.
+    const std::vector<std::vector<int>>* posterior_random_indexes() const {
+        return posterior_random_indexes_ ? &*posterior_random_indexes_ : nullptr;
+    }
 
     // C# `AnalysisResults` (C# 271): null until estimated.
     const UncertaintyAnalysisResults* analysis_results() const {
@@ -190,8 +222,10 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
 
     // --- Lifecycle -------------------------------------------------------------------------
 
-    // C# `ClearResults` (C# 329): nulls both outputs and resets IsEstimated.
+    // C# `ClearResults` (C# 435): invalidates cached posterior indexes, nulls both outputs, and
+    // resets IsEstimated.
     void clear_results() {
+        invalidate_posterior_random_indexes();
         analysis_results_.reset();
         z_output_values_.reset();
         set_is_estimated(false);
@@ -234,13 +268,17 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
         std::vector<double> y_edges = compute_y_bin_edges(y_values_);
 
         // Determine realisation count: copula chain is required; marginal chains optional.
-        const std::optional<MCMCResults>& copula_opt = bivariate_analysis_->bayesian_analysis().results();
-        std::int64_t copula_realz = copula_opt ? static_cast<std::int64_t>(copula_opt->output.size()) : 0;
-        std::int64_t mx_realz = marginal_x_chain_ ? static_cast<std::int64_t>(marginal_x_chain_->output.size())
-                                                  : kIntMax;
-        std::int64_t my_realz = marginal_y_chain_ ? static_cast<std::int64_t>(marginal_y_chain_->output.size())
-                                                  : kIntMax;
-        std::int64_t realz = std::min(copula_realz, std::min(mx_realz, my_realz));
+        // Independently randomized without-replacement pairing per source via PosteriorIndexResampler.
+        const std::optional<MCMCResults>& copula_opt =
+            bivariate_analysis_->bayesian_analysis().results();
+        const std::vector<std::vector<int>>* random_indexes =
+            copula_opt ? get_or_create_posterior_random_indexes(*copula_opt) : nullptr;
+        int realz = (random_indexes != nullptr && !random_indexes->empty())
+                        ? static_cast<int>((*random_indexes)[0].size())
+                        : 0;
+        int marginal_x_source_row = marginal_x_chain_ == nullptr ? -1 : 1;
+        int marginal_y_source_row =
+            marginal_y_chain_ == nullptr ? -1 : 1 + (marginal_x_chain_ == nullptr ? 0 : 1);
 
         UncertaintyAnalysisResults r;
         r.mode_curve = compute_point_estimate_aep_curve(y_edges);
@@ -248,7 +286,7 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
         r.confidence_intervals.assign(static_cast<std::size_t>(K), {0.0, 0.0});
 
         if (realz <= 0) {
-            // Point-estimate-only path (C# 462-473): mean curve == mode curve, CIs are NaN bands.
+            // Point-estimate-only path (C# 571-585): mean curve == mode curve, CIs are NaN bands.
             r.mean_curve = r.mode_curve;
             for (int k = 0; k < K; ++k) {
                 r.confidence_intervals[static_cast<std::size_t>(k)][0] = kNaN;
@@ -258,22 +296,33 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
             return;
         }
 
-        int R = static_cast<int>(realz);
-        // aep_store[k][r] = AEP at output bin k under realisation r (C# 477-478).
-        std::vector<std::vector<double>> aep_store(static_cast<std::size_t>(K),
-                                                   std::vector<double>(static_cast<std::size_t>(R)));
-        for (int rr = 0; rr < R; ++rr) {
-            const std::vector<double>* mx = (marginal_x_chain_ &&
-                                             rr < static_cast<int>(marginal_x_chain_->output.size()))
-                                                ? &marginal_x_chain_->output[static_cast<std::size_t>(rr)].values
-                                                : nullptr;
-            const std::vector<double>* my = (marginal_y_chain_ &&
-                                             rr < static_cast<int>(marginal_y_chain_->output.size()))
-                                                ? &marginal_y_chain_->output[static_cast<std::size_t>(rr)].values
-                                                : nullptr;
-            std::vector<double> aep = compute_aep_curve_for_draw(
-                &copula_opt->output[static_cast<std::size_t>(rr)].values, mx, my, y_edges);
-            for (int k = 0; k < K; ++k) aep_store[static_cast<std::size_t>(k)][static_cast<std::size_t>(rr)] = aep[static_cast<std::size_t>(k)];
+        // aep_store[k][r] = AEP at output bin k under realisation r (C# 588-615).
+        std::vector<std::vector<double>> aep_store(
+            static_cast<std::size_t>(K), std::vector<double>(static_cast<std::size_t>(realz)));
+        for (int rr = 0; rr < realz; ++rr) {
+            std::size_t ur = static_cast<std::size_t>(rr);
+            const std::vector<double>* mx =
+                marginal_x_chain_ == nullptr
+                    ? nullptr
+                    : &marginal_x_chain_
+                           ->output[static_cast<std::size_t>(
+                               (*random_indexes)[static_cast<std::size_t>(marginal_x_source_row)]
+                                                [ur])]
+                           .values;
+            const std::vector<double>* my =
+                marginal_y_chain_ == nullptr
+                    ? nullptr
+                    : &marginal_y_chain_
+                           ->output[static_cast<std::size_t>(
+                               (*random_indexes)[static_cast<std::size_t>(marginal_y_source_row)]
+                                                [ur])]
+                           .values;
+            const std::vector<double>& copula_params =
+                copula_opt->output[static_cast<std::size_t>((*random_indexes)[0][ur])].values;
+            std::vector<double> aep = compute_aep_curve_for_draw(&copula_params, mx, my, y_edges);
+            for (int k = 0; k < K; ++k) {
+                aep_store[static_cast<std::size_t>(k)][ur] = aep[static_cast<std::size_t>(k)];
+            }
         }
 
         // Aggregate (C# 517-524).
@@ -506,7 +555,88 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
             result.validation_messages.emplace_back("Warning: NumberOfBins > 100 may result in slow run times.");
         }
 
+        if (bayesian_settings_.prng_seed < 0) {
+            result.is_valid = false;
+            result.validation_messages.emplace_back(
+                "The posterior-resampling PRNG seed must be nonnegative.");
+        }
+
         return result;
+    }
+
+    // --- Empirical distribution accessors (C# 982-1058) ------------------------------------
+
+    // C# `GetPointEstimateDistribution` (C# 982-1002): returns an EmpiricalDistribution over
+    // (ZOutputValues, point-estimate AEP) with descending probabilities, or nullptr if unavailable.
+    std::unique_ptr<EmpiricalDistribution> get_point_estimate_distribution() const {
+        if (bivariate_analysis_ == nullptr ||
+            !bivariate_analysis_->bayesian_analysis().is_estimated() ||
+            !z_output_values_.has_value() || !analysis_results_.has_value()) {
+            return nullptr;
+        }
+        try {
+            std::vector<double> y_edges = compute_y_bin_edges(y_values_);
+            std::vector<double> aep_curve = compute_point_estimate_aep_curve(y_edges);
+            return std::make_unique<EmpiricalDistribution>(
+                *z_output_values_, std::move(aep_curve), EmpiricalTransform::NormalZ,
+                /*p_descending=*/true);
+        } catch (const std::exception&) {
+            return nullptr;
+        }
+    }
+
+    // C# `GetEmpiricalDistribution(int index)` (C# 1020-1058): returns an EmpiricalDistribution
+    // over (ZOutputValues, AEP) for posterior realization `index`, reusing the cached randomized
+    // copula/X/Y mapping used by `create_frequency_analysis_results()`. Returns nullptr when
+    // unavailable or when `index` is out of range.
+    std::unique_ptr<EmpiricalDistribution> get_empirical_distribution(int index) const {
+        if (bivariate_analysis_ == nullptr ||
+            !bivariate_analysis_->bayesian_analysis().is_estimated() ||
+            !bivariate_analysis_->bayesian_analysis().results().has_value() ||
+            !z_output_values_.has_value()) {
+            return nullptr;
+        }
+
+        const MCMCResults& copula_results = *bivariate_analysis_->bayesian_analysis().results();
+        const std::vector<std::vector<int>>* random_indexes =
+            get_or_create_posterior_random_indexes(copula_results);
+        int realz = (random_indexes != nullptr && !random_indexes->empty())
+                        ? static_cast<int>((*random_indexes)[0].size())
+                        : 0;
+        if (index < 0 || index >= realz) return nullptr;
+
+        std::size_t ui = static_cast<std::size_t>(index);
+        int marginal_x_source_row = marginal_x_chain_ == nullptr ? -1 : 1;
+        int marginal_y_source_row =
+            marginal_y_chain_ == nullptr ? -1 : 1 + (marginal_x_chain_ == nullptr ? 0 : 1);
+        const std::vector<double>& copula_params =
+            copula_results.output[static_cast<std::size_t>((*random_indexes)[0][ui])].values;
+        const std::vector<double>* mx_params =
+            marginal_x_chain_ == nullptr
+                ? nullptr
+                : &marginal_x_chain_
+                       ->output[static_cast<std::size_t>(
+                           (*random_indexes)[static_cast<std::size_t>(marginal_x_source_row)][ui])]
+                       .values;
+        const std::vector<double>* my_params =
+            marginal_y_chain_ == nullptr
+                ? nullptr
+                : &marginal_y_chain_
+                       ->output[static_cast<std::size_t>(
+                           (*random_indexes)[static_cast<std::size_t>(marginal_y_source_row)][ui])]
+                       .values;
+
+        std::vector<double> y_edges = compute_y_bin_edges(y_values_);
+        std::vector<double> aep_curve =
+            compute_aep_curve_for_draw(&copula_params, mx_params, my_params, y_edges);
+
+        try {
+            return std::make_unique<EmpiricalDistribution>(
+                *z_output_values_, std::move(aep_curve), EmpiricalTransform::NormalZ,
+                /*p_descending=*/true);
+        } catch (const std::exception&) {
+            return nullptr;
+        }
     }
 
     // --- Per-draw AEP curve (public: available to a follow-up that needs a single realisation) ---
@@ -619,9 +749,46 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
         return x;
     }
 
+    // C# `GetOrCreatePosteriorRandomIndexes` (C# 382-412): returns the cached without-replacement
+    // index mapping in semantic order (copula, optional X marginal, optional Y marginal), or
+    // nullptr when any supplied source has no retained output.
+    const std::vector<std::vector<int>>* get_or_create_posterior_random_indexes(
+        const MCMCResults& copula_results) const {
+        std::vector<int> source_output_counts;
+        source_output_counts.push_back(static_cast<int>(copula_results.output.size()));
+        if (marginal_x_chain_ != nullptr) {
+            source_output_counts.push_back(static_cast<int>(marginal_x_chain_->output.size()));
+        }
+        if (marginal_y_chain_ != nullptr) {
+            source_output_counts.push_back(static_cast<int>(marginal_y_chain_->output.size()));
+        }
+
+        for (int count : source_output_counts) {
+            if (count <= 0) return nullptr;
+        }
+
+        bool cache_matches = posterior_random_indexes_.has_value() &&
+                             posterior_random_index_source_counts_.has_value() &&
+                             posterior_random_index_seed_ == bayesian_settings_.prng_seed &&
+                             *posterior_random_index_source_counts_ == source_output_counts;
+        if (cache_matches) return &*posterior_random_indexes_;
+
+        posterior_random_indexes_ = PosteriorIndexResampler::create_random_indexes(
+            source_output_counts, bayesian_settings_.prng_seed);
+        posterior_random_index_source_counts_ = std::move(source_output_counts);
+        posterior_random_index_seed_ = bayesian_settings_.prng_seed;
+        return &*posterior_random_indexes_;
+    }
+
+    // C# `InvalidatePosteriorRandomIndexes` (C# 421-429).
+    void invalidate_posterior_random_indexes() {
+        posterior_random_indexes_.reset();
+        posterior_random_index_source_counts_.reset();
+        posterior_random_index_seed_ = -1;
+    }
+
     static constexpr double kUEpsilon = 1e-12;
     static constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-    static constexpr std::int64_t kIntMax = static_cast<std::int64_t>(std::numeric_limits<int>::max());
 
     const BivariateAnalysis* bivariate_analysis_ = nullptr;
     std::vector<double> x_values_;
@@ -632,6 +799,10 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
 
     const MCMCResults* marginal_x_chain_ = nullptr;
     const MCMCResults* marginal_y_chain_ = nullptr;
+
+    mutable std::optional<std::vector<std::vector<int>>> posterior_random_indexes_;
+    mutable std::optional<std::vector<int>> posterior_random_index_source_counts_;
+    mutable int posterior_random_index_seed_ = -1;
 
     std::optional<UncertaintyAnalysisResults> analysis_results_;
     std::optional<std::vector<double>> z_output_values_;

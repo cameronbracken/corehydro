@@ -24,8 +24,10 @@
 #include "corehydro/diagnostics/leverage_diagnostics.hpp"
 #include "corehydro/estimation/maximum_a_posteriori.hpp"
 #include "corehydro/estimation/optimization_method.hpp"
+#include "corehydro/models/data_frame/data_frame.hpp"
 #include "corehydro/models/support/data_component.hpp"
 #include "corehydro/models/support/prior_component.hpp"
+#include "corehydro/models/univariate_distribution/mixture_model.hpp"
 #include "corehydro/models/univariate_distribution/univariate_distribution_model.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
 #include "check.hpp"
@@ -34,6 +36,9 @@ using corehydro::diagnostics::LeverageDiagnostics;
 using corehydro::estimation::MaximumAPosteriori;
 using corehydro::estimation::OptimizationMethod;
 using corehydro::models::DataComponentType;
+using corehydro::models::DataFrame;
+using corehydro::models::ExactSeries;
+using corehydro::models::MixtureModel;
 using corehydro::models::PriorComponentType;
 using corehydro::models::UnivariateDistributionModel;
 using corehydro::numerics::distributions::UnivariateDistributionType;
@@ -178,6 +183,8 @@ void test_get_summary_with_data_contains_parameter_count() {
 
     std::string summary = diag.get_summary();
     CHECK_TRUE(summary.find("p = 3") != std::string::npos);
+    CHECK_TRUE(summary.find("of variance influence") != std::string::npos);
+    CHECK_TRUE(summary.find("of variance info") == std::string::npos);
 }
 
 // --- Nested struct field round-trips (C# 343 / 412) ----------------------------------------
@@ -254,6 +261,50 @@ void test_fitting_path_structural_invariants() {
     }
 }
 
+// --- BestFit v2.0.1: K-1 MixtureModel MAP vectors & coordinate validation ------------------
+void test_mixture_k_minus_1_and_validation() {
+    std::vector<double> data{10.0, 11.2, 9.8, 12.1, 10.5, 29.0, 30.4, 28.7, 31.2, 29.8};
+    DataFrame df;
+    df.set_exact_series(ExactSeries(data));
+    MixtureModel model(std::move(df),
+                       std::vector<UnivariateDistributionType>{UnivariateDistributionType::Normal,
+                                                               UnivariateDistributionType::Normal});
+    CHECK_EQ(model.number_of_parameters(), 6);
+
+    // K-1 identified vector: [w1, mu1, sd1, mu2, sd2] (length 5 = 6 - 1).
+    std::vector<double> k_minus_1_map{0.5, 10.72, 0.90, 29.82, 0.96};
+    LeverageDiagnostics diag(model, k_minus_1_map);
+
+    CHECK_EQ(diag.number_of_parameters(), 5);
+    CHECK_EQ(static_cast<int>(diag.observations().size()), static_cast<int>(data.size()));
+    // Includes all public prior components (both weights + 4 component params, plus optional
+    // Jeffreys terms).
+    CHECK_TRUE(static_cast<int>(diag.prior_components().size()) >= 6);
+    CHECK_NEAR(diag.total_leverage(),
+               diag.total_observation_leverage() + diag.total_prior_leverage(), 1e-9);
+    CHECK_TRUE(diag.total_leverage() > 0.0);
+    double pct_sum = 0.0;
+    for (const auto& o : diag.observations()) pct_sum += o.percent_of_total();
+    for (const auto& pc : diag.prior_components()) pct_sum += pc.percent_of_total();
+    CHECK_NEAR(pct_sum, 100.0, 1e-6);
+
+    // Legacy full-K vector (length 6) is also accepted.
+    std::vector<double> full_k_map{0.5, 0.5, 10.72, 0.90, 29.82, 0.96};
+    LeverageDiagnostics diag_full(model, full_k_map);
+    CHECK_EQ(diag_full.number_of_parameters(), 6);
+    CHECK_EQ(static_cast<int>(diag_full.observations().size()), static_cast<int>(data.size()));
+
+    // Wrong vector lengths throw std::invalid_argument.
+    CHECK_THROWS(LeverageDiagnostics(model, std::vector<double>{0.5, 10.0, 1.0, 30.0}));
+    CHECK_THROWS(LeverageDiagnostics(model, std::vector<double>{0.5, 0.5, 10.0, 1.0, 30.0, 1.0, 0.0}));
+
+    // Infeasible K-1 vector (w1 = 1.5 -> w2 < 0) triggers TryGetPhysicalParameters failure inside
+    // compute_leverages's silent guard, yielding empty observations/prior_components.
+    LeverageDiagnostics bad_diag(model, std::vector<double>{1.5, 10.72, 0.90, 29.82, 0.96});
+    CHECK_EQ(static_cast<int>(bad_diag.observations().size()), 0);
+    CHECK_EQ(static_cast<int>(bad_diag.prior_components().size()), 0);
+}
+
 }  // namespace
 
 int main() {
@@ -272,6 +323,7 @@ int main() {
     test_prior_component_leverage_ctor_sets_all_properties();
     test_count_reflects_observation_count();
     test_fitting_path_structural_invariants();
+    test_mixture_k_minus_1_and_validation();
 
     return chtest::summary("leverage_diagnostics");
 }

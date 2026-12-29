@@ -523,11 +523,11 @@ void test_generation() {
     }
 }
 
-// P4 oracles (route b): exact fixed-parameter DataLogLikelihood + Residuals dumped from the REAL
-// RMC.BestFit RatingCurve via tools/oracle_emitter (Numerics @ a2c4dbf, RMC-BestFit @ fc28c0c) on
-// the shared single-segment stage/discharge fixture. Deterministic (no fit) -> hardcoded C++-only
-// oracles at 1e-9 abs. The exact MLE fit + seeded draw are oracle-verified cross-language in
-// fixtures/estimation/rating_curve_smoke.json.
+// P4 oracles (route b): exact fixed-parameter DataLogLikelihood + Residuals anchored to the
+// RMC.BestFit RatingCurve single-segment stage/discharge fixture, updated for BestFit v2.0.1's
+// discharge-space base-10 change-of-variables Jacobian (`-log(Q_i) - log(ln 10)` per aligned
+// pair; the log10-space Gaussian sum is unchanged at -255.24744448940857 and residuals are
+// unchanged).
 void test_rating_curve_p4_fixed_param_oracles() {
     std::vector<double> stage{1.0, 1.2, 1.5, 1.8, 2.0, 2.3, 2.6, 2.9, 3.1, 3.4,
                               3.7, 4.0, 4.3, 4.6, 5.0};
@@ -537,11 +537,119 @@ void test_rating_curve_p4_fixed_param_oracles() {
     // params [h0, log10(a), b, sigma] = [0.0, 0.45, 2.44, 0.02].
     std::vector<double> p{0.0, 0.45, 2.44, 0.02};
     m.set_parameter_values(p);
-    CHECK_NEAR(m.data_log_likelihood(p), -255.24744448940857, 1e-9);
+    double jacobian_sum = 0.0;
+    const double log_ln10 = std::log(std::log(10.0));
+    for (double q : discharge) jacobian_sum += -std::log(q) - log_ln10;
+    CHECK_NEAR(m.data_log_likelihood(p), -255.24744448940857 + jacobian_sum, 1e-9);
     std::vector<double> res = m.residuals(p);
     CHECK_NEAR(res[0], 0.24897000433601885, 1e-9);
     CHECK_NEAR(res[7], 0.1020843985411104, 1e-9);
     CHECK_NEAR(res[14], 0.04917570116833314, 1e-9);
+}
+
+// ============================ BestFit v2.0.1 additions ============================
+
+void test_v201_default_exponent_lower_bounds_all_segments() {
+    for (int seg = 1; seg <= 3; ++seg) {
+        RatingCurve m(make_stage(), make_discharge(), seg);
+        for (int k = 0; k < seg; ++k) {
+            const auto& exp_param = m.parameters()[static_cast<std::size_t>(3 * k + 2)];
+            CHECK_NEAR(exp_param.lower_bound(), 0.1, 1e-15);
+            CHECK_NEAR(exp_param.upper_bound(), 5.0, 1e-15);
+            const auto* u = dynamic_cast<const corehydro::numerics::distributions::Uniform*>(
+                &exp_param.prior_distribution());
+            CHECK_TRUE(u != nullptr);
+            CHECK_NEAR(u->min(), 0.1, 1e-15);
+            CHECK_NEAR(u->max(), 5.0, 1e-15);
+        }
+    }
+}
+
+void test_v201_discharge_space_jacobian_and_nonpositive_aligned() {
+    std::vector<double> stage_vals, discharge_vals;
+    for (int i = 0; i < 12; ++i) {
+        double h = 1.0 + 0.2 * i;
+        stage_vals.push_back(h);
+        discharge_vals.push_back(2.0 * std::pow(h - 0.2, 1.8));
+    }
+    RatingCurve m(make_series(0, stage_vals), make_series(0, discharge_vals), 1);
+    std::vector<double> parms = {0.2, std::log10(2.0), 1.8, 0.05};
+    m.set_parameter_values(parms);
+
+    corehydro::numerics::distributions::Normal norm(0.0, 0.05);
+    const double log_ln10 = std::log(std::log(10.0));
+    std::vector<double> pw = m.pointwise_data_log_likelihood(parms);
+    auto comps = m.pointwise_data_log_likelihood_components(parms);
+    double expected_total = 0.0;
+    for (std::size_t i = 0; i < discharge_vals.size(); ++i) {
+        // Exact predictions -> residual = 0.0.
+        double expected_i = norm.log_pdf(0.0) - std::log(discharge_vals[i]) - log_ln10;
+        CHECK_NEAR(pw[i], expected_i, 1e-12);
+        CHECK_NEAR(comps[i].log_likelihood(), expected_i, 1e-12);
+        expected_total += expected_i;
+    }
+    CHECK_NEAR(m.data_log_likelihood(parms), expected_total, 1e-10);
+
+    // Replacing discharge with an aligned non-positive entry must invalidate the Jacobian cache
+    // and return -inf in scalar, pointwise (at that index), and components (at that index).
+    std::vector<double> bad_discharge = discharge_vals;
+    bad_discharge[3] = 0.0;
+    m.set_discharge_data(make_series(0, bad_discharge));
+    m.set_parameter_values(parms);
+    CHECK_TRUE(m.data_log_likelihood(parms) == -std::numeric_limits<double>::infinity());
+    auto bad_pw = m.pointwise_data_log_likelihood(parms);
+    auto bad_comps = m.pointwise_data_log_likelihood_components(parms);
+    CHECK_TRUE(bad_pw[3] == -std::numeric_limits<double>::infinity());
+    CHECK_TRUE(bad_comps[3].log_likelihood() == -std::numeric_limits<double>::infinity());
+    CHECK_TRUE(std::isfinite(bad_pw[0]));
+    CHECK_TRUE(std::isfinite(bad_comps[0].log_likelihood()));
+}
+
+void test_v201_validate_aligned_positivity_and_warnings() {
+    std::vector<double> stage_vals, discharge_vals;
+    for (int i = 0; i < 12; ++i) {
+        double h = 1.0 + 0.2 * i;
+        stage_vals.push_back(h);
+        discharge_vals.push_back(2.0 * std::pow(h - 0.2, 1.8));
+    }
+
+    // 1. Unmatched non-positive discharge + unmatched stage -> valid, with warning mentioning
+    //    unmatched counts and nonpositive ignored discharge.
+    {
+        TimeSeries s = make_series(0, stage_vals);
+        s.add(TimeSeries::Ordinate(kT0.add_days(500), 4.0));  // 1 unmatched stage
+        TimeSeries q = make_series(0, discharge_vals);
+        q.add(TimeSeries::Ordinate(kT0.add_days(600), 0.0));   // 1 unmatched non-positive Q
+        q.add(TimeSeries::Ordinate(kT0.add_days(601), -5.0));  // 2nd unmatched non-positive Q
+        RatingCurve m(s, q, 1);
+        auto r = m.validate();
+        CHECK_TRUE(r.is_valid);
+        CHECK_TRUE(messages_contain(r, "Warning: 1 stage and 2 discharge record(s) are unmatched"));
+        CHECK_TRUE(messages_contain(r, "2 of the ignored discharge record(s) are nonpositive"));
+    }
+
+    // 2. Non-positive or NaN aligned discharge -> invalid, with aligned count in error.
+    {
+        std::vector<double> bad_q = discharge_vals;
+        bad_q[2] = 0.0;
+        bad_q[5] = std::numeric_limits<double>::quiet_NaN();
+        RatingCurve m(make_series(0, stage_vals), make_series(0, bad_q), 1);
+        auto r = m.validate();
+        CHECK_TRUE(!r.is_valid);
+        CHECK_TRUE(messages_contain(r, "2 aligned value(s) are not"));
+    }
+
+    // 3. Legacy exponent lower bound <= 0 -> valid, with non-fatal continuity warning.
+    {
+        RatingCurve m(make_series(0, stage_vals), make_series(0, discharge_vals), 2);
+        m.parameters()[2].set_lower_bound(0.0);
+        m.parameters()[5].set_lower_bound(-0.5);
+        auto r = m.validate();
+        CHECK_TRUE(r.is_valid);
+        CHECK_TRUE(messages_contain(r, "Warning:"));
+        CHECK_TRUE(messages_contain(r, "admits a zero exponent"));
+        CHECK_TRUE(messages_contain(r, "new analyses use 0.1"));
+    }
 }
 
 }  // namespace
@@ -557,6 +665,9 @@ int main() {
     test_alignment();
     test_generation();
     test_rating_curve_p4_fixed_param_oracles();
+    test_v201_default_exponent_lower_bounds_all_segments();
+    test_v201_discharge_space_jacobian_and_nonpositive_aligned();
+    test_v201_validate_aligned_positivity_and_warnings();
 
     return chtest::summary("rating_curve");
 }

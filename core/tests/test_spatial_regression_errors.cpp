@@ -30,11 +30,14 @@
 
 #include "corehydro/models/spatial_extremes/copula_models/spatial_regression_errors.hpp"
 #include "corehydro/models/spatial_extremes/spatial_correlation/correlation_function_type.hpp"
+#include "corehydro/models/spatial_extremes/spatial_distance_metric.hpp"
+#include "corehydro/numerics/tools.hpp"
 #include "check.hpp"
 
 namespace {
 
 using corehydro::models::spatial_extremes::CorrelationFunctionType;
+using corehydro::models::spatial_extremes::SpatialDistanceMetric;
 using corehydro::models::spatial_extremes::SpatialRegressionErrors;
 
 using Coords = std::vector<std::vector<double>>;
@@ -473,6 +476,102 @@ void kriging_and_idw_bad_coordinate_dimension_throws() {
     CHECK_THROWS(errors.get_idw_prediction({1.0}));
 }
 
+// =====================================================================================
+// BestFit v2.0.1: Distance Metric Tests (SpatialRegressionErrorsTests.cs + R oracle)
+// =====================================================================================
+
+void geodesic_metric_uses_great_circle_kilometres_for_covariance_and_kriging() {
+    Coords lat_lon{{38.90, -77.04}, {39.29, -76.61}, {40.44, -79.99}, {37.54, -77.44}};
+    SpatialRegressionErrors model(lat_lon, CorrelationFunctionType::Exponential, 10.0,
+                                  SpatialDistanceMetric::Geodesic);
+
+    CHECK_TRUE(model.distance_metric() == SpatialDistanceMetric::Geodesic);
+    CHECK_NEAR(model.distance_matrix()[0][1], 57.08, 0.05);
+    CHECK_NEAR(model.distance_matrix()[2][2], 0.0, 0.0);
+    CHECK_NEAR(model.distance_matrix()[1][3], model.distance_matrix()[3][1], 0.0);
+
+    model.set_parameter_values({0.2, 150.0, 0.05, -0.03, 0.02, -0.04});
+    auto [mean_at_site, var_at_site] = model.get_kriging_prediction({39.29, -76.61});
+    CHECK_NEAR(mean_at_site, -0.03, 1e-9);
+    CHECK_NEAR(var_at_site, 0.0, 1e-9);
+
+    CHECK_TRUE(model.clone().distance_metric() == SpatialDistanceMetric::Geodesic);
+
+    SpatialRegressionErrors cartesian(lat_lon, CorrelationFunctionType::Exponential);
+    CHECK_TRUE(cartesian.distance_metric() == SpatialDistanceMetric::Cartesian);
+    CHECK_NEAR(
+        cartesian.distance_matrix()[0][1],
+        corehydro::numerics::distance(lat_lon[0][0], lat_lon[0][1], lat_lon[1][0], lat_lon[1][1]),
+        0.0);
+}
+
+// Transcribed from upstream v2.0.1 verification/data/spatial-extremes/geodesic-distance-oracle.json
+void geodesic_metric_matches_r_haversine_and_kriging_oracle() {
+    Coords sites{{38.9, -77.04}, {39.29, -76.61}, {40.44, -79.99}, {37.54, -77.44}, {41.88, -87.63}};
+    Coords expected_dist{
+        {0.0, 57.0756845738, 305.054366211634, 155.209519412517, 955.3369200707},
+        {57.0756845738, 0.0, 315.520039774709, 207.590586008592, 973.317942629805},
+        {305.054366211634, 315.520039774709, 0.0, 390.539989036447, 659.075278270273},
+        {155.209519412517, 207.590586008592, 390.539989036447, 0.0, 995.365539330347},
+        {955.3369200707, 973.317942629805, 659.075278270273, 995.365539330347, 0.0}};
+
+    SpatialRegressionErrors model(sites, CorrelationFunctionType::Exponential, 10.0,
+                                  SpatialDistanceMetric::Geodesic);
+    for (int i = 0; i < 5; ++i) {
+        for (int j = 0; j < 5; ++j) {
+            CHECK_NEAR(model.distance_matrix()[i][j], expected_dist[i][j], 1e-9);
+        }
+    }
+
+    model.set_parameter_values({0.2, 150.0, 0.05, -0.03, 0.02, -0.04, 0.01});
+    struct Target {
+        std::vector<double> coord;
+        double mean;
+        double var;
+    };
+    const std::vector<Target> targets{
+        {{39.0, -78.0}, 0.0178443782883669, 0.0254174921998664},
+        {{38.9, -77.04}, 0.05, 0.0},
+        {{40.0, -75.0}, -0.010374869545718, 0.0351727028847984},
+        {{36.0, -80.0}, -0.00461979915521141, 0.0390767235369474},
+        {{42.5, -83.0}, 0.00271524467677437, 0.039347676971245}};
+    for (const auto& t : targets) {
+        auto [mean, var] = model.get_kriging_prediction(t.coord);
+        CHECK_NEAR(mean, t.mean, 1e-10);
+        CHECK_NEAR(var, t.var, 1e-10);
+    }
+}
+
+void geodesic_metric_idw_and_invalid_coordinates() {
+    Coords lat_lon{{38.90, -77.04}, {39.29, -76.61}, {40.44, -79.99}};
+    SpatialRegressionErrors geo(lat_lon, CorrelationFunctionType::Exponential, 10.0,
+                                SpatialDistanceMetric::Geodesic);
+    SpatialRegressionErrors cart(lat_lon, CorrelationFunctionType::Exponential);
+    geo.set_parameter_values({0.2, 150.0, 0.05, -0.03, 0.02});
+    cart.set_parameter_values({0.2, 150.0, 0.05, -0.03, 0.02});
+
+    auto [geo_at_site, geo_var] = geo.get_idw_prediction({38.90, -77.04});
+    CHECK_NEAR(geo_at_site, 0.05, 1e-6);
+    CHECK_TRUE(geo_var >= 0.0);
+
+    // Off-site IDW weights differ between great-circle kilometres and planar degree distances.
+    auto [geo_off, _v1] = geo.get_idw_prediction({39.5, -78.0});
+    auto [cart_off, _v2] = cart.get_idw_prediction({39.5, -78.0});
+    (void)_v1;
+    (void)_v2;
+    CHECK_TRUE(std::fabs(geo_off - cart_off) > 1e-4);
+
+    CHECK_THROWS(SpatialRegressionErrors(Coords{{95.0, 0.0}, {0.0, 0.0}},
+                                         CorrelationFunctionType::Exponential, 10.0,
+                                         SpatialDistanceMetric::Geodesic));
+    CHECK_THROWS(SpatialRegressionErrors(Coords{{0.0, -181.0}, {0.0, 0.0}},
+                                         CorrelationFunctionType::Exponential, 10.0,
+                                         SpatialDistanceMetric::Geodesic));
+    CHECK_THROWS(SpatialRegressionErrors(
+        Coords{{std::numeric_limits<double>::quiet_NaN(), 0.0}, {0.0, 0.0}},
+        CorrelationFunctionType::Exponential));
+}
+
 }  // namespace
 
 int main() {
@@ -528,5 +627,9 @@ int main() {
     idw_weighted_average_and_field_order();
     idw_colocated_recovers_error();
     kriging_and_idw_bad_coordinate_dimension_throws();
+    // BestFit v2.0.1 distance metric additions
+    geodesic_metric_uses_great_circle_kilometres_for_covariance_and_kriging();
+    geodesic_metric_matches_r_haversine_and_kriging_oracle();
+    geodesic_metric_idw_and_invalid_coordinates();
     return chtest::summary("test_spatial_regression_errors");
 }

@@ -1,13 +1,15 @@
-// ported from: src/RMC.BestFit/Diagnostics/LeverageDiagnostics.cs @ c2e6192
+// ported from: src/RMC.BestFit/Diagnostics/LeverageDiagnostics.cs @ 0d478ef
 //
-// Provides influence diagnostics that decompose each observation's and prior's impact at the
-// MAP estimate into two dimensions: fit influence (Cook's Distance) and variance influence
-// (normalized leverage). At the MAP estimate the posterior Fisher information decomposes
-// additively J_post = sum_i J_i + J_prior; leverage = FitInfluence + VarianceInfluence, with
-// FitInfluence = g_i' J_post^{-1} g_i / p (Cook's Distance) and VarianceInfluence given by the
-// trace method for observations (|tr(J_post^{-1} . J_i)| / p) and the generalized-variance
-// determinant method for priors. See the C# class remarks for the full derivation and
-// references (Cook 1977; Marshall & Spiegelhalter 2025; Wei, Hu & Fung 1998).
+// Provides fitted-estimate diagnostics that decompose each observation's and prior's impact at
+// the MAP estimate into two dimensions: fit influence (Cook's Distance) and variance influence.
+// Combined Leverage = FitInfluence + VarianceInfluence (an additive ranking index, not classical
+// hat-matrix leverage); FitInfluence = g_i' J_post^{-1} g_i / p (Cook's Distance) and
+// VarianceInfluence is given by the local curvature trace for observations
+// (|tr(J_post^{-1} . J_i)| / p) and the finite change in log generalized variance for priors.
+// Multi-component MixtureModel instances accept identified K-1 MAP vectors and route every model
+// evaluation through `MixtureModel::try_get_physical_parameters`. See the C# class remarks for
+// the full derivation and references (Cook 1977; Marshall & Spiegelhalter 2025; Wei, Hu & Fung
+// 1998).
 //
 // C++ mapping notes (structural mirroring):
 //   - The C# `IModel` is realized in this core by `corehydro::models::ModelBase` (there is no
@@ -43,6 +45,7 @@
 #include "corehydro/models/support/data_component.hpp"
 #include "corehydro/models/support/model_base.hpp"
 #include "corehydro/models/support/prior_component.hpp"
+#include "corehydro/models/univariate_distribution/mixture_model.hpp"
 #include "corehydro/numerics/math/linalg/lu_decomposition.hpp"  // defines Matrix::inverse/determinant
 #include "corehydro/numerics/math/linalg/matrix.hpp"
 #include "corehydro/numerics/math/linalg/matrix_regularization.hpp"
@@ -153,12 +156,19 @@ class LeverageDiagnostics {
 
     // Constructs leverage diagnostics by computing the Hessian numerically at the given MAP
     // parameter values (C# 98). The C# `IModel model` is `ModelBase& model` here; the C#
-    // null-argument guards are structurally unrepresentable for a reference. Throws
-    // `std::invalid_argument` (C# ArgumentException) when `map_values` length does not match
-    // the model parameter count.
+    // null-argument guards are structurally unrepresentable for a reference. Accepts identified
+    // K-1 MixtureModel vectors (`map_values.size() == model.number_of_parameters() - 1` when
+    // `model` is a multi-component MixtureModel). Throws `std::invalid_argument` (C#
+    // ArgumentException) when `map_values` length does not match.
     LeverageDiagnostics(corehydro::models::ModelBase& model, const std::vector<double>& map_values)
         : number_of_parameters_(static_cast<int>(map_values.size())) {
-        if (static_cast<int>(map_values.size()) != model.number_of_parameters())
+        const auto* mixture_model = dynamic_cast<const corehydro::models::MixtureModel*>(&model);
+        bool is_identified_mixture_vector =
+            mixture_model != nullptr && mixture_model->mixture() != nullptr &&
+            mixture_model->mixture()->component_count() > 1 &&
+            static_cast<int>(map_values.size()) == model.number_of_parameters() - 1;
+        if (static_cast<int>(map_values.size()) != model.number_of_parameters() &&
+            !is_identified_mixture_vector)
             throw std::invalid_argument(
                 "mapValues length must match model parameter count.");
         compute_leverages(model, map_values);
@@ -232,8 +242,8 @@ class LeverageDiagnostics {
 
         char buf[256];
         std::snprintf(buf, sizeof buf,
-                      "p = %d. Data: %.1f%% of variance info, %.1f%% of fit influence. "
-                      "Priors: %.1f%% of variance info, %.1f%% of fit influence.",
+                      "p = %d. Data: %.1f%% of variance influence, %.1f%% of fit influence. "
+                      "Priors: %.1f%% of variance influence, %.1f%% of fit influence.",
                       number_of_parameters_, obs_var_pct, obs_fit_pct, prior_var_pct,
                       prior_fit_pct);
         return std::string(buf);
@@ -263,11 +273,61 @@ class LeverageDiagnostics {
 
    private:
     // ------------------------------------------------------------------------------------
-    // Private methods (C# 297-757)
+    // Private methods (C# 303-825)
     // ------------------------------------------------------------------------------------
 
+    // Converts diagnostic coordinates to the public model parameter vector (C# 303). Passes
+    // non-mixture or full-K vectors through unchanged; expands identified K-1 MixtureModel
+    // vectors via `try_get_physical_parameters`, throwing `std::runtime_error` (C#
+    // InvalidOperationException) on infeasible coordinates.
+    static std::vector<double> get_model_parameter_values(
+        const corehydro::models::ModelBase& model, const std::vector<double>& parameters) {
+        const auto* mixture_model = dynamic_cast<const corehydro::models::MixtureModel*>(&model);
+        if (mixture_model == nullptr ||
+            static_cast<int>(parameters.size()) == model.number_of_parameters()) {
+            return parameters;
+        }
+
+        std::vector<double> physical_parameters;
+        if (!mixture_model->try_get_physical_parameters(parameters, physical_parameters)) {
+            throw std::runtime_error(
+                "The mixture diagnostic coordinates do not match the K-1 sampled "
+                "parameterization.");
+        }
+        return physical_parameters;
+    }
+
+    static double evaluate_log_likelihood(corehydro::models::ModelBase& model,
+                                          const std::vector<double>& parameters) {
+        std::vector<double> model_parameters = get_model_parameter_values(model, parameters);
+        return model.log_likelihood(model_parameters);
+    }
+
+    static double evaluate_data_log_likelihood(corehydro::models::ModelBase& model,
+                                               const std::vector<double>& parameters) {
+        std::vector<double> model_parameters = get_model_parameter_values(model, parameters);
+        return model.data_log_likelihood(model_parameters);
+    }
+
+    static std::vector<double> evaluate_pointwise_data_log_likelihood(
+        const corehydro::models::ModelBase& model, const std::vector<double>& parameters) {
+        return model.pointwise_data_log_likelihood(get_model_parameter_values(model, parameters));
+    }
+
+    static std::vector<corehydro::models::DataComponent>
+    evaluate_pointwise_data_log_likelihood_components(const corehydro::models::ModelBase& model,
+                                                      const std::vector<double>& parameters) {
+        return model.pointwise_data_log_likelihood_components(
+            get_model_parameter_values(model, parameters));
+    }
+
+    static std::vector<corehydro::models::PriorComponent> evaluate_pointwise_prior_log_likelihood(
+        const corehydro::models::ModelBase& model, const std::vector<double>& parameters) {
+        return model.pointwise_prior_log_likelihood(get_model_parameter_values(model, parameters));
+    }
+
     // Computes leverages from the model and MAP values using a numerical Hessian via central
-    // differences (C# 297). On any inversion or computation failure the arrays are cleared
+    // differences (C# 371). On any inversion or computation failure the arrays are cleared
     // (silent guard; the C# logs via Debug.WriteLine).
     void compute_leverages(corehydro::models::ModelBase& model,
                            const std::vector<double>& map_values) {
@@ -276,8 +336,8 @@ class LeverageDiagnostics {
         try {
             // Step 1: posterior Hessian via central differences on Model.LogLikelihood.
             Matrix hessian = compute_numerical_hessian_public(
-                [&model](std::vector<double>& x) { return model.log_likelihood(x); }, map_values,
-                p);
+                [&model](std::vector<double>& x) { return evaluate_log_likelihood(model, x); },
+                map_values, p);
 
             // Step 2: invert the negative Hessian (Fisher information at MAP).
             Matrix neg_hessian = hessian * -1.0;
@@ -313,13 +373,14 @@ class LeverageDiagnostics {
         }
     }
 
-    // Computes per-observation score vectors and their leverages (C# 381), following the exact
+    // Computes per-observation score vectors and their leverages (C# 458), following the exact
     // forward/backward caching + flat-spot escalation pattern of the C# source.
     void compute_observation_leverages(corehydro::models::ModelBase& model,
                                        const std::vector<double>& map_values, int p,
                                        const Matrix& hessian_inv) {
         namespace nd = corehydro::estimation;
-        std::vector<double> base_pointwise_ll = model.pointwise_data_log_likelihood(map_values);
+        std::vector<double> base_pointwise_ll =
+            evaluate_pointwise_data_log_likelihood(model, map_values);
         int n = static_cast<int>(base_pointwise_ll.size());
 
         std::vector<double> perturbed_params = map_values;
@@ -335,9 +396,9 @@ class LeverageDiagnostics {
             double h = step[sj];
             while (h <= nd::NumericalDiff::kMaxStep) {
                 perturbed_params[sj] = map_values[sj] + h;
-                fwd_vals[sj] = model.pointwise_data_log_likelihood(perturbed_params);
+                fwd_vals[sj] = evaluate_pointwise_data_log_likelihood(model, perturbed_params);
                 perturbed_params[sj] = map_values[sj] - h;
-                bwd_vals[sj] = model.pointwise_data_log_likelihood(perturbed_params);
+                bwd_vals[sj] = evaluate_pointwise_data_log_likelihood(model, perturbed_params);
                 perturbed_params[sj] = map_values[sj];
                 have[sj] = true;
 
@@ -358,9 +419,9 @@ class LeverageDiagnostics {
             // If the initial step > MaxStep the loop never ran -- compute with the capped step.
             if (!have[sj]) {
                 perturbed_params[sj] = map_values[sj] + step[sj];
-                fwd_vals[sj] = model.pointwise_data_log_likelihood(perturbed_params);
+                fwd_vals[sj] = evaluate_pointwise_data_log_likelihood(model, perturbed_params);
                 perturbed_params[sj] = map_values[sj] - step[sj];
-                bwd_vals[sj] = model.pointwise_data_log_likelihood(perturbed_params);
+                bwd_vals[sj] = evaluate_pointwise_data_log_likelihood(model, perturbed_params);
                 perturbed_params[sj] = map_values[sj];
             }
         }
@@ -369,7 +430,7 @@ class LeverageDiagnostics {
         std::vector<corehydro::models::DataComponent> data_components;
         bool have_data_components = false;
         try {
-            data_components = model.pointwise_data_log_likelihood_components(map_values);
+            data_components = evaluate_pointwise_data_log_likelihood_components(model, map_values);
             have_data_components = true;
         } catch (const std::exception&) {
             // C# catches NotImplementedException (optional metadata) and logs other failures;
@@ -419,15 +480,15 @@ class LeverageDiagnostics {
         }
     }
 
-    // Computes per-prior-component score vectors and their leverages (C# 498). Uses the
-    // generalized-variance determinant method for variance influence (priors can contribute a
-    // large fraction of total information, making the linear trace approximation inaccurate).
+    // Computes per-prior-component score vectors and their leverages (C# 575). Uses the
+    // generalized-variance determinant method for variance influence (priors can contribute
+    // substantial posterior curvature, making the linear trace approximation inaccurate).
     void compute_prior_component_leverages(corehydro::models::ModelBase& model,
                                            const std::vector<double>& map_values, int p,
                                            const Matrix& hessian_inv) {
         std::vector<corehydro::models::PriorComponent> base_components;
         try {
-            base_components = model.pointwise_prior_log_likelihood(map_values);
+            base_components = evaluate_pointwise_prior_log_likelihood(model, map_values);
         } catch (const std::exception&) {
             // C# Debug.WriteLine here; silent guard.
             prior_components_.clear();
@@ -448,7 +509,7 @@ class LeverageDiagnostics {
             try {
                 // Scalar function for the score vector: PointwisePriorLogLikelihood(theta)[k].
                 auto prior_func = [&model, captured_k](std::vector<double>& theta) -> double {
-                    auto comps = model.pointwise_prior_log_likelihood(theta);
+                    auto comps = evaluate_pointwise_prior_log_likelihood(model, theta);
                     return captured_k < static_cast<int>(comps.size())
                                ? comps[static_cast<std::size_t>(captured_k)].log_likelihood()
                                : 0.0;
@@ -456,8 +517,8 @@ class LeverageDiagnostics {
 
                 // Log-likelihood with this prior removed (data + all other priors).
                 auto ll_without_prior = [&model, captured_k](std::vector<double>& theta) -> double {
-                    double data_ll = model.data_log_likelihood(theta);
-                    auto prior_comps = model.pointwise_prior_log_likelihood(theta);
+                    double data_ll = evaluate_data_log_likelihood(model, theta);
+                    auto prior_comps = evaluate_pointwise_prior_log_likelihood(model, theta);
                     double prior_ll = 0;
                     for (int idx = 0; idx < static_cast<int>(prior_comps.size()); ++idx)
                         if (idx != captured_k)

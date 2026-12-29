@@ -1,5 +1,10 @@
 // ported from: RMC-BestFit/src/RMC.BestFit/Models/UnivariateDistribution/
-//              Bulletin17CDistribution.cs @ c2e6192
+//              Bulletin17CDistribution.cs @ 0d478ef
+//
+// v2.0.1: added analytical SystematicMomentJacobian (for systematic-only PearsonTypeIII and
+// LogPearsonTypeIII, with Bessel factors and inverse-link derivative scaling 1 / d_link(theta[j])),
+// and skipped InverseCDF(eps) integration-bound evaluations in moment_conditions() when
+// has_systematic_data_only() is true.
 //
 // v2.0.0 (upstream-sync Task 18): re-verified against c2e6192 -- `git diff fc28c0c..v2.0.0`
 // over this region (MomentConditions through QuantileVariance) is mojibake-only doc-comment
@@ -69,7 +74,46 @@
 
 namespace corehydro::models {
 
-// Computes the GMM moment condition vector G and its covariance matrix S (C# line 1043).
+// Differentiates the systematic Pearson III / Log-Pearson III moment conditions in optimizer
+// coordinates (BestFit v2.0.1, C# SystematicMomentJacobian, line 511).
+inline numerics::math::linalg::Matrix2D Bulletin17CDistribution::systematic_moment_jacobian(
+    const std::vector<double>& parameters) const {
+    std::vector<double> theta = link_controller_.inverse_link(parameters);
+    int n = static_cast<int>(data_frame().exact_series().count());
+    double c2 = n >= 2 ? static_cast<double>(n) / static_cast<double>(n - 1) : 1.0;
+    double c3 =
+        n >= 3 ? (static_cast<double>(n) * static_cast<double>(n)) /
+                     (static_cast<double>(n - 1) * static_cast<double>(n - 2))
+               : 1.0;
+    bool is_log10 = distribution_type() == DistributionType::LogPearsonTypeIII;
+    double first = 0.0;
+    double second = 0.0;
+    for (std::size_t k = 0; k < data_frame().exact_series().count(); ++k) {
+        const ExactData& data = data_frame().exact_series()[k];
+        double delta = (is_log10 ? data.log10_value() : data.value()) - theta[0];
+        first += delta;
+        second += delta * delta;
+    }
+    double sigma = theta[1];
+    double skewness = theta[2];
+    numerics::math::linalg::Matrix2D jacobian(3, std::vector<double>(3, 0.0));
+    jacobian[0][0] = -1.0;
+    jacobian[1][0] = -2.0 * c2 * first / static_cast<double>(n);
+    jacobian[1][1] = -2.0 * sigma;
+    jacobian[2][0] = -3.0 * c3 * second / static_cast<double>(n);
+    jacobian[2][1] = -3.0 * skewness * sigma * sigma;
+    jacobian[2][2] = -sigma * sigma * sigma;
+    for (int j = 0; j < 3; ++j) {
+        const numerics::functions::ILinkFunction* link = link_controller_[j];
+        if (link == nullptr) continue;
+        double derivative = 1.0 / link->d_link(theta[static_cast<std::size_t>(j)]);
+        for (int i = 0; i < 3; ++i)
+            jacobian[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] *= derivative;
+    }
+    return jacobian;
+}
+
+// Computes the GMM moment condition vector G and its covariance matrix S (C# line 1405).
 inline estimation::MomentConditionResult Bulletin17CDistribution::moment_conditions(
     std::vector<double> parameters) const {
     using numerics::math::linalg::Matrix;
@@ -119,9 +163,14 @@ inline estimation::MomentConditionResult Bulletin17CDistribution::moment_conditi
         return {mean, covariance};
     }
 
-    // Integration bounds from distribution support
-    double min = model->inverse_cdf(numerics::kDoubleMachineEpsilon);
-    double max = model->inverse_cdf(1 - numerics::kDoubleMachineEpsilon);
+    // Exact systematic observations never use integration bounds (BestFit v2.0.1, C# line 1456).
+    bool needs_integration_bounds = !has_systematic_data_only();
+    double min = needs_integration_bounds
+                     ? model->inverse_cdf(numerics::kDoubleMachineEpsilon)
+                     : -std::numeric_limits<double>::infinity();
+    double max = needs_integration_bounds
+                     ? model->inverse_cdf(1 - numerics::kDoubleMachineEpsilon)
+                     : std::numeric_limits<double>::infinity();
 
     // Unconditional central moments of the fitted distribution
     double mu = model->mean();

@@ -1,4 +1,6 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/Support/ParameterPenalty.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/Support/ParameterPenalty.cs @ 0d478ef
+// (v2.0.1 added only a Debug.WriteLine diagnostic in Function when UseLog sees a non-positive
+// value or mean; Debug.WriteLine is omitted in the C++ core.)
 //
 // A penalty term for a distribution parameter in Bulletin 17C analysis. Parameter penalties
 // incorporate prior information about distribution parameters (e.g. regional skewness) into

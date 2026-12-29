@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/PointProcessAnalysis.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/PointProcessAnalysis.cs @ 0d478ef
 //
 // Bayesian MCMC frequency-curve analysis over a PointProcessModel (peaks-over-threshold). A
 // mechanical sibling of UnivariateAnalysis (A5): it drives a BayesianAnalysis (Phase 4) over
@@ -46,6 +46,7 @@
 #include <vector>
 
 #include "corehydro/analyses/support/analysis_base.hpp"
+#include "corehydro/analyses/support/goodness_of_fit_guards.hpp"
 #include "corehydro/analyses/support/i_univariate_analysis.hpp"
 #include "corehydro/estimation/bayesian_analysis.hpp"
 #include "corehydro/models/univariate_distribution/point_process_model.hpp"
@@ -146,27 +147,28 @@ class PointProcessAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         set_is_estimated(bayesian_analysis_.is_estimated());
     }
 
-    // C# `GetDistribution(int)` (C# 415): the distribution for a given posterior output index,
-    // or null when unestimated. IUnivariateAnalysis override. The clone is owned by the analysis
+    // C# `GetDistribution(int)` (C# 448): delegates to PointProcess.GetDistribution so seasonal
+    // exposure annualization is applied. Null when unestimated. The clone is owned by the analysis
     // (deviation 4).
     UnivariateDistributionBase* get_distribution(int index) override {
         if (!bayesian_analysis_.is_estimated() || !bayesian_analysis_.results()) return nullptr;
 
-        std::unique_ptr<UnivariateDistributionBase> result = point_process_->distribution()->clone();
-        result->set_parameters(
+        std::unique_ptr<UnivariateDistributionBase> result = point_process_->get_distribution(
             bayesian_analysis_.results()->output[static_cast<std::size_t>(index)].values);
+        if (!result) return nullptr;
         UnivariateDistributionBase* raw = result.get();
         distribution_cache_.push_back(std::move(result));
         return raw;
     }
 
-    // C# `GetPointEstimateDistribution()` (C# 430): uses the analysis's configured PointEstimator.
+    // C# `GetPointEstimateDistribution()` (C# 457): uses the analysis's configured PointEstimator.
     UnivariateDistributionBase* get_point_estimate_distribution() override {
         return get_point_estimate_distribution(bayesian_analysis_.point_estimator());
     }
 
-    // C# `GetPointEstimateDistribution(PointEstimateType)` (C# 434): uses a caller-supplied
-    // estimator without mutating the analysis's own PointEstimator. Null when unestimated.
+    // C# `GetPointEstimateDistribution(PointEstimateType)` (C# 461): delegates to
+    // PointProcess.GetDistribution so seasonal exposure annualization is applied. Null when
+    // unestimated.
     UnivariateDistributionBase* get_point_estimate_distribution(
         PointEstimateType point_estimator) override {
         if (!bayesian_analysis_.is_estimated() || !bayesian_analysis_.results()) return nullptr;
@@ -176,8 +178,8 @@ class PointProcessAnalysis : public AnalysisBase, public IUnivariateAnalysis {
                 ? bayesian_analysis_.results()->posterior_mean.values
                 : bayesian_analysis_.results()->map.values;
 
-        std::unique_ptr<UnivariateDistributionBase> result = point_process_->distribution()->clone();
-        result->set_parameters(parms);
+        std::unique_ptr<UnivariateDistributionBase> result = point_process_->get_distribution(parms);
+        if (!result) return nullptr;
         UnivariateDistributionBase* raw = result.get();
         distribution_cache_.push_back(std::move(result));
         return raw;
@@ -249,16 +251,18 @@ class PointProcessAnalysis : public AnalysisBase, public IUnivariateAnalysis {
                 model.distribution()->inverse_cdf(1.0 - probability_ordinates_[i]);
         }
 
-        // Information criteria at the MAP estimate (C# 485-490).
-        std::vector<double> map_values = results.map.values;  // log_likelihood takes a mutable ref
-        double log_l = model.log_likelihood(map_values);
+        // AIC/BIC use the data likelihood at MAP and are comparable with MLE
+        // criteria only when all active priors are flat.
+        std::vector<double> map_values = results.map.values;
+        double log_l = model.data_log_likelihood(map_values);
         int k = model.number_of_parameters();
         int n = model.data_frame().total_record_length();
         double aic = GoodnessOfFit::aic(k, log_l);
         double bic = GoodnessOfFit::bic(n, k, log_l);
         double dic = bayesian_analysis_.dic();
 
-        // RMSE over Exact + Uncertain + Interval data (C# 493-499).
+        // RMSE over Exact + Uncertain + Interval data. Undefined (NaN) when residual
+        // degrees of freedom are not positive.
         const corehydro::models::DataFrame& df = model.data_frame();
         std::vector<double> values = df.exact_series().values_to_list();
         {
@@ -275,7 +279,7 @@ class PointProcessAnalysis : public AnalysisBase, public IUnivariateAnalysis {
             probs.push_back(df.uncertain_series()[i].plotting_position_complement());
         for (std::size_t i = 0; i < df.interval_series().count(); ++i)
             probs.push_back(df.interval_series()[i].plotting_position_complement());
-        double rmse = GoodnessOfFit::rmse(values, probs, *model.distribution());
+        double rmse = GoodnessOfFitGuards::rmse_or_nan(values, probs, *model.distribution());
 
         analysis_results_->aic = aic;
         analysis_results_->bic = bic;

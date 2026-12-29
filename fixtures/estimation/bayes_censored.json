@@ -1,7 +1,7 @@
 {
   "target": "BayesianAnalysis",
   "kind": "model_estimation",
-  "source": "Exact oracle values dumped from the REAL RMC.BestFit BayesianAnalysis (DEMCzs, serial chains via RunAsync(null, false, parallel: false)) via tools/oracle_emitter --dump (M14) and reproduced by tools/verify_oracles.py. The same censored DataFrame construct as mle_censored.json, seeded (12345) -- the chain_value digests are the C# Mersenne Twister stream R and Python must reproduce bit-identically (rel 1e-11, chain_value tier). posterior_mean rel 1e-9; waic/looic rel 1e-8 and dic rel 1e-6 (the C# computes them with Parallel.For -- the bayes_normal.json reduction-order precedent). output_length 400 keeps the Output-derived aggregates inside the population-sampler pre-amplification window (bayes_normal precedent).",
+  "source": "RMC-BestFit/src/RMC.BestFit/Estimation/BayesianAnalysis.cs @ 0d478ef -- exact oracle values dumped from the REAL RMC.BestFit BayesianAnalysis (DEMCzs, serial chains via RunAsync(null, false, parallel: false)) via tools/oracle_emitter and reproduced by tools/verify_oracles.py (re-pinned at BestFit v2.0.1: PSIS-LOO now follows R loo 2.10.0 / Zhang-Stephens GPD fitting). The same censored DataFrame construct as mle_censored.json, seeded (12345) -- the chain_value digests are the C# Mersenne Twister stream R and Python must reproduce bit-identically (rel 1e-11, chain_value tier). posterior_mean rel 1e-9; waic/looic rel 1e-8 and dic rel 1e-6. output_length 400 keeps the Output-derived aggregates inside the population-sampler pre-amplification window (bayes_normal precedent).",
   "datasets": {},
   "cases": [
     {
@@ -291,7 +291,7 @@
         {
           "method": "looic",
           "args": [],
-          "expected": 234.3925379062298,
+          "expected": 234.58379235562245,
           "mode": "rel",
           "tol": 1e-08
         }

@@ -1,7 +1,7 @@
 {
   "target": "MaximumLikelihood",
   "kind": "model_estimation",
-  "source": "Exact oracle values dumped from the real RMC.BestFit MaximumLikelihood against Numerics v2.2.0 via tools/oracle_emitter --dump and reproduced by tools/verify_oracles.py. Exercises the mixture model type: EM-seeded defaults plus NelderMead; the second case sets zero_inflated: true on data with zeros. Parameter layout: [w_1, w_2, mu_1, sigma_1, mu_2, sigma_2]. Numerics v2.2 normalizes a private parameter copy in SetParameters(ref), so the optimizer's raw weight coordinates are preserved rather than overwritten. NelderMead point values use relative tolerance 1e-9. Covariance and standard errors are not asserted because the near-singular Hessian makes individual entries noise sensitive. The Jeffreys and clone regressions remain in core/tests/test_mixture_model.cpp because the declarative model builder cannot construct those stateful cases.",
+  "source": "Exact oracle values dumped from the real RMC.BestFit v2.0.1 (0d478ef) MaximumLikelihood against Numerics v2.2.0 via tools/oracle_emitter --dump and reproduced by tools/verify_oracles.py. Exercises the mixture model type: EM-seeded defaults plus NelderMead; the second case sets zero_inflated: true on data with zeros (v2.0.1 hurdle atom at exact zero with [0, 1 - ZeroWeight] weight bounds and positive-sample component initialization). Parameter layout: [w_1, w_2, mu_1, sigma_1, mu_2, sigma_2]. Numerics v2.2 normalizes a private parameter copy in SetParameters(ref), so the optimizer's raw weight coordinates are preserved rather than overwritten. NelderMead point values use relative tolerance 1e-9. Covariance and standard errors are not asserted because the near-singular Hessian makes individual entries noise sensitive. The Jeffreys and clone regressions remain in core/tests/test_mixture_model.cpp because the declarative model builder cannot construct those stateful cases.",
   "datasets": {
     "bimodal_series": [
       520,
@@ -132,14 +132,14 @@
           "args": [
             0
           ],
-          "expected": 0.45585630068256106,
+          "expected": 0.54910700827451309,
           "mode": "rel",
           "tol": 1e-09
         },
         {
           "method": "max_log_likelihood",
           "args": [],
-          "expected": -83.58898296481541,
+          "expected": -83.588982729389073,
           "mode": "rel",
           "tol": 1e-09
         }

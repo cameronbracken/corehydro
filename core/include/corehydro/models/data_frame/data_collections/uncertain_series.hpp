@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataCollections/UncertainSeries.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataCollections/UncertainSeries.cs @ 0d478ef
 //
 // Uncertain data series: observations carrying a measurement-error distribution.
 // MinimumValue / MaximumValue use the distributions' 5th/95th percentiles

@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Bivariate/BivariateAnalysis.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Bivariate/BivariateAnalysis.cs @ 0d478ef
 //
 // A Bayesian MCMC estimation over a BivariateDistribution (copula) model (X3): drives a
 // BayesianAnalysis (Phase 4) over the model, then assembles the AND-joint-exceedance mode/mean
@@ -323,9 +323,10 @@ class BivariateAnalysis : public AnalysisBase, public IBayesianAnalysis {
             analysis_results_->rmse = std::sqrt(sse / (m - 1));
         }
 
-        // AIC/BIC at the MAP (full log-likelihood) + DIC (C# 460-463).
+        // AIC/BIC use the copula data likelihood at MAP and are comparable with MLE criteria only
+        // when all active priors are flat (C# 487-491).
         std::vector<double> map_values = bayesian_analysis_.results()->map.values;
-        double map_log_lh = bivariate_distribution_->log_likelihood(map_values);
+        double map_log_lh = bivariate_distribution_->data_log_likelihood(map_values);
         analysis_results_->aic = GoodnessOfFit::aic(copula->number_of_copula_parameters(), map_log_lh);
         analysis_results_->bic = GoodnessOfFit::bic(m, copula->number_of_copula_parameters(), map_log_lh);
         analysis_results_->dic = bayesian_analysis_.dic();

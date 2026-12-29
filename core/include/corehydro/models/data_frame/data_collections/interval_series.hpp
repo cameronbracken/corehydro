@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataCollections/IntervalSeries.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataCollections/IntervalSeries.cs @ 0d478ef
 //
 // Interval data series: interval-censored observations (e.g. paleoflood estimates).
 //

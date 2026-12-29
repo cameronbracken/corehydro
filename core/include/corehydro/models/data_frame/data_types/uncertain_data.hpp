@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataTypes/UncertainData.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataTypes/UncertainData.cs @ 0d478ef
 //
 // Uncertain data ordinate: an observation represented by a full measurement-error
 // distribution. Value is pinned to the distribution mean; LowerValue/UpperValue are the

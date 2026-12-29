@@ -1,7 +1,8 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Diagnostics/PriorPredictiveCheck.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Diagnostics/PriorPredictiveCheck.cs @ 0d478ef
 //
-// Prior predictive checking for Bayesian models: draw parameter sets from the priors, generate
-// simulated datasets from those draws, and summarize the resulting predictive distribution.
+// Prior predictive checking for Bayesian models: draw parameter sets from the priors (storing
+// the negative prior log-likelihood in ParameterSet::fitness), generate simulated datasets from
+// those draws, and summarize the resulting predictive distribution.
 //
 // TEMPLATE-ON-MODEL (C++ mapping of the C# generic-over-IModel design): the C# class holds an
 // `IModel` and, per draw, calls `model.Clone()` (returning `IModel`), `SetParameterValues`, then

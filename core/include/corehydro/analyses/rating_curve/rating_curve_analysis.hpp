@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/RatingCurve/RatingCurveAnalysis.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/RatingCurve/RatingCurveAnalysis.cs @ 0d478ef
 //
 // A Bayesian MCMC frequency analysis over a stage-discharge RatingCurve model (X3): drives a
 // BayesianAnalysis (Phase 4) over the model, then assembles the predicted-discharge mode/mean
@@ -277,9 +277,10 @@ class RatingCurveAnalysis : public AnalysisBase {
         }
         double rmse = GoodnessOfFit::rmse(true_values, model_values);
 
-        // AIC/BIC at the MAP (full log-likelihood, data + prior) (C# 584-586).
-        std::vector<double> map_values = results.map.values;  // log_likelihood takes a mutable ref
-        double map_log_lh = rating_curve_->log_likelihood(map_values);
+        // AIC/BIC use the data likelihood at MAP and are comparable with MLE criteria only when
+        // all active priors are flat (C# 613-617).
+        std::vector<double> map_values = results.map.values;
+        double map_log_lh = rating_curve_->data_log_likelihood(map_values);
         analysis_results_->aic =
             GoodnessOfFit::aic(rating_curve_->number_of_parameters(), map_log_lh);
         analysis_results_->bic = GoodnessOfFit::bic(static_cast<int>(aligned.size()),

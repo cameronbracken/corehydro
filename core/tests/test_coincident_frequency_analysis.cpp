@@ -47,24 +47,31 @@
 //     directly (set_number_of_bins after a run clears results).
 //   - Cancel_* / CancelAnalysis_* / RunAsync_WithUnestimatedBivariate (cancellation variant):
 //     cancellation + Parallel.For dropped. The pre-flight validation throw is asserted here.
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <vector>
 
 #include "corehydro/analyses/bivariate/bivariate_analysis.hpp"
 #include "corehydro/analyses/bivariate/coincident_frequency_analysis.hpp"
+#include "corehydro/analyses/support/posterior_index_resampler.hpp"
 #include "corehydro/estimation/bayesian_analysis.hpp"
 #include "corehydro/models/bivariate_distribution/bivariate_distribution.hpp"
 #include "corehydro/models/data_frame/data_frame.hpp"
 #include "corehydro/models/univariate_distribution/univariate_distribution_model.hpp"
+#include "corehydro/numerics/data/statistics.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
 #include "corehydro/numerics/distributions/copulas/base/copula_type.hpp"
 #include "corehydro/numerics/distributions/copulas/normal_copula.hpp"
 #include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
+#include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
 #include "check.hpp"
 
 using corehydro::analyses::BivariateAnalysis;
+using corehydro::analyses::PosteriorIndexResampler;
 using corehydro::analyses::bivariate::CoincidentFrequencyAnalysis;
 using corehydro::estimation::PointEstimateType;
 using corehydro::models::BivariateDistribution;
@@ -75,6 +82,8 @@ using corehydro::numerics::distributions::Normal;
 using corehydro::numerics::distributions::UnivariateDistributionType;
 using corehydro::numerics::distributions::copulas::CopulaType;
 using corehydro::numerics::distributions::copulas::NormalCopula;
+using corehydro::numerics::math::optimization::ParameterSet;
+using corehydro::numerics::sampling::mcmc::MCMCResults;
 
 namespace {
 
@@ -476,6 +485,187 @@ void test_run_posterior_loop_structure() {
     CHECK_TRUE(!cfa.is_estimated());
 }
 
+// ---------------------------------------------------------------------------
+// v2.0.1: PosteriorIndexResampler integration, cache lifecycle, PRNGSeed guard
+// ---------------------------------------------------------------------------
+
+MCMCResults build_mcmc_results(int count, const std::function<std::vector<double>(int)>& params) {
+    std::vector<ParameterSet> output;
+    output.reserve(static_cast<std::size_t>(count));
+    for (int idx = 0; idx < count; ++idx) {
+        output.emplace_back(params(idx), 0.0);
+    }
+    return MCMCResults(ParameterSet(params(count / 2), 0.0), std::move(output), 0.1);
+}
+
+struct PosteriorCfaFixture {
+    BiFixture biv;
+    std::optional<MCMCResults> marginal_x_chain;
+    std::optional<MCMCResults> marginal_y_chain;
+    std::unique_ptr<CoincidentFrequencyAnalysis> cfa;
+};
+
+PosteriorCfaFixture make_posterior_cfa(int copula_count, int marginal_x_count,
+                                       int marginal_y_count) {
+    PosteriorCfaFixture pf;
+    pf.biv = make_estimated_bivariate();
+    pf.biv.marginal_x->distribution().set_parameters({0.0, 1.0});
+    pf.biv.marginal_y->distribution().set_parameters({0.0, 1.0});
+    pf.biv.analysis->bivariate_distribution().copula().set_copula_parameters({0.0});
+
+    MCMCResults copula_results = build_mcmc_results(copula_count, [copula_count](int idx) {
+        double fraction = static_cast<double>(idx) / static_cast<double>(copula_count - 1);
+        return std::vector<double>{-0.7 + 1.4 * fraction};
+    });
+    pf.biv.analysis->bayesian_analysis().set_custom_mcmc_results(
+        std::move(copula_results), /*skip_information_criteria=*/true);
+
+    std::vector<double> x, y;
+    Matrix z;
+    sum_grid_5x5(x, y, z);
+    pf.cfa = std::make_unique<CoincidentFrequencyAnalysis>(pf.biv.analysis.get(), x, y, z);
+    pf.cfa->set_number_of_bins(15);
+
+    if (marginal_x_count > 0) {
+        pf.marginal_x_chain = build_mcmc_results(marginal_x_count, [marginal_x_count](int idx) {
+            double fraction = static_cast<double>(idx) / static_cast<double>(marginal_x_count - 1);
+            return std::vector<double>{-0.9 + 1.8 * fraction, 1.0};
+        });
+        pf.cfa->set_marginal_x_chain(&*pf.marginal_x_chain);
+    }
+    if (marginal_y_count > 0) {
+        pf.marginal_y_chain = build_mcmc_results(marginal_y_count, [marginal_y_count](int idx) {
+            double fraction = static_cast<double>(idx) / static_cast<double>(marginal_y_count - 1);
+            return std::vector<double>{-0.8 + 1.6 * fraction, 1.0};
+        });
+        pf.cfa->set_marginal_y_chain(&*pf.marginal_y_chain);
+    }
+    return pf;
+}
+
+void assert_aggregate_matches_accessors(const CoincidentFrequencyAnalysis& cfa,
+                                        int realization_count) {
+    const auto* ar = cfa.analysis_results();
+    const auto* zo = cfa.z_output_values();
+    CHECK_TRUE(ar != nullptr);
+    CHECK_TRUE(zo != nullptr);
+
+    std::vector<std::unique_ptr<CoincidentFrequencyAnalysis::EmpiricalDistribution>> dists;
+    dists.reserve(static_cast<std::size_t>(realization_count));
+    for (int r = 0; r < realization_count; ++r) {
+        auto d = cfa.get_empirical_distribution(r);
+        CHECK_TRUE(d != nullptr);
+        dists.push_back(std::move(d));
+    }
+    CHECK_TRUE(cfa.get_empirical_distribution(-1) == nullptr);
+    CHECK_TRUE(cfa.get_empirical_distribution(realization_count) == nullptr);
+    CHECK_TRUE(cfa.get_point_estimate_distribution() != nullptr);
+
+    double alpha = 1.0 - cfa.bayesian_analysis().credible_interval_width;
+    for (std::size_t bin = 0; bin < zo->size(); ++bin) {
+        std::vector<double> aeps(static_cast<std::size_t>(realization_count));
+        for (int r = 0; r < realization_count; ++r) {
+            aeps[static_cast<std::size_t>(r)] = dists[static_cast<std::size_t>(r)]->p_values()[bin];
+        }
+        CHECK_NEAR(corehydro::numerics::data::mean(aeps), ar->mean_curve[bin], 1e-14);
+        std::sort(aeps.begin(), aeps.end());
+        CHECK_NEAR(corehydro::numerics::data::percentile(aeps, alpha / 2.0, true),
+                   ar->confidence_intervals[bin][0], 1e-14);
+        CHECK_NEAR(corehydro::numerics::data::percentile(aeps, 1.0 - alpha / 2.0, true),
+                   ar->confidence_intervals[bin][1], 1e-14);
+    }
+}
+
+// C# Validate_NegativePosteriorResamplingSeed_ReturnsError.
+void test_validate_negative_prng_seed() {
+    PosteriorCfaFixture pf = make_posterior_cfa(20, 20, 20);
+    CHECK_EQ(pf.cfa->bayesian_analysis().prng_seed, 12345);
+    pf.cfa->set_prng_seed(-1);
+    auto v = pf.cfa->validate();
+    CHECK_TRUE(!v.is_valid);
+    CHECK_TRUE(has_message(v, "PRNG seed"));
+}
+
+// C# RunAsync_IndependentPosteriorIndexes_MatchCachedAccessorRealizations.
+void test_independent_posterior_indexes_match_accessors() {
+    PosteriorCfaFixture pf = make_posterior_cfa(23, 17, 19);
+    pf.cfa->set_prng_seed(97531);
+
+    pf.cfa->run();
+
+    const auto* cache = pf.cfa->posterior_random_indexes();
+    CHECK_TRUE(cache != nullptr);
+    auto expected = PosteriorIndexResampler::create_random_indexes({23, 17, 19}, 97531);
+    CHECK_EQ(cache->size(), static_cast<std::size_t>(3));
+    for (std::size_t s = 0; s < 3; ++s) {
+        CHECK_TRUE((*cache)[s] == expected[s]);
+    }
+    CHECK_TRUE((*cache)[0] != (*cache)[1]);
+    CHECK_TRUE((*cache)[1] != (*cache)[2]);
+
+    assert_aggregate_matches_accessors(*pf.cfa, 17);
+    // Exact cache reuse after accessor calls.
+    CHECK_TRUE(pf.cfa->posterior_random_indexes() == cache);
+}
+
+// C# RunAsync_MissingMarginalX_UsesFallbackAndPreservesSourceOrder.
+void test_missing_marginal_x_preserves_source_order() {
+    PosteriorCfaFixture pf = make_posterior_cfa(21, 0, 13);
+    pf.cfa->set_prng_seed(86420);
+
+    pf.cfa->run();
+
+    const auto* cache = pf.cfa->posterior_random_indexes();
+    CHECK_TRUE(cache != nullptr);
+    CHECK_EQ(cache->size(), static_cast<std::size_t>(2));
+    auto expected = PosteriorIndexResampler::create_random_indexes({21, 13}, 86420);
+    CHECK_TRUE((*cache)[0] == expected[0]);
+    CHECK_TRUE((*cache)[1] == expected[1]);
+
+    assert_aggregate_matches_accessors(*pf.cfa, 13);
+}
+
+// C# PosteriorIndexCache_SeedAndMarginalChanges_InvalidateAndRegenerate.
+void test_seed_and_marginal_changes_invalidate_and_regenerate() {
+    PosteriorCfaFixture pf = make_posterior_cfa(25, 20, 22);
+    pf.cfa->set_prng_seed(11111);
+    pf.cfa->run();
+    const auto* first_cache_ptr = pf.cfa->posterior_random_indexes();
+    CHECK_TRUE(first_cache_ptr != nullptr);
+    auto first_cache = *first_cache_ptr;
+
+    pf.cfa->set_prng_seed(22222);
+    CHECK_TRUE(pf.cfa->posterior_random_indexes() == nullptr);
+    CHECK_TRUE(pf.cfa->analysis_results() == nullptr);
+    CHECK_TRUE(pf.cfa->z_output_values() == nullptr);
+    pf.cfa->run();
+    const auto* second_cache_ptr = pf.cfa->posterior_random_indexes();
+    CHECK_TRUE(second_cache_ptr != nullptr);
+    CHECK_TRUE(*second_cache_ptr != first_cache);
+
+    MCMCResults new_mx = build_mcmc_results(18, [](int idx) {
+        return std::vector<double>{static_cast<double>(idx) / 20.0, 1.0};
+    });
+    pf.cfa->set_marginal_x_chain(&new_mx);
+    CHECK_TRUE(pf.cfa->posterior_random_indexes() == nullptr);
+    CHECK_TRUE(pf.cfa->analysis_results() == nullptr);
+    CHECK_TRUE(pf.cfa->z_output_values() == nullptr);
+    pf.cfa->run();
+    const auto* third_cache = pf.cfa->posterior_random_indexes();
+    CHECK_TRUE(third_cache != nullptr);
+    CHECK_EQ((*third_cache)[0].size(), static_cast<std::size_t>(18));
+    auto expected = PosteriorIndexResampler::create_random_indexes({25, 18, 22}, 22222);
+    for (std::size_t s = 0; s < third_cache->size(); ++s) {
+        CHECK_TRUE((*third_cache)[s] == expected[s]);
+    }
+
+    // Direct field mutation on BayesianSettings::prng_seed also forces cache regeneration.
+    pf.cfa->bayesian_analysis().prng_seed = 33333;
+    CHECK_TRUE(pf.cfa->get_empirical_distribution(0) != nullptr);
+    auto expected_33333 = PosteriorIndexResampler::create_random_indexes({25, 18, 22}, 33333);
+    CHECK_TRUE(*pf.cfa->posterior_random_indexes() == expected_33333);
+}
+
 }  // namespace
 
 int main() {
@@ -491,6 +681,10 @@ int main() {
     test_hand_oracle_static();
     test_run_point_estimate_only();
     test_run_posterior_loop_structure();
+    test_validate_negative_prng_seed();
+    test_independent_posterior_indexes_match_accessors();
+    test_missing_marginal_x_preserves_source_order();
+    test_seed_and_marginal_changes_invalidate_and_regenerate();
 
     return chtest::summary("coincident_frequency_analysis");
 }

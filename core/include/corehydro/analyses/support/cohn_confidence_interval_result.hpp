@@ -1,10 +1,10 @@
-// ported from: upstream/RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/Bulletin17CAnalysis.cs @ fc28c0c
+// ported from: upstream/RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/Bulletin17CAnalysis.cs @ 0d478ef
 //
-// Result DTO for Bulletin17CAnalysis::compute_cohn_style_confidence_intervals (A9): the Cohn-style
-// delta-method confidence intervals (the C# nested class CohnConfidenceIntervalResult, C# 3788-3833).
-// It is a pure output holder, so it mirrors the C# auto-property set as public snake_case members
-// (the A8 DTO naming decision) rather than the getter/setter shape BootstrapDiagnostics needs for
-// its incrementing counters.
+// Result DTO for Bulletin17CAnalysis::compute_cohn_style_confidence_intervals (A9): LP3
+// exact-data confidence intervals with beta1 and nu diagnostics (the C# nested class
+// CohnConfidenceIntervalResult). It is a pure output holder, so it mirrors the C# auto-property
+// set as public snake_case members rather than the getter/setter shape BootstrapDiagnostics needs
+// for its incrementing counters.
 //
 // NAMING NOTE (C#-governed, documented): the C# field is `ExceedanceProbabilities`, yet the C# body
 // assigns it `ProbabilityOrdinates.ToArray()` -- in this codebase the ordinates ARE the exceedance

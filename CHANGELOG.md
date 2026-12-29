@@ -5,6 +5,86 @@ the `corehydropy` Python package) are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/). The three components are versioned together.
 
+## [0.15.0] - 2026-12-28
+
+### Changed
+
+- Updated the shared flood-frequency and modeling core from USACE-RMC `RMC.BestFit` v2.0.0 to
+  v2.0.1 (`0d478ef`), pinned against USACE-RMC `Numerics` v2.2.0 (`7e8e8d1`). Calls that may now
+  return different values include MAP and Bayesian analysis AIC/BIC, profile-likelihood grids and
+  confidence intervals, PSIS-LOO / Pareto-k diagnostics, over-identified GMM Hansen's J-statistics
+  and iterative convergence, Bulletin 17C standard errors / Cohn CIs / bootstrap uncertainty,
+  mixture and competing-risk MCMC fits, seasonal point-process models, rating-curve likelihoods,
+  time-series training windows and simulations, spatial GEV kriging/cross-validation/bootstrap,
+  and composite/coincident posterior resampling. All changes match the real `RMC.BestFit` v2.0.1
+  assembly.
+- **Information criteria (`AIC`/`BIC`):** `MaximumAPosteriori` and all 12 Bayesian/GMM analysis
+  orchestrators now evaluate `AIC` and `BIC` using `DataLogLikelihood` at the MAP estimate rather
+  than full posterior `LogLikelihood` (removing prior constants from information criteria).
+  `MixtureAnalysis` uses effective parameter count `k = p - 1` for multi-component mixtures, and
+  `SpatialGEVAnalysis` uses nonempty row/year observation blocks for `BIC`.
+- **Profile likelihood:** `MaximumLikelihood` and `MaximumAPosteriori` `profile_likelihood()` and
+  `parameter_confidence_intervals()` now compute true profile likelihood (re-optimizing nuisance
+  parameters at each fixed coordinate via bounded BFGS + Nelder-Mead with warm-start caching and
+  bracket backoff) rather than conditional slices holding nuisance parameters fixed.
+- **PSIS-LOO & influence diagnostics:** `BayesianAnalysis` now implements the R `loo` 2.10.0 /
+  Zhang-Stephens fixed-grid generalized Pareto smoother over a single shared pointwise
+  log-likelihood matrix, reports `+Inf` Pareto-k for degenerate tails (instead of clipping to
+  `[-0.5, 1.5]`), uses deterministic index-order DIC/WAIC reductions, and passes the sample-size-
+  dependent Pareto-k reliability threshold `min(1 - 1/log10(S), 0.7)` to `InfluenceDiagnostics`.
+- **GMM & Bulletin 17C:** Hansen's J-statistic now computes `J = n * g' W g` from the completed
+  weighting matrix for unpenalized over-identified `TwoStep`/`Iterative` fits (returning `NaN` for
+  just-identified, penalized, or `OneStep` fits; `OneStep` is now permitted on over-identified
+  problems). `GeneralizedMethodOfMoments` uses `MakeSymmetricPositiveDefinite` without eigenvalue
+  capping, adds scale-relative parameter convergence to `EstimateIterative`, and tracks
+  `CovarianceComputationStatus`. `Bulletin17CDistribution` adds an analytical systematic moment
+  Jacobian and ranked bootstrap starting values; `Bulletin17CAnalysis` overhauls ordinary and
+  pivotal bootstrap (always cloning the frame, removing Mahalanobis rejection, recording per-start
+  GMM statuses and bound repairs, counting z-limit clips) and restricts Cohn-style confidence
+  intervals to exact-only Log-Pearson Type III records.
+- **Mixture, CompetingRisk, PointProcess, Composite, CoincidentFrequency:** `MixtureModel` and
+  `MixtureAnalysis` sample multi-component mixtures in identified `K - 1` weight coordinates with
+  exact-zero hurdle handling and log-space EM; `CompetingRiskAnalysis` seeds MCMC from a
+  DifferentialEvolution MAP approximation; `PointProcessModel` fixes unsorted seasonal water-year
+  day alignment, seasonal Gumbel annualization, and Madsen Poisson-GPA simulation; `CompositeAnalysis`
+  adds `CorrelationMatrix` support, switches child empirical transforms to `Transform::None`, and
+  pairs child draws via `PosteriorIndexResampler` (shared with `CoincidentFrequencyAnalysis`).
+- **RatingCurve, TimeSeries, SpatialGEV:** `RatingCurve` adds the `-log(Q * ln 10)` Jacobian term
+  to log10-space residual likelihoods and positive default beta bounds; `AR`/`MA`/`ARIMA`/`ARIMAX`
+  adopt the parameter-aware `DefaultTrainingWindow`, training-prefix transform fitting, pointwise
+  transform Jacobians, and exact-date ARIMAX covariate alignment; `SpatialGEV` moves spatial
+  regression errors into `PriorLogLikelihood` and adds geodesic distance support, while
+  `SpatialGEVAnalysis` wires `UncertaintyMethod` dispatch, per-draw regional intervals, conditional
+  GP kriging, non-destructive leave-one-site-out cross-validation, and temporal block bootstrap.
+
+### Added
+
+- New `BootstrapDiagnostics` fields exposed on Bulletin 17C analysis results in R and Python:
+  `attempted_realizations`, `bound_repairs`, and `bound_repair_rate`.
+- Discriminating cross-language Hansen's J-statistic and p-value assertions on the over-identified
+  GMM callback fixture (`fixtures/callback/gmm.json`).
+
+### Fixed
+
+- Resolved five tracked upstream `RMC.BestFit` issues in `docs/upstream-csharp-issues.md` (moved
+  to `docs/upstream-csharp-issues-resolved.md`): DIC/WAIC parallel-reduction non-reproducibility,
+  stale plotting positions after MGBT/threshold low-outlier setters (and in `BootstrapDataFrame`),
+  singular-matrix inversion in over-identified GMM J-statistic (RMC-BestFit #18), duplicated
+  `DataFrame.LinearTrendTest` body, and unsorted seasonal water-year day alignment in
+  `PointProcessModel.SetAMSData()`.
+- Fixed `fit_runner.hpp` Bayesian runner and diagnostics alignment for K-1 identified `MixtureModel`
+  MCMC coordinates and MAP `bic` data-log-likelihood routing across C++, R, and Python.
+- Fixed small-sample (`n <= k`) RMSE crashes across fitting and univariate analyses via
+  `GoodnessOfFitGuards::rmse_or_nan()` (returning `NaN` without discarding finite fits).
+
+### Validation
+
+- C++ `ctest`: 126 of 126 tests passed, including `test_fixtures` (6,820 checks).
+- R `corehydror` `0.15.0`: 8,170 passed, 0 failed, 0 skipped, 0 warnings.
+- Python `corehydropy` `0.15.0`: 1,929 passed, 0 failed.
+- `.NET` oracle gate (`Numerics 2.2.0` @ `7e8e8d1`, `RMC.BestFit 2.0.1` @ `0d478ef`): 6,809
+  reproduced, 0 failed, 11 skipped (GEV std-err + oracle-exempt).
+
 ## [0.14.0] - 2026-09-22
 
 ### Changed

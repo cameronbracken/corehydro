@@ -21,23 +21,42 @@
 //     self-consistency + shape checks only (exact oracles are T12's job).
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
+#include "corehydro/estimation/covariance_computation_status.hpp"
 #include "corehydro/estimation/maximum_likelihood.hpp"
 #include "corehydro/estimation/optimization_method.hpp"
+#include "corehydro/estimation/profile_likelihood_interval_bracketer.hpp"
+#include "corehydro/estimation/profile_likelihood_warm_start_cache.hpp"
+#include "corehydro/models/support/model_base.hpp"
 #include "corehydro/models/univariate_distribution/univariate_distribution_model.hpp"
 #include "corehydro/numerics/data/goodness_of_fit.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
+#include "corehydro/numerics/distributions/chi_squared.hpp"
+#include "corehydro/numerics/distributions/uniform.hpp"
 #include "corehydro/numerics/math/linalg/cholesky_decomposition.hpp"
+#include "corehydro/numerics/tools.hpp"
 #include "check.hpp"
 
+using corehydro::estimation::CovarianceComputationStatus;
 using corehydro::estimation::MaximumLikelihood;
 using corehydro::estimation::OptimizationMethod;
+using corehydro::estimation::ProfileLikelihoodIntervalBracketer;
+using corehydro::estimation::ProfileLikelihoodWarmStartCache;
+using corehydro::models::DataComponent;
+using corehydro::models::ModelBase;
+using corehydro::models::ModelParameter;
 using corehydro::models::UnivariateDistributionModel;
+using corehydro::models::ValidationResult;
 using corehydro::numerics::data::GoodnessOfFit;
+using corehydro::numerics::distributions::ChiSquared;
+using corehydro::numerics::distributions::Uniform;
 using corehydro::numerics::distributions::UnivariateDistributionType;
 using corehydro::numerics::math::linalg::CholeskyDecomposition;
+using corehydro::numerics::math::linalg::Matrix;
 
 namespace {
 
@@ -312,6 +331,420 @@ void test_set_optimizer_method_and_clear_results_reset_state() {
     CHECK_TRUE(mle.is_estimated());
 }
 
+// ======================================================================================
+// BestFit v2.0.1 tests: CovarianceComputationStatus, ProfileLikelihoodWarmStartCache,
+// ProfileLikelihoodIntervalBracketer, true profile likelihood, 1-param covariance,
+// bounded Hessian, conditional regularization, and explicit covariance failures.
+// ======================================================================================
+
+// Correlated 2-parameter quadratic model with optional support cutoff on theta_0:
+//   L(t0, t1) = -0.5 / (1 - rho^2) * (t0^2 - 2*rho*t0*t1 + t1^2)
+// Exact MLE: (0, 0). Profile for fixed t0 = t: optimal t1 = rho*t, L_prof(t) = -0.5 * t^2
+// (whereas slice at t1 = 0 is -0.5 * t^2 / (1 - rho^2)).
+class SupportRestrictedQuadraticModel : public ModelBase {
+   public:
+    SupportRestrictedQuadraticModel(double rho, double lower_bound, double upper_bound,
+                                    std::vector<double> start, double support_cutoff)
+        : rho_(rho), support_cutoff_(support_cutoff) {
+        parameters_.emplace_back("Test", "theta0", start[0], lower_bound, upper_bound,
+                                 std::make_unique<Uniform>(lower_bound, upper_bound));
+        parameters_.emplace_back("Test", "theta1", start[1], lower_bound, upper_bound,
+                                 std::make_unique<Uniform>(lower_bound, upper_bound));
+    }
+
+    double data_log_likelihood(std::vector<double>& p) const override {
+        if (p.size() != 2 || !std::isfinite(p[0]) || !std::isfinite(p[1])) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        if (p[0] < support_cutoff_) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        const double denom = 1.0 - rho_ * rho_;
+        return -0.5 * (p[0] * p[0] - 2.0 * rho_ * p[0] * p[1] + p[1] * p[1]) / denom;
+    }
+
+    std::vector<double> pointwise_data_log_likelihood(const std::vector<double>& p) const override {
+        std::vector<double> copy = p;
+        return {data_log_likelihood(copy)};
+    }
+
+    std::vector<DataComponent> pointwise_data_log_likelihood_components(
+        const std::vector<double>&) const override {
+        return {};
+    }
+
+    void set_default_parameters() override {}
+    ValidationResult validate() const override { return {}; }
+
+   private:
+    double rho_;
+    double support_cutoff_;
+};
+
+// 1-parameter Normal location model with known sigma = 2.0.
+// Exact MLE: mu_hat = sample mean, Fisher info = n / sigma^2, Var(mu_hat) = sigma^2 / n.
+class OneParamNormalLocationModel : public ModelBase {
+   public:
+    OneParamNormalLocationModel(std::vector<double> data, double sigma, double lower, double upper,
+                                double init, bool reject_outside_bounds = false)
+        : data_(std::move(data)),
+          sigma_(sigma),
+          lower_(lower),
+          upper_(upper),
+          reject_outside_bounds_(reject_outside_bounds) {
+        parameters_.emplace_back("Normal", "mu", init, lower, upper,
+                                 std::make_unique<Uniform>(lower, upper));
+    }
+
+    double data_log_likelihood(std::vector<double>& p) const override {
+        if (p.size() != 1 || !std::isfinite(p[0])) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        if (reject_outside_bounds_ && (p[0] < lower_ || p[0] > upper_)) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        const double inv_var = 1.0 / (sigma_ * sigma_);
+        const double norm_const = -0.5 * std::log(2.0 * corehydro::numerics::kPi * sigma_ * sigma_);
+        double sum = 0.0;
+        for (double x : data_) {
+            const double d = x - p[0];
+            sum += norm_const - 0.5 * d * d * inv_var;
+        }
+        return sum;
+    }
+
+    std::vector<double> pointwise_data_log_likelihood(const std::vector<double>& p) const override {
+        const double inv_var = 1.0 / (sigma_ * sigma_);
+        const double norm_const = -0.5 * std::log(2.0 * corehydro::numerics::kPi * sigma_ * sigma_);
+        std::vector<double> out;
+        out.reserve(data_.size());
+        for (double x : data_) {
+            const double d = x - p[0];
+            out.push_back(norm_const - 0.5 * d * d * inv_var);
+        }
+        return out;
+    }
+
+    std::vector<DataComponent> pointwise_data_log_likelihood_components(
+        const std::vector<double>&) const override {
+        return {};
+    }
+
+    void set_default_parameters() override {}
+    ValidationResult validate() const override { return {}; }
+
+   private:
+    std::vector<double> data_;
+    double sigma_;
+    double lower_;
+    double upper_;
+    bool reject_outside_bounds_;
+};
+
+// 2-parameter model whose data log-likelihood is flat in parameter 1 (singular Hessian).
+class RankDeficientQuadraticModel : public ModelBase {
+   public:
+    RankDeficientQuadraticModel() {
+        parameters_.emplace_back("Test", "theta0", 0.5, -5.0, 5.0,
+                                 std::make_unique<Uniform>(-5.0, 5.0));
+        parameters_.emplace_back("Test", "theta1", 0.25, -5.0, 5.0,
+                                 std::make_unique<Uniform>(-5.0, 5.0));
+    }
+
+    double data_log_likelihood(std::vector<double>& p) const override {
+        if (p.size() != 2 || !std::isfinite(p[0]) || !std::isfinite(p[1])) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        return -0.5 * p[0] * p[0];
+    }
+
+    std::vector<double> pointwise_data_log_likelihood(const std::vector<double>& p) const override {
+        return {-0.5 * p[0] * p[0]};
+    }
+
+    std::vector<DataComponent> pointwise_data_log_likelihood_components(
+        const std::vector<double>&) const override {
+        return {};
+    }
+
+    void set_default_parameters() override {}
+    ValidationResult validate() const override { return {}; }
+};
+
+void test_covariance_computation_status_values_are_stable() {
+    CHECK_EQ(static_cast<int>(CovarianceComputationStatus::NotComputed), 0);
+    CHECK_EQ(static_cast<int>(CovarianceComputationStatus::Available), 1);
+    CHECK_EQ(static_cast<int>(CovarianceComputationStatus::Regularized), 2);
+    CHECK_EQ(static_cast<int>(CovarianceComputationStatus::Failed), 3);
+}
+
+void test_warm_start_cache_nearest_first_and_retry() {
+    std::vector<double> initial{0.0};
+    ProfileLikelihoodWarmStartCache cache(0.0, initial);
+    // Caller mutation must not alter cached start.
+    initial[0] = 999.0;
+
+    (void)cache.evaluate(1.0, [](const std::vector<double>&) {
+        return ProfileLikelihoodWarmStartCache::EvaluationResult{1.0, {1.0}};
+    });
+    CHECK_EQ(cache.size(), static_cast<std::size_t>(2));
+
+    std::vector<double> attempted;
+    double diff = cache.evaluate(0.75, [&](const std::vector<double>& start) {
+        attempted.push_back(start[0]);
+        if (start[0] == 1.0) {
+            throw std::runtime_error("Nearest warm start did not converge.");
+        }
+        return ProfileLikelihoodWarmStartCache::EvaluationResult{-0.25, {0.75}};
+    });
+
+    CHECK_NEAR(diff, -0.25, 1e-12);
+    CHECK_EQ(attempted.size(), static_cast<std::size_t>(2));
+    CHECK_NEAR(attempted[0], 1.0, 1e-12);
+    CHECK_NEAR(attempted[1], 0.0, 1e-12);
+    CHECK_EQ(cache.size(), static_cast<std::size_t>(3));
+
+    // Exact-coordinate revisit replaces in place rather than growing the cache.
+    (void)cache.evaluate(0.75, [](const std::vector<double>&) {
+        return ProfileLikelihoodWarmStartCache::EvaluationResult{-0.25, {0.75}};
+    });
+    CHECK_EQ(cache.size(), static_cast<std::size_t>(3));
+
+    // All starts failing throws std::runtime_error preserving first failure context.
+    CHECK_THROWS_MSG(
+        cache.evaluate(0.5, [](const std::vector<double>&)
+                                -> ProfileLikelihoodWarmStartCache::EvaluationResult {
+            throw std::runtime_error("first-failure-sentinel");
+        }),
+        "first-failure-sentinel");
+}
+
+void test_interval_bracketer_contracts() {
+    // 1. Lower nonfinite model bound finds finite root.
+    double lower_root = ProfileLikelihoodIntervalBracketer::find_threshold_crossing(
+        [](double v) { return v + 2.0; }, 0.0, -std::numeric_limits<double>::infinity(), true);
+    CHECK_TRUE(std::isfinite(lower_root));
+    CHECK_NEAR(lower_root, -2.0, 1e-6);
+
+    // 2. Upper throwing finite bound backs off via bisection and finds finite root.
+    double upper_root = ProfileLikelihoodIntervalBracketer::find_threshold_crossing(
+        [](double v) {
+            if (v >= 2.3) throw std::runtime_error("bound unavailable");
+            return 2.0 - v;
+        },
+        0.0, 3.0, false);
+    CHECK_TRUE(std::isfinite(upper_root));
+    CHECK_NEAR(upper_root, 2.0, 1e-6);
+
+    // 3. Stateful endpoint callback uses observed finite bracket values (endpoints evaluated once).
+    int lower_evals = 0;
+    int upper_evals = 0;
+    double stateful_root = ProfileLikelihoodIntervalBracketer::find_threshold_crossing(
+        [&](double v) {
+            if (std::fabs(v - 1.6) < 1e-12) {
+                ++lower_evals;
+                return 0.4;
+            }
+            if (std::fabs(v - 2.56) < 1e-12) {
+                ++upper_evals;
+                if (upper_evals > 1) {
+                    throw std::runtime_error("repeated endpoint evaluation");
+                }
+                return -0.56;
+            }
+            if (v > 3.0) throw std::runtime_error("expanded outside bracket");
+            return 2.0 - v;
+        },
+        0.0, 3.0, false);
+    CHECK_NEAR(stateful_root, 2.0, 1e-6);
+    CHECK_EQ(lower_evals, 1);
+    CHECK_EQ(upper_evals, 1);
+
+    // 4. Finite bound without crossing returns bound without leaving [bound, estimate].
+    std::vector<double> visited;
+    double bound_result = ProfileLikelihoodIntervalBracketer::find_threshold_crossing(
+        [&](double v) {
+            visited.push_back(v);
+            return 1.0;
+        },
+        0.0, -3.0, true);
+    CHECK_NEAR(bound_result, -3.0, 1e-12);
+    for (double v : visited) CHECK_TRUE(v >= -3.0 && v <= 0.0);
+
+    // 5. Nonfinite bound without crossing throws std::runtime_error.
+    CHECK_THROWS(ProfileLikelihoodIntervalBracketer::find_threshold_crossing(
+        [](double) { return 1.0; }, 0.0, std::numeric_limits<double>::infinity(), false));
+
+    // 6. Model bound equal to estimate returns estimate; wrong-side bound / nonfinite estimate throw.
+    CHECK_NEAR(ProfileLikelihoodIntervalBracketer::find_threshold_crossing(
+                   [](double) { return 1.0; }, 2.5, 2.5, true),
+               2.5, 1e-12);
+    CHECK_THROWS(ProfileLikelihoodIntervalBracketer::find_threshold_crossing(
+        [](double) { return 1.0; }, std::numeric_limits<double>::quiet_NaN(), 0.0, true));
+    CHECK_THROWS(ProfileLikelihoodIntervalBracketer::find_threshold_crossing(
+        [](double) { return 1.0; }, 0.0, 2.0, true));
+}
+
+void test_true_profile_likelihood_and_supported_grid_points() {
+    const double rho = 0.5;
+    const double lower = -4.0;
+    const double upper = 4.0;
+    const double cutoff = -1.0;
+    const int bins = 16;
+
+    SupportRestrictedQuadraticModel model(rho, lower, upper, {0.5, 0.5}, cutoff);
+    MaximumLikelihood mle(model, OptimizationMethod::BFGS);
+    mle.set_compute_hessian(false);
+    mle.set_report_failure(true);
+
+    CHECK_TRUE(mle.estimate());
+    CHECK_NEAR(mle.best_parameter_set().values[0], 0.0, 1e-6);
+    CHECK_NEAR(mle.best_parameter_set().values[1], 0.0, 1e-6);
+
+    auto profiles = mle.profile_likelihood(bins);
+    const Matrix& actual = profiles[0];
+    int supported_count = 0;
+    int unsupported_nan_count = 0;
+    for (int idx = 0; idx < bins; ++idx) {
+        const double expected_x = lower + ((idx + 0.5) * (upper - lower) / bins);
+        CHECK_NEAR(actual(idx, 0), expected_x, 1e-12);
+        if (actual(idx, 0) < cutoff) {
+            CHECK_TRUE(std::isnan(actual(idx, 1)));
+            ++unsupported_nan_count;
+        } else {
+            const double expected_profile = -0.5 * actual(idx, 0) * actual(idx, 0);
+            CHECK_NEAR(actual(idx, 1), expected_profile, 1e-6);
+            if (std::fabs(actual(idx, 0)) > 0.25) {
+                const double old_slice = -0.5 * actual(idx, 0) * actual(idx, 0) / (1.0 - rho * rho);
+                CHECK_TRUE(actual(idx, 1) > old_slice + 1e-3);
+            }
+            ++supported_count;
+        }
+    }
+    CHECK_EQ(supported_count, 10);
+    CHECK_EQ(unsupported_nan_count, 6);
+}
+
+void test_true_profile_confidence_intervals_and_fixed_nuisance() {
+    const double rho = 0.5;
+    const double alpha = 0.1;
+    const double expected_half_width = std::sqrt(ChiSquared(1).inverse_cdf(1.0 - alpha));
+
+    // Free nuisance: profiled CI half-width is sqrt(chi2_1(1 - alpha)), wider than slice.
+    SupportRestrictedQuadraticModel free_model(rho, -10.0, 10.0, {0.5, 0.5}, -100.0);
+    MaximumLikelihood free_mle(free_model, OptimizationMethod::BFGS);
+    CHECK_TRUE(free_mle.estimate());
+    Matrix free_cis = free_mle.parameter_confidence_intervals(alpha);
+    CHECK_NEAR(free_cis(0, 0), -expected_half_width, 1e-4);
+    CHECK_NEAR(free_cis(0, 1), expected_half_width, 1e-4);
+    CHECK_NEAR(free_cis(1, 0), -expected_half_width, 1e-4);
+    CHECK_NEAR(free_cis(1, 1), expected_half_width, 1e-4);
+
+    // Fixed nuisance theta1: theta1 stays fixed at 0, so theta0 CI narrows to slice width
+    // sqrt((1 - rho^2) * chi2_1(1 - alpha)).
+    SupportRestrictedQuadraticModel fixed_model(rho, -10.0, 10.0, {0.5, 0.0}, -100.0);
+    fixed_model.parameters()[1].set_is_fixed(true);
+    MaximumLikelihood fixed_mle(fixed_model, OptimizationMethod::BFGS);
+    CHECK_TRUE(fixed_mle.estimate());
+    Matrix fixed_cis = fixed_mle.parameter_confidence_intervals(alpha);
+    const double slice_half_width =
+        std::sqrt((1.0 - rho * rho) * ChiSquared(1).inverse_cdf(1.0 - alpha));
+    CHECK_NEAR(fixed_cis(0, 0), -slice_half_width, 1e-4);
+    CHECK_NEAR(fixed_cis(0, 1), slice_half_width, 1e-4);
+}
+
+void test_one_parameter_covariance_and_bounded_hessian() {
+    // 1-parameter Normal(mu, sigma=2): exact mu_hat = 10.0, Var(mu_hat) = sigma^2 / n = 4/5 = 0.8.
+    std::vector<double> data{8.0, 9.0, 10.0, 11.0, 12.0};
+    OneParamNormalLocationModel model(data, 2.0, 0.0, 20.0, 5.0);
+    MaximumLikelihood mle(model, OptimizationMethod::BFGS);
+
+    CHECK_TRUE(mle.covariance_status() == CovarianceComputationStatus::NotComputed);
+    CHECK_TRUE(!mle.covariance_diagnostic().has_value());
+
+    CHECK_TRUE(mle.estimate());
+    CHECK_NEAR(mle.best_parameter_set().values[0], 10.0, 1e-6);
+
+    Matrix cov(1, 1);
+    CHECK_TRUE(mle.try_get_covariance_matrix(cov));
+    CHECK_TRUE(mle.covariance_status() == CovarianceComputationStatus::Available);
+    CHECK_TRUE(!mle.covariance_diagnostic().has_value());
+    CHECK_NEAR(cov(0, 0), 0.8, 1e-5);
+    CHECK_NEAR(mle.get_standard_errors()[0], std::sqrt(0.8), 1e-5);
+    CHECK_NEAR(mle.get_correlation_matrix()(0, 0), 1.0, 1e-12);
+
+    Matrix sandwich(1, 1);
+    CHECK_TRUE(mle.try_get_sandwich_covariance_matrix(sandwich));
+    CHECK_TRUE(sandwich(0, 0) > 0.0);
+    CHECK_TRUE(mle.get_robust_standard_errors()[0] > 0.0);
+
+    Matrix infl = mle.get_observation_influence();
+    CHECK_EQ(infl.number_of_rows(), 5);
+    CHECK_EQ(infl.number_of_columns(), 1);
+    auto cooks = mle.get_cooks_distance();
+    CHECK_EQ(static_cast<int>(cooks.size()), 5);
+
+    // Bounded numerical Hessian: optimum near lower bound with -inf outside [lower, upper].
+    OneParamNormalLocationModel bound_model({0.0005, 0.0005, 0.0005, 0.0005}, 1.0, 0.0, 10.0, 1.0,
+                                            /*reject_outside_bounds=*/true);
+    MaximumLikelihood bound_mle(bound_model, OptimizationMethod::BFGS);
+    CHECK_TRUE(bound_mle.estimate());
+    Matrix bound_cov(1, 1);
+    CHECK_TRUE(bound_mle.try_get_covariance_matrix(bound_cov));
+    CHECK_TRUE(std::isfinite(bound_cov(0, 0)) && bound_cov(0, 0) > 0.0);
+}
+
+void test_covariance_status_and_failure_throws() {
+    // Unestimated state -> try returns false (Failed), getters throw std::runtime_error.
+    UnivariateDistributionModel model(UnivariateDistributionType::Normal, sample_data());
+    MaximumLikelihood mle(model, OptimizationMethod::BFGS);
+    CHECK_TRUE(mle.covariance_status() == CovarianceComputationStatus::NotComputed);
+
+    Matrix cov(2, 2);
+    CHECK_TRUE(!mle.try_get_covariance_matrix(cov));
+    CHECK_TRUE(mle.covariance_status() == CovarianceComputationStatus::Failed);
+    CHECK_TRUE(mle.covariance_diagnostic().has_value());
+    CHECK_EQ(cov(0, 0), 0.0);
+    CHECK_THROWS(mle.get_covariance_matrix());
+    CHECK_THROWS(mle.get_sandwich_covariance_matrix());
+
+    // After estimation with compute_hessian = true -> Available.
+    CHECK_TRUE(mle.estimate());
+    CHECK_TRUE(mle.try_get_covariance_matrix(cov));
+    CHECK_TRUE(mle.covariance_status() == CovarianceComputationStatus::Available);
+    CHECK_TRUE(!mle.covariance_diagnostic().has_value());
+
+    // Disabling Hessian resets status to NotComputed, and then getters fail explicitly.
+    mle.set_compute_hessian(false);
+    CHECK_TRUE(mle.covariance_status() == CovarianceComputationStatus::NotComputed);
+    CHECK_TRUE(!mle.covariance_diagnostic().has_value());
+    CHECK_TRUE(!mle.try_get_covariance_matrix(cov));
+    CHECK_TRUE(mle.covariance_status() == CovarianceComputationStatus::Failed);
+    CHECK_THROWS(mle.get_covariance_matrix());
+    CHECK_THROWS(mle.get_observation_influence());
+    CHECK_THROWS(mle.get_cooks_distance());
+
+    // Clear results resets covariance status to NotComputed.
+    mle.clear_results();
+    CHECK_TRUE(mle.covariance_status() == CovarianceComputationStatus::NotComputed);
+    CHECK_TRUE(!mle.covariance_diagnostic().has_value());
+
+    // Singular Hessian (flat in theta1) -> Failed, zero matrix, getters throw.
+    RankDeficientQuadraticModel singular_model;
+    MaximumLikelihood singular_mle(singular_model, OptimizationMethod::BFGS);
+    CHECK_TRUE(singular_mle.estimate());
+    Matrix singular_cov(2, 2);
+    CHECK_TRUE(!singular_mle.try_get_covariance_matrix(singular_cov));
+    CHECK_TRUE(singular_mle.covariance_status() == CovarianceComputationStatus::Failed);
+    CHECK_TRUE(singular_mle.covariance_diagnostic().has_value());
+    for (int r = 0; r < 2; ++r)
+        for (int c = 0; c < 2; ++c) CHECK_EQ(singular_cov(r, c), 0.0);
+    CHECK_THROWS(singular_mle.get_covariance_matrix());
+    CHECK_THROWS(singular_mle.get_sandwich_covariance_matrix());
+    CHECK_THROWS(singular_mle.get_observation_influence());
+    CHECK_THROWS(singular_mle.get_cooks_distance());
+}
+
 }  // namespace
 
 int main() {
@@ -328,6 +761,15 @@ int main() {
     test_observation_influence_shape_and_finiteness();
     test_cooks_distance_shape_and_nonnegative();
     test_set_optimizer_method_and_clear_results_reset_state();
+
+    // BestFit v2.0.1 tests.
+    test_covariance_computation_status_values_are_stable();
+    test_warm_start_cache_nearest_first_and_retry();
+    test_interval_bracketer_contracts();
+    test_true_profile_likelihood_and_supported_grid_points();
+    test_true_profile_confidence_intervals_and_fixed_nuisance();
+    test_one_parameter_covariance_and_bounded_hessian();
+    test_covariance_status_and_failure_throws();
 
     return chtest::summary("maximum_likelihood");
 }

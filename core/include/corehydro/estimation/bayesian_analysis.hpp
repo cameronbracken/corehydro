@@ -1,12 +1,13 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Estimation/BayesianAnalysis.cs @ fc28c0c --
-// COMPUTATIONAL-CORE SUBSET (Phase 4, Task T9). BayesianAnalysis.cs is 2518 LOC, almost all
-// WPF/XML/async/GUI; this port keeps only: the `SamplerType` enum (C# 234-254) and
-// `PointEstimateType` enum (C# 867-876), the knob properties (C# ~490-885), the
-// `SetDefaultSimulationOptions` (938)/`SetDefaultAdvancedSimulationOptions` (991) defaulting
-// logic, `Validate` (1041), `SetUpSampler` (1170) -- building the 4-way sampler from the
-// model's priors + posterior and applying every knob -- and the synchronous compute core of
-// `RunAsync` (1234): `sampler.Sample()` then `Results = new MCMCResults(sampler, 1 -
-// CredibleIntervalWidth)`.
+// ported from: RMC-BestFit/src/RMC.BestFit/Estimation/BayesianAnalysis.cs @ 0d478ef --
+// COMPUTATIONAL-CORE SUBSET (Phase 4, Task T9; updated for BestFit v2.0.1). BayesianAnalysis.cs
+// is ~3090 LOC, with WPF/XML/async/GUI/report formatting; this port keeps: the `SamplerType`
+// enum and `PointEstimateType` enum, the knob properties, the `SetDefaultSimulationOptions`/
+// `SetDefaultAdvancedSimulationOptions` defaulting logic, `Validate`, `SetUpSampler` (including
+// identified K-1 `MixtureModel` sampling via `MixtureModel::sampling_log_likelihood`), the
+// synchronous compute core of `RunAsync`, shared-matrix WAIC + PSIS-LOO matching R `loo` 2.10.0
+// / `posterior::gpdfit` 1.7.0 (Zhang-Stephens fixed-grid GPD fit, sample-size-dependent Pareto-k
+// threshold, cached pointwise ELPD-LOO), deterministic serial DIC/WAIC/LOO reductions, posterior
+// covariance/correlation matrices sized to stored coordinates, and the three diagnostics hooks.
 //
 // SCOPE DECISIONS (read before using this class):
 //
@@ -93,9 +94,9 @@
 #include "corehydro/diagnostics/leverage_diagnostics.hpp"
 #include "corehydro/diagnostics/prior_influence_diagnostics.hpp"
 #include "corehydro/models/support/model_base.hpp"
+#include "corehydro/models/univariate_distribution/mixture_model.hpp"
 #include "corehydro/numerics/data/running_covariance_matrix.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
-#include "corehydro/numerics/distributions/generalized_pareto.hpp"
 #include "corehydro/numerics/math/linalg/matrix.hpp"
 #include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
 #include "corehydro/numerics/sampling/mcmc/arwmh.hpp"
@@ -105,6 +106,7 @@
 #include "corehydro/numerics/sampling/mcmc/nuts.hpp"
 #include "corehydro/numerics/sampling/mcmc/support/mcmc_diagnostics.hpp"
 #include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::estimation {
 
@@ -444,26 +446,39 @@ class BayesianAnalysis {
             return;
         }
 
-        // Clone each parameter's prior distribution (C# `Model.Parameters.Select(x =>
-        // (IUnivariateDistribution)x.PriorDistribution.Clone())`).
-        std::vector<std::shared_ptr<corehydro::numerics::distributions::UnivariateDistributionBase>> priors;
-        priors.reserve(static_cast<std::size_t>(model_.number_of_parameters()));
-        for (auto& parameter : model_.parameters()) {
-            priors.push_back(std::shared_ptr<corehydro::numerics::distributions::UnivariateDistributionBase>(
-                parameter.prior_distribution().clone()));
+        // Mixture models retain all K weights at their public configuration boundary, but
+        // sample only the first K-1 weights. The omitted final-weight prior is evaluated
+        // after MixtureModel derives the residual inside the posterior target (C# 1188-1204).
+        const auto* mixture_model = dynamic_cast<const corehydro::models::MixtureModel*>(&model_);
+        bool use_identified_mixture = mixture_model != nullptr &&
+                                      mixture_model->mixture() != nullptr &&
+                                      mixture_model->mixture()->component_count() > 1;
+        int derived_weight_index =
+            use_identified_mixture ? mixture_model->mixture()->component_count() - 1 : -1;
+
+        std::vector<std::shared_ptr<corehydro::numerics::distributions::UnivariateDistributionBase>>
+            priors;
+        priors.reserve(static_cast<std::size_t>(
+            use_identified_mixture ? model_.number_of_parameters() - 1
+                                   : model_.number_of_parameters()));
+        for (std::size_t idx = 0; idx < model_.parameters().size(); ++idx) {
+            if (use_identified_mixture && static_cast<int>(idx) == derived_weight_index) continue;
+            priors.push_back(
+                std::shared_ptr<corehydro::numerics::distributions::UnivariateDistributionBase>(
+                    model_.parameters()[idx].prior_distribution().clone()));
         }
 
-        // The posterior (data + prior) log-likelihood closure (C# `x =>
-        // Model.LogLikelihood(x)`). DOCUMENTED DEVIATION (M14): the MCMC sampler's
-        // LogLikelihood type is const-ref (Phase 3, oracle-locked), so the model sees a mutable
-        // COPY here -- MixtureModel's C# weight-normalization write-back into the SAMPLER'S
-        // proposal/chain arrays is NOT ported. No fixture runs a mixture model through
-        // BayesianAnalysis; every other model leaves the vector untouched, so the copy is
-        // behaviorally identical for all wired paths. Flagged in docs for the follow-up.
-        corehydro::numerics::sampling::mcmc::LogLikelihood posterior = [this](const std::vector<double>& p) {
-            std::vector<double> point = p;
-            return model_.log_likelihood(point);
-        };
+        corehydro::numerics::sampling::mcmc::LogLikelihood posterior;
+        if (use_identified_mixture) {
+            posterior = [mixture_model](const std::vector<double>& p) {
+                return mixture_model->sampling_log_likelihood(p);
+            };
+        } else {
+            posterior = [this](const std::vector<double>& p) {
+                std::vector<double> point = p;
+                return model_.log_likelihood(point);
+            };
+        }
 
         switch (type_) {
             case SamplerType::DEMCz: {
@@ -542,43 +557,37 @@ class BayesianAnalysis {
 
         is_estimated_ = false;
         results_.reset();
+        pareto_k_.clear();
+        pointwise_elpd_loo_.clear();
 
         sampler_->sample();
         results_.emplace(*sampler_, 1.0 - credible_interval_width_);
-        // Post-Results information criteria (C# `RunAsync`'s post-await block, C#
-        // 1301-1304: `Results = capturedResults; ComputeDIC(); ComputeWAIC();
-        // ComputePSISLOO();`, before `IsEstimated = true`). No progress/async/parallel
-        // machinery to mirror here (see scope decision 1).
+        // Post-Results information criteria (C# `RunAsync`'s post-await block, C# 1375-1381:
+        // `Results = capturedResults; ComputeDIC(); ComputePredictiveInformationCriteria();`,
+        // before `IsEstimated = true`).
         compute_dic();
-        compute_waic();
-        compute_psis_loo();
+        compute_predictive_information_criteria();
         is_estimated_ = true;
         return true;
     }
 
     // Injects externally-produced MCMC results (C# `SetCustomMCMCResults(MCMCResults, bool)`,
-    // C# 1819-1829). ADDITIVE A5 hook (the T9/T10 slice deliberately skipped the XML-restore
-    // overloads -- see header comment point 6): stores `results`, optionally recomputes
-    // DIC/WAIC/LOOIC (skipped when the caller already has them, e.g. XML restore), and flips
-    // `is_estimated_` true -- exactly the C# body minus the dropped PropertyChanged raise. This
-    // lets a caller (UnivariateAnalysis's structural tests, mirroring the C# reprocess tests)
-    // flip the analysis into the estimated state without running a chain. The three-arg
-    // `parameterNames` overload (C# 1838) is not ported (`_parameterNames` is not in this
-    // slice -- header point 6).
+    // C# 1917-1929). Stores `results`, clears cached PSIS arrays, optionally recomputes
+    // DIC/WAIC/LOOIC from one shared pointwise matrix, and flips `is_estimated_` true.
     void set_custom_mcmc_results(MCMCResults results, bool skip_information_criteria = false) {
         results_ = std::move(results);
+        pareto_k_.clear();
+        pointwise_elpd_loo_.clear();
         if (!skip_information_criteria) {
             compute_dic();
-            compute_waic();
-            compute_psis_loo();
+            compute_predictive_information_criteria();
         }
         is_estimated_ = true;
     }
 
     // Clears the analysis results and information criteria, then rebuilds the sampler from
-    // the current knob values (C# `ClearResults`, C# 1364). `ElapsedTime`/`_parameterNames`
-    // are not ported (see header comment points 1/6 -- no ElapsedTime/ParameterNames surface
-    // in this port).
+    // the current knob values (C# `ClearResults`, C# 1445). `ElapsedTime`/`_parameterNames`
+    // are not ported (see header comment points 1/6).
     void clear_results() {
         results_.reset();
         dic_ = kNaN;
@@ -588,22 +597,18 @@ class BayesianAnalysis {
         loo_pd_ = kNaN;
         looic_se_ = kNaN;
         pareto_k_.clear();
-        elpd_loo_.clear();
+        pointwise_elpd_loo_.clear();
         is_estimated_ = false;
         set_up_sampler();
     }
 
-    // --- Information criteria (Task T10; C# ~1384-1801) -------------------------------------
+    // --- Information criteria (C# 1462-1865) -----------------------------------------------
 
-    // Deviance Information Criterion (C# `ComputeDIC`, C# 1384-1404): DIC = 2*dicHat -
+    // Deviance Information Criterion (C# `ComputeDIC`, C# 1462-1486): DIC = 2*dicHat -
     // dicMu, where dicHat is the mean of -2*DataLogLikelihood over every posterior sample
-    // and dicMu is -2*DataLogLikelihood at the posterior mean. C# accumulates dicHat via a
-    // `Parallel.For` reduction (`Tools.ParallelAdd`); this port sums serially in sample
-    // order 0..N-1 (see scope decision 1 -- no ParallelizeChains/parallel machinery
-    // anywhere in this port), which is a valid floating-point reduction order but not
-    // guaranteed bit-identical to whatever order the CLR's parallel reduction produces --
-    // an execution-order difference, not a formula difference (see the T10 report for the
-    // full fidelity discussion).
+    // summed sequentially in index order, and dicMu is -2*DataLogLikelihood at the posterior
+    // mean. Stored K-1 mixture draws are expanded to public full-K vectors via
+    // `get_model_parameter_values`.
     void compute_dic() {
         if (!results_ || results_->output.empty()) {
             dic_ = kNaN;
@@ -611,262 +616,134 @@ class BayesianAnalysis {
         }
 
         std::size_t n = results_->output.size();
-        double dic_hat = 0.0;
+        std::vector<double> deviances(n);
         for (std::size_t j = 0; j < n; ++j) {
-            dic_hat += -2.0 * model_.data_log_likelihood(results_->output[j].values);
+            std::vector<double> parameters = get_model_parameter_values(results_->output[j].values);
+            deviances[j] = -2.0 * model_.data_log_likelihood(parameters);
         }
-        dic_hat /= static_cast<double>(n);
 
-        double dic_mu = -2.0 * model_.data_log_likelihood(results_->posterior_mean.values);
+        double dic_hat =
+            std::accumulate(deviances.begin(), deviances.end(), 0.0) / static_cast<double>(n);
+        std::vector<double> posterior_mean =
+            get_model_parameter_values(results_->posterior_mean.values);
+        double dic_mu = -2.0 * model_.data_log_likelihood(posterior_mean);
         dic_ = 2.0 * dic_hat - dic_mu;
     }
 
-    // Watanabe-Akaike Information Criterion (C# `ComputeWAIC`, C# 1430-1523): WAIC =
-    // -2*lppd + 2*p_WAIC, using the pointwise log-likelihood matrix
-    // logLik[observation][sample]. `lppd_i` is computed via the log-sum-exp trick (shift by
-    // the per-observation max before exponentiating, matching C# exactly, including its
-    // `NegativeInfinity`-not-`MinValue` choice for an all -inf row -- `kNegInf` here is
-    // `-std::numeric_limits<double>::infinity()`, C#'s `double.NegativeInfinity`
-    // equivalent). `p_WAIC_i` uses the unbiased sample-variance estimator (divisor S-1,
-    // Vehtari/Gelman/Gabry 2017 Eq. 12), clamped to >= 0 for floating-point safety, exactly
-    // matching the C# formula. Reference: Watanabe (2010), JMLR 11, 3571-3594.
+    // Computes WAIC and PSIS-LOO from one shared pointwise log-likelihood matrix
+    // (C# `ComputePredictiveInformationCriteria`, C# 1496-1513).
+    void compute_predictive_information_criteria() {
+        auto pointwise_log_likelihood = build_pointwise_log_likelihood_matrix();
+        if (!pointwise_log_likelihood || pointwise_log_likelihood->empty()) {
+            waic_ = kNaN;
+            waic_pd_ = kNaN;
+            looic_ = kNaN;
+            loo_pd_ = kNaN;
+            looic_se_ = kNaN;
+            pareto_k_.clear();
+            pointwise_elpd_loo_.clear();
+            return;
+        }
+
+        compute_waic(*pointwise_log_likelihood);
+        compute_psis_loo(*pointwise_log_likelihood);
+    }
+
+    // Watanabe-Akaike Information Criterion (C# `ComputeWAIC`, C# 1566-1619): WAIC =
+    // -2*lppd + 2*p_WAIC from the pointwise log-likelihood matrix (standalone entry point).
     void compute_waic() {
-        if (!results_ || results_->output.empty()) {
+        auto pointwise_log_likelihood = build_pointwise_log_likelihood_matrix();
+        if (!pointwise_log_likelihood || pointwise_log_likelihood->empty()) {
             waic_ = kNaN;
             waic_pd_ = kNaN;
             return;
         }
-
-        std::size_t s_count = results_->output.size();
-        std::vector<double> first_pointwise =
-            model_.pointwise_data_log_likelihood(results_->output[0].values);
-        std::size_t n = first_pointwise.size();
-        if (n == 0) {
-            waic_ = kNaN;
-            waic_pd_ = kNaN;
-            return;
-        }
-
-        // pointwise_log_lik[i][s]: log-likelihood of observation i under posterior sample s.
-        std::vector<std::vector<double>> pointwise_log_lik(n, std::vector<double>(s_count));
-        for (std::size_t i = 0; i < n; ++i) pointwise_log_lik[i][0] = first_pointwise[i];
-        for (std::size_t s = 1; s < s_count; ++s) {
-            std::vector<double> log_liks =
-                model_.pointwise_data_log_likelihood(results_->output[s].values);
-            for (std::size_t i = 0; i < n; ++i) pointwise_log_lik[i][s] = log_liks[i];
-        }
-
-        double total_lppd = 0.0;
-        double total_p_waic = 0.0;
-        const double kNegInf = -std::numeric_limits<double>::infinity();
-        for (std::size_t i = 0; i < n; ++i) {
-            double max_log_lik = kNegInf;
-            double sum_log_lik = 0.0;
-            double sum_log_lik_sq = 0.0;
-            for (std::size_t s = 0; s < s_count; ++s) {
-                double ll = pointwise_log_lik[i][s];
-                sum_log_lik += ll;
-                sum_log_lik_sq += ll * ll;
-                if (ll > max_log_lik) max_log_lik = ll;
-            }
-
-            double sum_exp = 0.0;
-            for (std::size_t s = 0; s < s_count; ++s) {
-                sum_exp += std::exp(pointwise_log_lik[i][s] - max_log_lik);
-            }
-            double lppd_i = max_log_lik + std::log(sum_exp) - std::log(static_cast<double>(s_count));
-
-            double mean_log_lik = sum_log_lik / static_cast<double>(s_count);
-            double p_waic_i = s_count > 1 ? (sum_log_lik_sq - static_cast<double>(s_count) * mean_log_lik *
-                                                                    mean_log_lik) /
-                                                 static_cast<double>(s_count - 1)
-                                           : 0.0;
-            if (p_waic_i < 0.0) p_waic_i = 0.0;
-
-            total_lppd += lppd_i;
-            total_p_waic += p_waic_i;
-        }
-
-        waic_pd_ = total_p_waic;
-        waic_ = -2.0 * total_lppd + 2.0 * total_p_waic;
+        compute_waic(*pointwise_log_likelihood);
     }
 
-    // Leave-One-Out Information Criterion via Pareto-Smoothed Importance Sampling (C#
-    // `ComputePSISLOO`, C# 1541-1679, + `ParetoSmoothWeights`, C# 1687-1801). For each
-    // observation: log importance weights are `-logLik`, Pareto-smoothed in the tail (the
-    // largest M = clamp(min(S/5, 3*sqrt(S)), 3, S-1) weights) by fitting a Generalized
-    // Pareto distribution via MLE (reusing the already-ported
-    // `corehydro::numerics::distributions::GeneralizedPareto::mle()`, which returns
-    // {xi_fixed, alpha, kappa} exactly like C#'s `GeneralizedPareto().MLE(tailWeights)` --
-    // both use Hosking's parameterization, so the same sign flip `k = -kappa` converts to
-    // the PSIS shape convention), falling back to method-of-moments if the MLE throws
-    // (mirrored via try/catch, matching C#'s `catch (Exception)` fallback). elpd_loo_i and
-    // lppd_i both use the log-sum-exp trick. LOOIC = -2*sum(elpd_loo); LOO_pD =
-    // sum(lppd) - sum(elpd_loo); LOOIC_SE = 2*sqrt(n*Var[elpd_loo]) (SE of a sum scales by
-    // sqrt(n) per C#'s comment). `ParetoK`/`LOOIC_SE` are ported alongside `LOOIC`/`LOO_pD`
-    // for fidelity with the C# method (the brief only requires the latter two, but the
-    // whole method sets all four together in C# and `ParetoK` is needed by the still-gated
-    // `compute_influence_diagnostics`). Reference: Vehtari, Gelman & Gabry (2017),
-    // Statistics and Computing 27(5), 1413-1432.
-    void compute_psis_loo() {
-        if (!results_ || results_->output.empty()) {
+    // Leave-One-Out Information Criterion via Pareto-Smoothed Importance Sampling
+    // (C# `ComputePSISLOO`, C# 1628-1707), matching R `loo` 2.10.0 and `posterior::gpdfit`
+    // 1.7.0 for independent draws (`r_eff = 1`). Standalone wrapper evaluates a fresh
+    // pointwise log-likelihood matrix; normal completion shares one matrix with `compute_waic`.
+    void compute_psis_loo() const {
+        auto pointwise_log_likelihood = build_pointwise_log_likelihood_matrix();
+        if (!pointwise_log_likelihood || pointwise_log_likelihood->empty()) {
             looic_ = kNaN;
             loo_pd_ = kNaN;
             looic_se_ = kNaN;
             pareto_k_.clear();
-            elpd_loo_.clear();
+            pointwise_elpd_loo_.clear();
             return;
         }
-
-        std::size_t s_count = results_->output.size();
-        std::vector<double> first_pointwise =
-            model_.pointwise_data_log_likelihood(results_->output[0].values);
-        std::size_t n = first_pointwise.size();
-        if (n == 0) {
-            looic_ = kNaN;
-            loo_pd_ = kNaN;
-            looic_se_ = kNaN;
-            pareto_k_.clear();
-            elpd_loo_.clear();
-            return;
-        }
-
-        std::vector<std::vector<double>> pointwise_log_lik(n, std::vector<double>(s_count));
-        for (std::size_t i = 0; i < n; ++i) pointwise_log_lik[i][0] = first_pointwise[i];
-        for (std::size_t s = 1; s < s_count; ++s) {
-            std::vector<double> log_liks =
-                model_.pointwise_data_log_likelihood(results_->output[s].values);
-            for (std::size_t i = 0; i < n; ++i) pointwise_log_lik[i][s] = log_liks[i];
-        }
-
-        pareto_k_.assign(n, 0.0);
-        std::vector<double> elpd_loo(n);
-        std::vector<double> lppd(n);
-
-        int s_int = static_cast<int>(s_count);
-        int m = static_cast<int>(std::min(s_int / 5.0, 3.0 * std::sqrt(static_cast<double>(s_int))));
-        m = std::max(m, 3);
-        m = std::min(m, s_int - 1);
-
-        for (std::size_t i = 0; i < n; ++i) {
-            const std::vector<double>& log_liks = pointwise_log_lik[i];
-
-            std::vector<double> log_weights(s_count);
-            for (std::size_t s = 0; s < s_count; ++s) log_weights[s] = -log_liks[s];
-
-            double max_log_weight = log_weights[0];
-            for (std::size_t s = 1; s < s_count; ++s) {
-                if (log_weights[s] > max_log_weight) max_log_weight = log_weights[s];
-            }
-            std::vector<double> shifted_log_weights(s_count);
-            for (std::size_t s = 0; s < s_count; ++s) shifted_log_weights[s] = log_weights[s] - max_log_weight;
-
-            double pareto_k_i = pareto_smooth_weights(shifted_log_weights, m);
-            pareto_k_[i] = pareto_k_i;
-
-            std::vector<double> weights(s_count);
-            double sum_weights = 0.0;
-            for (std::size_t s = 0; s < s_count; ++s) {
-                weights[s] = std::exp(shifted_log_weights[s]);
-                sum_weights += weights[s];
-            }
-            for (std::size_t s = 0; s < s_count; ++s) weights[s] /= sum_weights;
-
-            double max_ll = log_liks[0];
-            for (std::size_t s = 1; s < s_count; ++s) {
-                if (log_liks[s] > max_ll) max_ll = log_liks[s];
-            }
-
-            double sum_weighted_exp = 0.0;
-            for (std::size_t s = 0; s < s_count; ++s) sum_weighted_exp += weights[s] * std::exp(log_liks[s] - max_ll);
-            elpd_loo[i] = sum_weighted_exp > 0.0 ? max_ll + std::log(sum_weighted_exp)
-                                                 : -std::numeric_limits<double>::infinity();
-
-            double sum_exp = 0.0;
-            for (std::size_t s = 0; s < s_count; ++s) sum_exp += std::exp(log_liks[s] - max_ll);
-            lppd[i] = max_ll + std::log(sum_exp) - std::log(static_cast<double>(s_count));
-        }
-
-        // Retain the pointwise elpd_loo the same way pareto_k_ is retained (D4 additive member),
-        // so compute_influence_diagnostics can consume it without a second PSIS pass. The C#
-        // ComputeInfluenceDiagnostics recomputes this via ComputePointwiseElpdLoo (identical
-        // formula); retaining it here is a DRY equivalent. See the D4 report.
-        elpd_loo_ = elpd_loo;
-
-        double total_elpd_loo = std::accumulate(elpd_loo.begin(), elpd_loo.end(), 0.0);
-        double total_lppd = std::accumulate(lppd.begin(), lppd.end(), 0.0);
-
-        double mean_elpd_loo = total_elpd_loo / static_cast<double>(n);
-        double variance = 0.0;
-        for (std::size_t i = 0; i < n; ++i) {
-            double diff = elpd_loo[i] - mean_elpd_loo;
-            variance += diff * diff;
-        }
-        variance /= static_cast<double>(n - 1);
-        double se_elpd_loo = std::sqrt(static_cast<double>(n) * variance);
-
-        looic_ = -2.0 * total_elpd_loo;
-        loo_pd_ = total_lppd - total_elpd_loo;
-        looic_se_ = 2.0 * se_elpd_loo;
+        compute_psis_loo(*pointwise_log_likelihood);
     }
 
-    // --- Posterior summaries (Task T10; C# 2047/2071) --------------------------------------
+    // --- Posterior summaries (C# 2116-2156) ------------------------------------------------
 
-    // Posterior sample covariance matrix (C# `GetPosteriorCovarianceMatrix`, C# 2047-2058),
-    // computed by pushing every posterior output sample through the already-ported
-    // `corehydro::numerics::data::RunningCovarianceMatrix` (Welford's online algorithm) and
-    // reading `sample_covariance()` (Bessel's correction, N-1 denominator), exactly
-    // matching C#'s `RunningCovarianceMatrix` + `.SampleCovariance`. `std::nullopt` when
-    // not yet estimated or fewer than 2 output samples, mirroring the C# null-return guard.
+    // Posterior sample covariance matrix (C# `GetPosteriorCovarianceMatrix`, C# 2116-2128),
+    // sized to `results_->output[0].values.size()` (stored sampler coordinates -- K-1 for
+    // multi-component MixtureModel). `std::nullopt` when not estimated or fewer than 2 draws.
     std::optional<corehydro::numerics::math::linalg::Matrix> get_posterior_covariance_matrix() const {
         if (!is_estimated_ || !results_ || results_->output.size() < 2) return std::nullopt;
 
-        corehydro::numerics::data::RunningCovarianceMatrix rcm(model_.number_of_parameters());
+        int p = static_cast<int>(results_->output[0].values.size());
+        corehydro::numerics::data::RunningCovarianceMatrix rcm(p);
         for (const auto& ps : results_->output) rcm.push(ps.values);
         return rcm.sample_covariance();
     }
 
-    // Posterior sample correlation matrix (C# `GetPosteriorCorrelationMatrix`, C#
-    // 2071-2082): `Corr[i,j] = Cov[i,j] / (SD[i] * SD[j])`, read from
-    // `RunningCovarianceMatrix::sample_correlation()`. Same null-guard as
-    // `get_posterior_covariance_matrix()`.
+    // Posterior sample correlation matrix (C# `GetPosteriorCorrelationMatrix`, C# 2140-2152),
+    // sized to `results_->output[0].values.size()`.
     std::optional<corehydro::numerics::math::linalg::Matrix> get_posterior_correlation_matrix() const {
         if (!is_estimated_ || !results_ || results_->output.size() < 2) return std::nullopt;
 
-        corehydro::numerics::data::RunningCovarianceMatrix rcm(model_.number_of_parameters());
+        int p = static_cast<int>(results_->output[0].values.size());
+        corehydro::numerics::data::RunningCovarianceMatrix rcm(p);
         for (const auto& ps : results_->output) rcm.push(ps.values);
         return rcm.sample_correlation();
     }
 
-    // --- Influence diagnostics (D4 un-stub -- the Diagnostics layer is now ported) ----------
+    // --- Influence diagnostics (C# 1966-2067) ----------------------------------------------
 
-    // Computes PSIS-LOO influence diagnostics (C# BayesianAnalysis 1870). Consumes the
-    // already-populated `pareto_k_` and the retained `elpd_loo_` (both set by the last
-    // `compute_psis_loo()` inside `estimate()`; the C# recomputes elpd_loo via
-    // ComputePointwiseElpdLoo -- an identical formula -- but this port retains it, see the D4
-    // report). Forwards the model's per-observation DataComponents for labels when available
-    // (silent no-throw guard, mirroring the C# `catch` fallback to no metadata). Empty pareto_k_
-    // yields an empty InfluenceDiagnostics, matching the C#. The C# InvalidOperationException
-    // maps to std::invalid_argument (this file's convention).
+    // Computes PSIS-LOO influence diagnostics (C# `ComputeInfluenceDiagnostics`, C# 1966-2007).
+    // Reuses cached `pareto_k_` and `pointwise_elpd_loo_` (lazily computing PSIS-LOO only if
+    // absent, e.g. after `set_custom_mcmc_results(..., skip_information_criteria=true)`).
+    // Expands stored K-1 mixture coordinates before fetching DataComponents metadata and
+    // constructs sample-size-threshold diagnostics when at least 11 draws are retained (falling
+    // back to the legacy fixed-threshold constructor for fewer than 11 draws).
     corehydro::diagnostics::InfluenceDiagnostics compute_influence_diagnostics() const {
         if (!is_estimated_ || !results_)
             throw std::invalid_argument(
                 "Estimation must be completed before computing influence diagnostics.");
 
+        if (pareto_k_.empty()) compute_psis_loo();
         if (pareto_k_.empty()) return corehydro::diagnostics::InfluenceDiagnostics();
+
+        if (pointwise_elpd_loo_.empty()) compute_psis_loo();
 
         std::optional<std::vector<corehydro::models::DataComponent>> data_components;
         try {
-            data_components =
-                model_.pointwise_data_log_likelihood_components(results_->output[0].values);
+            std::vector<double> first_params =
+                get_model_parameter_values(results_->output[0].values);
+            data_components = model_.pointwise_data_log_likelihood_components(first_params);
         } catch (const std::exception&) {
             // C# Debug.WriteLine then falls back to no metadata; silent guard here.
         }
-        return corehydro::diagnostics::InfluenceDiagnostics(pareto_k_, elpd_loo_,
-                                                          std::move(data_components));
+
+        double diagnostic_threshold =
+            compute_pareto_diagnostic_threshold(static_cast<int>(results_->output.size()));
+        if (std::isnan(diagnostic_threshold)) {
+            // Too few retained draws for the draw-count-specific limit; fall back to the
+            // fixed 0.7 reliability limit.
+            return corehydro::diagnostics::InfluenceDiagnostics(pareto_k_, pointwise_elpd_loo_,
+                                                                std::move(data_components));
+        }
+
+        return corehydro::diagnostics::InfluenceDiagnostics(
+            pareto_k_, pointwise_elpd_loo_, std::move(data_components), diagnostic_threshold);
     }
 
-    // Computes prior influence diagnostics (C# BayesianAnalysis 1927): delegates to the
+    // Computes prior influence diagnostics (C# BayesianAnalysis 2029): delegates to the
     // PriorInfluenceDiagnostics(IModel, MCMCResults, thinEvery) constructor at the estimator's
     // MCMC results. The C# InvalidOperationException maps to std::invalid_argument.
     corehydro::diagnostics::PriorInfluenceDiagnostics compute_prior_influence_diagnostics(
@@ -878,10 +755,9 @@ class BayesianAnalysis {
     }
 
     // Computes leverage diagnostics at the MAP estimate using the Hessian of the full
-    // posterior (C# BayesianAnalysis 1955). Delegates to the LeverageDiagnostics(IModel,
+    // posterior (C# BayesianAnalysis 2061). Delegates to the LeverageDiagnostics(IModel,
     // double[]) constructor at the MCMC MAP values (Results.MAP.Values); no optimization step
-    // is performed (D3 un-stub; the Diagnostics layer is now ported). The C#
-    // InvalidOperationException maps to std::invalid_argument (this file's convention).
+    // is performed. The C# InvalidOperationException maps to std::invalid_argument.
     corehydro::diagnostics::LeverageDiagnostics compute_leverage_diagnostics() const {
         if (!is_estimated_ || !results_)
             throw std::invalid_argument(
@@ -890,89 +766,352 @@ class BayesianAnalysis {
     }
 
    private:
-    // Applies Pareto smoothing to the tail of log importance weights (C#
-    // `ParetoSmoothWeights`, C# 1687-1801). `log_weights` is modified in place: the M
-    // largest entries (the tail) are replaced by the expected order statistics of the
-    // fitted Generalized Pareto distribution, when the fitted shape k lands in (-0.5, 1).
-    // Returns the estimated PSIS shape parameter k.
-    static double pareto_smooth_weights(std::vector<double>& log_weights, int m) {
-        int s_count = static_cast<int>(log_weights.size());
+    static constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+    static constexpr int kMinimumDrawsForParetoDiagnosticThreshold = 11;
 
-        std::vector<int> indices(static_cast<std::size_t>(s_count));
-        std::iota(indices.begin(), indices.end(), 0);
-        std::sort(indices.begin(), indices.end(),
-                  [&log_weights](int a, int b) { return log_weights[static_cast<std::size_t>(a)] >
-                                                         log_weights[static_cast<std::size_t>(b)]; });
+    // Converts a stored result vector to the parameter vector required by the public model
+    // (C# `GetModelParameterValues`, C# 1259-1271). Throws `std::runtime_error` (C#
+    // InvalidOperationException) when a stored mixture vector has an unrecognized or infeasible
+    // shape.
+    std::vector<double> get_model_parameter_values(
+        const std::vector<double>& stored_parameters) const {
+        const auto* mixture_model = dynamic_cast<const corehydro::models::MixtureModel*>(&model_);
+        if (mixture_model == nullptr) return stored_parameters;
 
-        std::vector<double> tail_log_weights(static_cast<std::size_t>(m));
-        for (int j = 0; j < m; ++j) {
-            tail_log_weights[static_cast<std::size_t>(j)] =
-                log_weights[static_cast<std::size_t>(indices[static_cast<std::size_t>(j)])];
+        std::vector<double> physical_parameters;
+        if (!mixture_model->try_get_physical_parameters(stored_parameters, physical_parameters)) {
+            throw std::runtime_error(
+                "The stored mixture result does not match the K-1 sampled or full-K public "
+                "parameterization.");
         }
-
-        double cutoff = tail_log_weights[static_cast<std::size_t>(m - 1)];
-        for (int j = 0; j < m; ++j) tail_log_weights[static_cast<std::size_t>(j)] -= cutoff;
-
-        std::vector<double> tail_weights(static_cast<std::size_t>(m));
-        for (int j = 0; j < m; ++j) {
-            tail_weights[static_cast<std::size_t>(j)] = std::exp(tail_log_weights[static_cast<std::size_t>(j)]);
-        }
-
-        // Fit the GPD by MLE (Numerics/corehydro's Hosking parameterization: Kappa has the
-        // OPPOSITE sign of the PSIS k convention -- flip on the way out), falling back to
-        // method-of-moments if the MLE throws (mirrors C#'s try/catch fallback).
-        double k;
-        double sigma;
-        try {
-            corehydro::numerics::distributions::GeneralizedPareto gpd_mle;
-            std::vector<double> mle_params = gpd_mle.mle(tail_weights);
-            sigma = mle_params[1];
-            k = -mle_params[2];
-        } catch (const std::exception&) {
-            double mean = 0.0;
-            for (int j = 0; j < m; ++j) mean += tail_weights[static_cast<std::size_t>(j)];
-            mean /= static_cast<double>(m);
-            double variance = 0.0;
-            for (int j = 0; j < m; ++j) {
-                double diff = tail_weights[static_cast<std::size_t>(j)] - mean;
-                variance += diff * diff;
-            }
-            variance /= static_cast<double>(m - 1);
-            if (variance > 0.0 && mean > 0.0) {
-                double cv2 = variance / (mean * mean);
-                k = 0.5 * (cv2 - 1.0) / (cv2 + 1.0);
-                sigma = mean * (1.0 - k);
-                if (sigma <= 0.0) sigma = mean;
-            } else {
-                k = 0.0;
-                sigma = mean > 0.0 ? mean : 1.0;
-            }
-        }
-
-        k = std::max(-0.5, std::min(k, 1.5));
-        if (sigma <= 0.0) sigma = std::numeric_limits<double>::denorm_min();
-
-        if (k < 1.0 && k > -0.5) {
-            for (int j = 0; j < m; ++j) {
-                double p = (j + 0.5) / static_cast<double>(m);
-                double quantile;
-                if (std::fabs(k) < 1e-8) {
-                    quantile = -sigma * std::log(1.0 - p);
-                } else {
-                    quantile = sigma / k * (std::pow(1.0 - p, -k) - 1.0);
-                }
-                quantile = std::max(0.0, quantile);
-
-                double smoothed_log_weight =
-                    quantile > 0.0 ? std::log(quantile) + cutoff : cutoff - 300.0 * std::log(10.0);
-                log_weights[static_cast<std::size_t>(indices[static_cast<std::size_t>(j)])] = smoothed_log_weight;
-            }
-        }
-
-        return k;
+        return physical_parameters;
     }
 
-    static constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+    // Evaluates pointwise data log-likelihood once for every retained posterior draw
+    // (C# `BuildPointwiseLogLikelihoodMatrix`, C# 1524-1553). Returns an observation-by-draw
+    // matrix, or `std::nullopt` when results/output are unavailable. Throws `std::runtime_error`
+    // if pointwise vector length changes across draws.
+    std::optional<std::vector<std::vector<double>>> build_pointwise_log_likelihood_matrix() const {
+        if (!results_ || results_->output.empty()) return std::nullopt;
+
+        std::size_t draw_count = results_->output.size();
+        std::vector<double> first_parameters =
+            get_model_parameter_values(results_->output[0].values);
+        std::vector<double> first_pointwise =
+            model_.pointwise_data_log_likelihood(first_parameters);
+        std::size_t observation_count = first_pointwise.size();
+
+        std::vector<std::vector<double>> pointwise_log_likelihood(
+            observation_count, std::vector<double>(draw_count));
+        for (std::size_t obs = 0; obs < observation_count; ++obs) {
+            pointwise_log_likelihood[obs][0] = first_pointwise[obs];
+        }
+
+        for (std::size_t draw = 1; draw < draw_count; ++draw) {
+            std::vector<double> parameters =
+                get_model_parameter_values(results_->output[draw].values);
+            std::vector<double> values = model_.pointwise_data_log_likelihood(parameters);
+            if (values.size() != observation_count) {
+                throw std::runtime_error(
+                    "Pointwise data log-likelihood length changed across posterior draws.");
+            }
+            for (std::size_t obs = 0; obs < observation_count; ++obs) {
+                pointwise_log_likelihood[obs][draw] = values[obs];
+            }
+        }
+
+        return pointwise_log_likelihood;
+    }
+
+    // Computes WAIC from a pre-built observation-by-draw pointwise log-likelihood matrix
+    // (C# `ComputeWAIC(double[,])`, C# 1566-1619).
+    void compute_waic(const std::vector<std::vector<double>>& pointwise_log_likelihood) {
+        std::size_t observation_count = pointwise_log_likelihood.size();
+        std::size_t draw_count = pointwise_log_likelihood[0].size();
+        std::vector<double> pointwise_lppd_terms(observation_count);
+        std::vector<double> pointwise_p_waic_terms(observation_count);
+
+        const double kNegInf = -std::numeric_limits<double>::infinity();
+        for (std::size_t obs = 0; obs < observation_count; ++obs) {
+            double max_log_likelihood = kNegInf;
+            double sum_log_likelihood = 0.0;
+            double sum_log_likelihood_squared = 0.0;
+
+            for (std::size_t draw = 0; draw < draw_count; ++draw) {
+                double value = pointwise_log_likelihood[obs][draw];
+                sum_log_likelihood += value;
+                sum_log_likelihood_squared += value * value;
+                if (value > max_log_likelihood) max_log_likelihood = value;
+            }
+
+            double sum_exponentials = 0.0;
+            for (std::size_t draw = 0; draw < draw_count; ++draw) {
+                sum_exponentials +=
+                    std::exp(pointwise_log_likelihood[obs][draw] - max_log_likelihood);
+            }
+
+            double pointwise_lppd = max_log_likelihood + std::log(sum_exponentials) -
+                                    std::log(static_cast<double>(draw_count));
+            double mean_log_likelihood = sum_log_likelihood / static_cast<double>(draw_count);
+            double pointwise_p_waic =
+                draw_count > 1 ? (sum_log_likelihood_squared -
+                                  static_cast<double>(draw_count) * mean_log_likelihood *
+                                      mean_log_likelihood) /
+                                     static_cast<double>(draw_count - 1)
+                               : 0.0;
+
+            if (pointwise_p_waic < 0.0) pointwise_p_waic = 0.0;
+
+            pointwise_lppd_terms[obs] = pointwise_lppd;
+            pointwise_p_waic_terms[obs] = pointwise_p_waic;
+        }
+
+        double total_lppd =
+            std::accumulate(pointwise_lppd_terms.begin(), pointwise_lppd_terms.end(), 0.0);
+        double total_p_waic =
+            std::accumulate(pointwise_p_waic_terms.begin(), pointwise_p_waic_terms.end(), 0.0);
+
+        waic_pd_ = total_p_waic;
+        waic_ = -2.0 * total_lppd + 2.0 * total_p_waic;
+    }
+
+    // Computes PSIS-LOO from a pre-built observation-by-draw pointwise log-likelihood matrix
+    // (C# `ComputePSISLOO(double[,])`, C# 1654-1707), matching R `loo` 2.10.0 and
+    // `posterior::gpdfit` 1.7.0 for independent draws (`r_eff = 1`).
+    void compute_psis_loo(const std::vector<std::vector<double>>& pointwise_log_likelihood) const {
+        std::size_t observation_count = pointwise_log_likelihood.size();
+        std::size_t draw_count = pointwise_log_likelihood[0].size();
+        int tail_length = compute_pareto_tail_length(static_cast<int>(draw_count));
+        std::vector<double> pareto_k(observation_count);
+        std::vector<double> pointwise_elpd_loo(observation_count);
+        std::vector<double> pointwise_lppd(observation_count);
+
+        for (std::size_t obs = 0; obs < observation_count; ++obs) {
+            const std::vector<double>& log_likelihoods = pointwise_log_likelihood[obs];
+            std::vector<double> log_weights(draw_count);
+            for (std::size_t draw = 0; draw < draw_count; ++draw) {
+                log_weights[draw] = -log_likelihoods[draw];
+            }
+
+            pareto_k[obs] = pareto_smooth_weights(log_weights, tail_length);
+            double log_weight_normalizer = corehydro::numerics::log_sum_exp(log_weights);
+            std::vector<double> weighted_log_likelihoods(draw_count);
+            for (std::size_t draw = 0; draw < draw_count; ++draw) {
+                weighted_log_likelihoods[draw] =
+                    log_weights[draw] - log_weight_normalizer + log_likelihoods[draw];
+            }
+
+            pointwise_elpd_loo[obs] = corehydro::numerics::log_sum_exp(weighted_log_likelihoods);
+            pointwise_lppd[obs] = corehydro::numerics::log_sum_exp(log_likelihoods) -
+                                  std::log(static_cast<double>(draw_count));
+        }
+
+        double total_elpd_loo =
+            std::accumulate(pointwise_elpd_loo.begin(), pointwise_elpd_loo.end(), 0.0);
+        double total_lppd =
+            std::accumulate(pointwise_lppd.begin(), pointwise_lppd.end(), 0.0);
+        double standard_error = kNaN;
+        if (observation_count > 1) {
+            double mean = total_elpd_loo / static_cast<double>(observation_count);
+            double sum_squares = 0.0;
+            for (double value : pointwise_elpd_loo) {
+                double difference = value - mean;
+                sum_squares += difference * difference;
+            }
+            double sample_variance = sum_squares / static_cast<double>(observation_count - 1);
+            standard_error =
+                2.0 * std::sqrt(static_cast<double>(observation_count) * sample_variance);
+        }
+
+        pareto_k_ = std::move(pareto_k);
+        pointwise_elpd_loo_ = std::move(pointwise_elpd_loo);
+        looic_ = -2.0 * total_elpd_loo;
+        loo_pd_ = total_lppd - total_elpd_loo;
+        looic_se_ = standard_error;
+    }
+
+    // Computes the generalized-Pareto tail length used by R `loo` for independent draws
+    // (C# `ComputeParetoTailLength`, C# 1715-1725).
+    static int compute_pareto_tail_length(int draw_count) {
+        if (draw_count <= 1) return 0;
+
+        int tail_length = static_cast<int>(std::ceil(
+            std::min(0.2 * draw_count, 3.0 * std::sqrt(static_cast<double>(draw_count)))));
+        return std::min(tail_length, draw_count - 1);
+    }
+
+    // Applies Pareto smoothing to log importance ratios in place (C# `ParetoSmoothWeights`,
+    // C# 1740-1799). Matches the deterministic R `loo` 2.10.0 algorithm: ratios are shifted by
+    // their maximum, the cutoff precedes the fitted tail, positive excesses are fit with the
+    // Zhang-Stephens bounded fixed-grid estimator, expected order statistics replace the ordered
+    // tail, and final ratios are truncated at the largest raw ratio.
+    static double pareto_smooth_weights(std::vector<double>& log_weights, int tail_length) {
+        std::size_t sample_count = log_weights.size();
+        if (sample_count == 0) return kNaN;
+
+        // Match C# Enumerable.Max(double[]): maximum over non-NaN entries, or NaN if all NaN.
+        double raw_maximum = kNaN;
+        bool have_non_nan = false;
+        for (double w : log_weights) {
+            if (std::isnan(w)) continue;
+            if (!have_non_nan || w > raw_maximum) {
+                raw_maximum = w;
+                have_non_nan = true;
+            }
+        }
+        for (std::size_t index = 0; index < sample_count; ++index) log_weights[index] -= raw_maximum;
+
+        double pareto_k = std::numeric_limits<double>::infinity();
+        if (tail_length >= 5 && tail_length < static_cast<int>(sample_count)) {
+            std::vector<std::size_t> ordered_indices(sample_count);
+            std::iota(ordered_indices.begin(), ordered_indices.end(), std::size_t{0});
+            std::stable_sort(ordered_indices.begin(), ordered_indices.end(),
+                             [&log_weights](std::size_t a, std::size_t b) {
+                                 return corehydro::numerics::nan_safe_less(log_weights[a],
+                                                                           log_weights[b]);
+                             });
+            std::vector<double> ordered_log_weights(sample_count);
+            for (std::size_t idx = 0; idx < sample_count; ++idx) {
+                ordered_log_weights[idx] = log_weights[ordered_indices[idx]];
+            }
+
+            std::size_t tail_len = static_cast<std::size_t>(tail_length);
+            std::size_t tail_start = sample_count - tail_len;
+            double smallest_tail = ordered_log_weights[tail_start];
+            double largest_tail = ordered_log_weights[sample_count - 1];
+
+            if (std::fabs(largest_tail - smallest_tail) >= 2.2204460492503131e-18) {
+                double cutoff = ordered_log_weights[tail_start - 1];
+                double exponential_cutoff = std::exp(cutoff);
+                std::vector<double> excesses(tail_len);
+                for (std::size_t tail_index = 0; tail_index < tail_len; ++tail_index) {
+                    excesses[tail_index] =
+                        std::exp(ordered_log_weights[tail_start + tail_index]) - exponential_cutoff;
+                }
+
+                auto [fitted_k, scale] = fit_generalized_pareto_tail(excesses);
+                pareto_k = fitted_k;
+                if (corehydro::numerics::is_finite(pareto_k)) {
+                    for (std::size_t tail_index = 0; tail_index < tail_len; ++tail_index) {
+                        double probability =
+                            (static_cast<double>(tail_index) + 0.5) / static_cast<double>(tail_len);
+                        double quantile = generalized_pareto_quantile(probability, scale, pareto_k);
+                        ordered_log_weights[tail_start + tail_index] =
+                            std::log(quantile + exponential_cutoff);
+                    }
+
+                    for (std::size_t tail_index = tail_start; tail_index < sample_count;
+                         ++tail_index) {
+                        log_weights[ordered_indices[tail_index]] = ordered_log_weights[tail_index];
+                    }
+                }
+            }
+        }
+
+        for (std::size_t index = 0; index < sample_count; ++index) {
+            if (log_weights[index] > 0.0) log_weights[index] = 0.0;
+            log_weights[index] += raw_maximum;
+        }
+
+        return pareto_k;
+    }
+
+    // Fits a zero-location generalized Pareto distribution with the bounded fixed-grid
+    // estimator (C# `FitGeneralizedParetoTail`, C# 1811-1869), matching `posterior::gpdfit`
+    // 1.7.0 with weakly informative prior shrinkage enabled.
+    static std::pair<double, double> fit_generalized_pareto_tail(
+        const std::vector<double>& ordered_excesses) {
+        int sample_count = static_cast<int>(ordered_excesses.size());
+        int grid_count =
+            30 + static_cast<int>(std::floor(std::sqrt(static_cast<double>(sample_count))));
+        int quarter_index =
+            static_cast<int>(std::floor(static_cast<double>(sample_count) / 4.0 + 0.5)) - 1;
+        quarter_index = std::max(0, std::min(quarter_index, sample_count - 1));
+        double reference_excess = ordered_excesses[static_cast<std::size_t>(quarter_index)];
+        double maximum_excess = ordered_excesses[static_cast<std::size_t>(sample_count - 1)];
+
+        // A degenerate tail (tied lower quartile or no positive excess) has no usable GPD fit.
+        // Report the shape as +Inf, matching R loo so the observation is counted as unreliable.
+        if (!(reference_excess > ordered_excesses[0]) || !(maximum_excess > 0.0)) {
+            return {std::numeric_limits<double>::infinity(), kNaN};
+        }
+
+        constexpr double prior = 3.0;
+        std::vector<double> theta(static_cast<std::size_t>(grid_count));
+        std::vector<double> log_posterior(static_cast<std::size_t>(grid_count));
+        for (int grid_index = 0; grid_index < grid_count; ++grid_index) {
+            std::size_t gi = static_cast<std::size_t>(grid_index);
+            double grid_position = static_cast<double>(grid_index) + 1.0;
+            theta[gi] =
+                1.0 / maximum_excess +
+                (1.0 - std::sqrt(static_cast<double>(grid_count) / (grid_position - 0.5))) /
+                    (prior * reference_excess);
+
+            double shape_at_grid_point = 0.0;
+            for (int sample_index = 0; sample_index < sample_count; ++sample_index) {
+                shape_at_grid_point += corehydro::numerics::log1p(
+                    -theta[gi] * ordered_excesses[static_cast<std::size_t>(sample_index)]);
+            }
+            shape_at_grid_point /= static_cast<double>(sample_count);
+
+            log_posterior[gi] = static_cast<double>(sample_count) *
+                                (std::log(-theta[gi] / shape_at_grid_point) -
+                                 shape_at_grid_point - 1.0);
+        }
+
+        double log_normalizer = corehydro::numerics::log_sum_exp(log_posterior);
+        double theta_estimate = 0.0;
+        for (int grid_index = 0; grid_index < grid_count; ++grid_index) {
+            std::size_t gi = static_cast<std::size_t>(grid_index);
+            theta_estimate += theta[gi] * std::exp(log_posterior[gi] - log_normalizer);
+        }
+
+        double shape_estimate = 0.0;
+        for (int sample_index = 0; sample_index < sample_count; ++sample_index) {
+            shape_estimate += corehydro::numerics::log1p(
+                -theta_estimate * ordered_excesses[static_cast<std::size_t>(sample_index)]);
+        }
+        shape_estimate /= static_cast<double>(sample_count);
+        double scale_estimate = -shape_estimate / theta_estimate;
+        shape_estimate = (shape_estimate * static_cast<double>(sample_count) + 5.0) /
+                         (static_cast<double>(sample_count) + 10.0);
+
+        if (std::isnan(shape_estimate)) {
+            return {std::numeric_limits<double>::infinity(), kNaN};
+        }
+
+        return {shape_estimate, scale_estimate};
+    }
+
+    // Evaluates the zero-location generalized-Pareto quantile function
+    // (C# `GeneralizedParetoQuantile`, C# 1878-1888).
+    static double generalized_pareto_quantile(double probability, double scale, double shape) {
+        if (std::isnan(scale) || scale <= 0.0) return kNaN;
+
+        double log_survival = corehydro::numerics::log1p(-probability);
+        if (shape == 0.0) return -scale * log_survival;
+
+        return scale * exponential_minus_one(-shape * log_survival) / shape;
+    }
+
+    // Evaluates exp(x) - 1 accurately near zero via a 5th-order Taylor polynomial
+    // (C# `ExponentialMinusOne`, C# 1895-1906).
+    static double exponential_minus_one(double value) {
+        if (std::fabs(value) > 1e-5) return std::exp(value) - 1.0;
+
+        double value_squared = value * value;
+        return value + 0.5 * value_squared + value_squared * value / 6.0 +
+               value_squared * value_squared / 24.0 +
+               value_squared * value_squared * value / 120.0;
+    }
+
+    // Computes the sample-size-dependent Pareto-k reliability threshold used by R `loo`:
+    // min(1 - 1 / log10(S), 0.7), or NaN when fewer than 11 draws are retained
+    // (C# `ComputeParetoDiagnosticThreshold`, C# 2096-2102).
+    static double compute_pareto_diagnostic_threshold(int draw_count) {
+        if (draw_count <= kMinimumDrawsForParetoDiagnosticThreshold - 1) return kNaN;
+        return std::min(1.0 - 1.0 / std::log10(static_cast<double>(draw_count)), 0.7);
+    }
 
     corehydro::models::ModelBase& model_;
     SamplerType type_ = SamplerType::DEMCzs;
@@ -1012,20 +1151,17 @@ class BayesianAnalysis {
     std::unique_ptr<MCMCSampler> sampler_;
     std::optional<MCMCResults> results_;
 
-    // Information criteria (Task T10; C# fields backing the properties at C# ~404-479).
-    // NaN/empty before a successful `estimate()`, matching C#'s field initializers -- C#'s
-    // `double` properties get 0.0 by default, but every read path (`DIC`/`WAIC`/etc.) is
-    // only ever consulted after `ClearResults()` (which sets them to NaN) or a completed
-    // `RunAsync`, so NaN is the correct "not yet computed" sentinel here too.
+    // Information criteria (C# fields backing the properties at C# ~404-489).
+    // PSIS fields are mutable so `compute_influence_diagnostics() const` can lazily populate
+    // them when `set_custom_mcmc_results(..., skip_information_criteria=true)` omitted them.
     double dic_ = kNaN;
     double waic_ = kNaN;
     double waic_pd_ = kNaN;
-    double looic_ = kNaN;
-    double loo_pd_ = kNaN;
-    double looic_se_ = kNaN;
-    std::vector<double> pareto_k_;
-    // Pointwise elpd_loo retained alongside pareto_k_ (D4 additive member; see compute_psis_loo).
-    std::vector<double> elpd_loo_;
+    mutable double looic_ = kNaN;
+    mutable double loo_pd_ = kNaN;
+    mutable double looic_se_ = kNaN;
+    mutable std::vector<double> pareto_k_;
+    mutable std::vector<double> pointwise_elpd_loo_;
 };
 
 }  // namespace corehydro::estimation

@@ -118,10 +118,8 @@ static void test_hessian_can_be_disabled() {
 }
 
 static void test_single_parameter_covariance_is_nan_not_zero() {
-    // fill_common's n < 2 guard: C# GetCovarianceMatrix throws below two parameters, so the
-    // honest report is NaN, NOT the silent zeros the fixture glue used to return. See
-    // OneParamExponentialModel's header note for why this drives fill_common directly instead
-    // of going through run_fit's JSON model spec.
+    // At BestFit v2.0.1, MaximumLikelihood::get_covariance_matrix() supports 1-parameter models
+    // (removing the old n < 2 throw); fill_common populates the finite 1x1 covariance/SE/corr.
     OneParamExponentialModel model(kPeaks);
     corehydro::estimation::MaximumLikelihood e(model,
                                                corehydro::estimation::OptimizationMethod::Brent);
@@ -133,9 +131,9 @@ static void test_single_parameter_covariance_is_nan_not_zero() {
     support::fill_common(r, e, model, /*want_hessian=*/true);
     CHECK_TRUE(r.parameters.size() == 1);
     CHECK_TRUE(r.covariance.size() == 1);
-    CHECK_TRUE(std::isnan(r.covariance[0]));
-    CHECK_TRUE(std::isnan(r.standard_errors[0]));
-    CHECK_TRUE(std::isnan(r.correlation[0]));
+    CHECK_TRUE(std::isfinite(r.covariance[0]) && r.covariance[0] > 0.0);
+    CHECK_NEAR(r.standard_errors[0], std::sqrt(r.covariance[0]), 1e-12);
+    CHECK_NEAR(r.correlation[0], 1.0, 1e-12);
 }
 
 static void test_map_reports_status() {
@@ -351,7 +349,19 @@ static void test_bayesian_diagnostics_shape() {
     // Sizes tied to the input, not to a hardcoded literal.
     CHECK_TRUE(d.leverage.size() == kPeaks.size());
     CHECK_TRUE(d.pareto_k.size() == kPeaks.size());
-    CHECK_TRUE(std::isfinite(d.max_pareto_k));
+    // At BestFit v2.0.1 (R loo 2.10.0), degenerate tails on short unconverged chains report +Inf
+    // Pareto-k (propagating into max_pareto_k), whereas unpopulated arms (like GMM) leave
+    // max_pareto_k as NaN. Verify max_pareto_k is populated (non-NaN) and matches the vector max,
+    // with at least one finite observation Pareto-k.
+    CHECK_TRUE(!std::isnan(d.max_pareto_k));
+    bool any_finite_k = false;
+    double expected_max_k = -std::numeric_limits<double>::infinity();
+    for (double k : d.pareto_k) {
+        if (std::isfinite(k)) any_finite_k = true;
+        if (!std::isnan(k) && k > expected_max_k) expected_max_k = k;
+    }
+    CHECK_TRUE(any_finite_k);
+    CHECK_TRUE(d.max_pareto_k == expected_max_k);
     // Normal has 2 parameters; prior_influence and its names are per-parameter.
     CHECK_TRUE(d.prior_influence.size() == 2);
     CHECK_TRUE(d.prior_influence_names.size() == 2);
@@ -383,6 +393,33 @@ static void test_gmm_diagnostics_shape() {
     CHECK_TRUE(d.prior_influence.empty());
 }
 
+static void test_bayesian_mixture_k_minus_one_shape() {
+    // At BestFit v2.0.1, BayesianAnalysis samples a K-component MixtureModel in K-1 identified
+    // weight coordinates (5 sampled parameters for 2 Normal components, while model_spec carries
+    // all 6 physical parameters). Verify shapes, names, and diagnostics stay aligned with zero
+    // out-of-bounds access.
+    std::vector<double> bimodal = {520, 580, 610, 700, 760, 850, 950, 5000, 5400, 5800, 6300, 6800};
+    std::string construct =
+        R"({"model":{"type":"mixture","families":["Normal","Normal"],"dataset":"bimodal"},)"
+        R"("sampler":"DEMCzs","seed":42,"iterations":100,"warmup_iterations":50,)"
+        R"("number_of_chains":4,"thinning_interval":1,"output_length":100})";
+    support::FitResult r = support::run_fit("BayesianAnalysis", construct, bimodal);
+    CHECK_TRUE(r.parameters.size() == 5u);
+    CHECK_TRUE(r.parameter_names.size() == 5u);
+    CHECK_TRUE(r.chain_dims.size() == 3u && r.chain_dims[2] == 5);
+    CHECK_TRUE(r.draws.size() == static_cast<std::size_t>(r.chain_dims[0]) *
+                                     static_cast<std::size_t>(r.chain_dims[1]) * 5u);
+    CHECK_TRUE(r.posterior.size() == r.posterior_rows * 5u);
+    CHECK_TRUE(r.rhat.size() == 5u && r.ess.size() == 5u);
+    CHECK_TRUE(std::isfinite(r.aic) && std::isfinite(r.bic));
+    spec::JsonValue parsed = spec::parse_json(r.model_spec);
+    CHECK_TRUE(parsed.at("parameter_values").items().size() == 6u);
+
+    support::FitDiagnostics d = support::run_fit_diagnostics("BayesianAnalysis", construct, bimodal);
+    CHECK_TRUE(d.prior_influence.size() == 5u);
+    CHECK_TRUE(d.prior_influence_names.size() == 5u);
+}
+
 int main() {
     test_mle_shape();
     test_hessian_can_be_disabled();
@@ -402,5 +439,6 @@ int main() {
     test_diagnostics_shape();
     test_bayesian_diagnostics_shape();
     test_gmm_diagnostics_shape();
+    test_bayesian_mixture_k_minus_one_shape();
     return chtest::summary("fit_runner");
 }

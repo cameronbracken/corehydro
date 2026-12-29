@@ -35,7 +35,9 @@
 #include "corehydro/numerics/distributions/generalized_extreme_value.hpp"
 #include "corehydro/numerics/distributions/gumbel.hpp"
 #include "corehydro/numerics/distributions/ln_normal.hpp"
+#include "corehydro/numerics/distributions/log_normal.hpp"
 #include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/distributions/uncertainty_analysis/standard_error_extensions.hpp"
 #include "corehydro/numerics/distributions/uniform.hpp"
 #include "corehydro/numerics/math/integration/integration.hpp"
 #include "corehydro/numerics/tools.hpp"
@@ -1539,9 +1541,9 @@ void test_single_quantile_prior_term_in_prior_log_likelihood() {
     CHECK_NEAR(components.back().log_likelihood(), expected_term, 1e-9);
 }
 
-// DEFERRAL PIN: the multi-quantile branch (C# 1858-1875 / 1947-1971) requires
-// IStandardError::QuantileJacobian, which is not on the ported distribution base. Rather
-// than silently omitting the Jacobian term (a silent misfit), the branch throws.
+// DEFERRAL PIN: distribution families not yet implementing IStandardError in the C++ core
+// (such as Normal) still throw std::logic_error on the multi-quantile branch rather than
+// silently omitting the Jacobian term.
 void test_multi_quantile_prior_branch_throws_logic_error() {
     UnivariateDistributionModel model = make_normal_model();
     model.set_enable_quantile_priors(true);  // multi (use_single_quantile false)
@@ -1563,6 +1565,143 @@ void test_multi_quantile_prior_branch_throws_logic_error() {
         threw = true;
     }
     CHECK_TRUE(threw);
+}
+
+// ===========================================================================================
+// BestFit v2.0.1 additions: deferred init errors, Reciprocal/Sinusoidal trend defaults,
+// and multi-quantile prior LogAbsQuantileJacobian.
+// ===========================================================================================
+
+void test_v201_deferred_default_parameter_initialization_error() {
+    // A constant sample fails distribution sample validation; v2.0.1 defers the error to
+    // Validate() when UseDefaultFlatPriors is true instead of throwing from construction.
+    DataFrame df = make_data_frame({100.0, 100.0, 100.0, 100.0});
+    UnivariateDistributionModel model(std::move(df), UnivariateDistributionType::Normal);
+
+    ValidationResult r = model.validate();
+    CHECK_TRUE(!r.is_valid);
+    bool found_init_err = false;
+    for (const auto& m : r.validation_messages) {
+        if (m.find("Automatic parameter initialization") != std::string::npos)
+            found_init_err = true;
+    }
+    CHECK_TRUE(found_init_err);
+
+    // Turning off UseDefaultFlatPriors suppresses the automatic-init error in Validate().
+    model.set_use_default_flat_priors(false);
+    ValidationResult r_manual = model.validate();
+    bool still_init_err = false;
+    for (const auto& m : r_manual.validation_messages) {
+        if (m.find("Automatic parameter initialization") != std::string::npos)
+            still_init_err = true;
+    }
+    CHECK_TRUE(!still_init_err);
+}
+
+void test_v201_reciprocal_trend_defaults() {
+    UnivariateDistributionModel model(make_data_frame(inline_normal_data()),
+                                      UnivariateDistributionType::Normal);
+    double stationary_initial = model.parameters()[0].value();
+    model.set_is_nonstationary(true);
+
+    model.set_trend_model(0, TrendModelType::Reciprocal);
+    const auto& trend = *model.trend_models()[0];
+    CHECK_TRUE(trend.type() == TrendModelType::Reciprocal);
+    CHECK_NEAR(trend.predict(trend.start_index()), stationary_initial, 1e-10);
+    CHECK_NEAR(trend.parameters()[0].value(), 1.0 / stationary_initial, 1e-12);
+    CHECK_TRUE(std::isfinite(trend.parameters()[0].lower_bound()));
+    CHECK_TRUE(std::isfinite(trend.parameters()[0].upper_bound()));
+    CHECK_TRUE(trend.parameters()[0].lower_bound() < trend.parameters()[0].value());
+    CHECK_TRUE(trend.parameters()[0].value() < trend.parameters()[0].upper_bound());
+    CHECK_TRUE(trend.parameters()[0].is_positive());
+    CHECK_NEAR(trend.parameters()[1].value(), 0.0, 1e-15);
+    CHECK_TRUE(trend.parameters()[1].lower_bound() < 0.0);
+    CHECK_TRUE(trend.parameters()[1].upper_bound() > 0.0);
+    CHECK_TRUE(!trend.parameters()[1].is_positive());
+
+    // Re-running set_default_parameters() exercises the SetDefaultParameters Reciprocal arm.
+    model.set_default_parameters();
+    const auto& trend_after = *model.trend_models()[0];
+    CHECK_NEAR(trend_after.predict(trend_after.start_index()), stationary_initial, 1e-10);
+    CHECK_NEAR(trend_after.parameters()[0].value(), 1.0 / stationary_initial, 1e-12);
+    CHECK_NEAR(trend_after.parameters()[1].value(), 0.0, 1e-15);
+}
+
+void test_v201_sinusoidal_amplitude_defaults_stay_within_bounds() {
+    UnivariateDistributionModel model(make_data_frame(inline_normal_data()),
+                                      UnivariateDistributionType::Normal);
+    double sigma_initial = model.parameters()[1].value();
+    double sigma_lower = model.parameters()[1].lower_bound();
+    double sigma_upper = model.parameters()[1].upper_bound();
+    double expected_max_amp = std::min(sigma_initial - sigma_lower, sigma_upper - sigma_initial);
+
+    model.set_is_nonstationary(true);
+    model.set_trend_model(1, TrendModelType::Sinusoidal);
+
+    const auto& amp = model.trend_models()[1]->parameters()[1];
+    CHECK_NEAR(amp.lower_bound(), 0.0, 1e-15);
+    CHECK_NEAR(amp.upper_bound(), expected_max_amp, 1e-12);
+    CHECK_NEAR(amp.value(), expected_max_amp / 2.0, 1e-12);
+
+    // Every time step on the default sinusoidal scale trajectory must yield valid parameters.
+    for (int idx = 0; idx < 100; ++idx) {
+        model.set_distribution_parameter_values(idx);
+        CHECK_TRUE(model.distribution().parameters_valid());
+        CHECK_TRUE(model.distribution().get_parameters()[1] > 0.0);
+    }
+
+    // Re-running set_default_parameters() exercises the SetDefaultParameters Sinusoidal arm.
+    model.set_default_parameters();
+    const auto& amp_after = model.trend_models()[1]->parameters()[1];
+    CHECK_NEAR(amp_after.lower_bound(), 0.0, 1e-15);
+    CHECK_NEAR(amp_after.upper_bound(), expected_max_amp, 1e-12);
+    CHECK_NEAR(amp_after.value(), expected_max_amp / 2.0, 1e-12);
+}
+
+void test_v201_set_trend_model_failure_preserves_existing_trend() {
+    // A constant sample causes GetParameterConstraints to throw inside SetTrendModel; the
+    // previous trend model must remain in place.
+    UnivariateDistributionModel model(make_data_frame({10.0, 10.0, 10.0, 10.0}),
+                                      UnivariateDistributionType::Normal);
+    model.set_is_nonstationary(true);
+    const auto* original_trend = model.trend_models()[0].get();
+
+    bool threw = false;
+    try {
+        model.set_trend_model(0, TrendModelType::Linear);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CHECK_TRUE(threw);
+    CHECK_TRUE(model.trend_models()[0].get() == original_trend);
+}
+
+void test_v201_multi_quantile_prior_uses_log_abs_quantile_jacobian() {
+    // GEV implements IStandardError -> multi-quantile prior computes exact differences +
+    // LogAbsQuantileJacobian in both scalar and pointwise paths.
+    UnivariateDistributionModel model(make_data_frame(inline_gev_data()),
+                                      UnivariateDistributionType::GeneralizedExtremeValue);
+    model.set_enable_quantile_priors(true);
+    model.process_quantile_priors();
+
+    std::vector<double> p{50.0, 15.0, 0.1};
+    double scalar = model.prior_log_likelihood(p);
+    auto components = model.pointwise_prior_log_likelihood(p);
+
+    CHECK_TRUE(std::isfinite(scalar));
+    // 3 parameter priors + 1 Jeffreys + 3 quantile priors + 1 Quantile Jacobian = 8.
+    CHECK_EQ(components.size(), static_cast<std::size_t>(8));
+    CHECK_TRUE(components.back().type() == corehydro::models::PriorComponentType::Jacobian);
+    CHECK_TRUE(components.back().name() == "Quantile Jacobian");
+
+    GeneralizedExtremeValue gev(50.0, 15.0, 0.1);
+    std::vector<double> p_vals = {1.0 - 0.1, 1.0 - 0.01, 1.0 - 0.001};
+    double expected_jac = corehydro::numerics::distributions::log_abs_quantile_jacobian(gev, p_vals);
+    CHECK_NEAR(components.back().log_likelihood(), expected_jac, 1e-12);
+
+    double sum = 0.0;
+    for (const auto& c : components) sum += c.log_likelihood();
+    CHECK_NEAR(sum, scalar, 1e-10);
 }
 
 void test_base_class_quantile_prior_state_defaults() {
@@ -1690,6 +1829,13 @@ int main() {
     test_set_default_quantile_priors_multi_builds_one_per_parameter();
     test_single_quantile_prior_term_in_prior_log_likelihood();
     test_multi_quantile_prior_branch_throws_logic_error();
+
+    // BestFit v2.0.1 checks.
+    test_v201_deferred_default_parameter_initialization_error();
+    test_v201_reciprocal_trend_defaults();
+    test_v201_sinusoidal_amplitude_defaults_stay_within_bounds();
+    test_v201_set_trend_model_failure_preserves_existing_trend();
+    test_v201_multi_quantile_prior_uses_log_abs_quantile_jacobian();
 
     return chtest::summary("univariate_distribution_model");
 }

@@ -42,14 +42,21 @@
 //   Transform / differencing configs and exact Predict() forecast values.
 #include <cmath>
 #include <limits>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "corehydro/models/support/model_base.hpp"
+#include "corehydro/models/support/prior_component.hpp"
 #include "corehydro/models/support/simulatable.hpp"
 #include "corehydro/models/time_series/arimax.hpp"
 #include "corehydro/models/time_series/transform_type.hpp"
+#include "corehydro/numerics/data/box_cox.hpp"
 #include "corehydro/numerics/data/time_series/time_series.hpp"
+#include "corehydro/numerics/data/yeo_johnson.hpp"
+#include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/distributions/uniform.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
 #include "corehydro/numerics/tools.hpp"
 #include "check.hpp"
@@ -363,11 +370,11 @@ void test_arimax_log_likelihood() {
     auto p21 = a21.parameter_values();
     CHECK_TRUE(!std::isnan(a21.data_log_likelihood(p21)));
 
-    // Null time series -> DataLogLikelihood is 0.0 (ARIMAX sentinel; C# governs, ARIMAXTests.cs:459).
+    // Null time series -> DataLogLikelihood is -inf (v2.0.1; was 0.0 in v2.0.0).
     ARIMAX nullm;
     auto pnull = nullm.parameter_values();
     double rn = nullm.data_log_likelihood(pnull);
-    CHECK_NEAR(rn, 0.0, 0.0);
+    CHECK_TRUE(rn == -std::numeric_limits<double>::infinity());
 
     // Prior finite.
     double pr = m.prior_log_likelihood(p);
@@ -467,10 +474,14 @@ void test_arimax_validate() {
     CHECK_TRUE(!rs.is_valid);
     CHECK_TRUE(messages_contain(rs, "10 observations"));
 
-    // 15-obs short series: default training steps (30) exceed the series length -> invalid.
+    // 15-obs short series with AR(3): default training window needs 3 + 5 + 10 = 18 > 15 -> invalid
+    // (matches v2.0.1 ARIMAXTests.cs Test_ARIMAX_ShortTimeSeries_FailsValidation).
     TimeSeries shortts = make_short_series();
-    auto rsh = ARIMAX(shortts).validate();
+    ARIMAX short_ar3(shortts);
+    short_ar3.set_ar_order_p(3);
+    auto rsh = short_ar3.validate();
     CHECK_TRUE(!rsh.is_valid);
+    CHECK_TRUE(messages_contain(rsh, "needs at least 18 training steps"));
 
     // Bad AR order.
     ARIMAX bp(ts);
@@ -594,12 +605,15 @@ void test_arimax_covariates() {
 // fixtures/estimation/time_series_arimax_smoke.json.
 void test_arimax_p4_fixed_param_oracles() {
     // ARIMAX(1,0,0)+intercept+linear trend, params [intercept, trend, phi1, sigma] =
-    // [10.9, 0.05, 0.3, 1.0]; construction mirrors model_spec.hpp's build_time_series_model.
+    // [10.9, 0.05, 0.3, 1.0]; v2.0.1 changed the default window on 20 points from 30 (effective 20)
+    // to 16, so pin full-20-point training to retain these fixed-param oracles.
     TimeSeries series(TimeInterval::OneDay, kT0,
                       std::vector<double>{10.2, 11.5, 9.8, 12.1, 13.4, 11.9, 10.6, 12.8, 14.0,
                                           13.1, 11.7, 12.5, 13.9, 15.2, 14.1, 12.9, 13.6, 15.0,
                                           16.2, 14.8});
     ARIMAX arimax(series);
+    arimax.set_use_default_training_steps(false);
+    arimax.set_training_time_steps(20);
     arimax.set_transform_type(Transform::None);
     arimax.set_include_intercept(true);
     arimax.set_trend_type(ARIMAX::Trend::Linear);
@@ -832,6 +846,770 @@ void test_generate_random_values_extension() {
 
 }  // namespace p6_covariate_extension
 
+// ===================== v2.0.1 regression tests =====================
+
+namespace v201_arimax {
+
+using corehydro::models::PriorComponentType;
+using corehydro::numerics::data::BoxCox;
+using corehydro::numerics::data::DateTime;
+using corehydro::numerics::data::YeoJohnson;
+
+const std::string kCovariateHint =
+    "Warning: Covariates are paired with the response by date. RMC-BestFit 2.0.0 paired them by "
+    "position, so a covariate that worked there can fail this check; give each covariate a value "
+    "at every response date in the training window, plus the b preceding dates when the exogenous "
+    "lag order b is above 0.";
+
+TimeSeries make_series_n(int count) {
+    TimeSeries ts(TimeInterval::OneYear, DateTime(1980, 1, 1),
+                  DateTime(1980 + count - 1, 1, 1));
+    for (int i = 0; i < ts.count(); ++i)
+        ts[i].set_value(100.0 + 10.0 * std::sin(i / 2.0) + i);
+    return ts;
+}
+
+TimeSeries make_skewed_series_n(int count) {
+    TimeSeries ts(TimeInterval::OneYear, DateTime(1980, 1, 1),
+                  DateTime(1980 + count - 1, 1, 1));
+    for (int i = 0; i < ts.count(); ++i)
+        ts[i].set_value(std::exp(4.0 + 0.6 * std::sin(i / 3.0) + 0.02 * i));
+    return ts;
+}
+
+TimeSeries make_daily(const std::vector<double>& values, DateTime start = DateTime(2002, 3, 4)) {
+    return TimeSeries(TimeInterval::OneDay, start, values);
+}
+
+TimeSeries make_aligned_cov(const TimeSeries& resp) {
+    TimeSeries cov(resp.time_interval(), resp.first().index(), resp.last().index());
+    for (int i = 0; i < cov.count(); ++i) cov[i].set_value(50.0 + 10.0 * std::cos(i / 4.0));
+    return cov;
+}
+
+std::vector<double> diff_vec(const std::vector<double>& v, int order) {
+    std::vector<double> cur = v;
+    for (int d = 0; d < order; ++d) {
+        std::vector<double> next(cur.size() - 1);
+        for (std::size_t i = 0; i < next.size(); ++i) next[i] = cur[i + 1] - cur[i];
+        cur = std::move(next);
+    }
+    return cur;
+}
+
+template <typename Ex, typename Fn>
+bool throws_type(Fn&& fn) {
+    try {
+        fn();
+    } catch (const Ex&) {
+        return true;
+    } catch (...) {
+        return false;
+    }
+    return false;
+}
+
+void test_default_training_window_and_clone_and_covariate_reset() {
+    // Structural setters all recompute the default window on a 20-step series.
+    {
+        ARIMAX m(make_series_n(20));
+        m.set_ar_order_p(3);
+        CHECK_EQ(m.training_time_steps(), 18);  // 0 + 3 + 5 + 10
+    }
+    {
+        ARIMAX m(make_series_n(20));
+        m.set_ma_order_q(3);
+        CHECK_EQ(m.training_time_steps(), 19);  // 0 + 3 + 6 + 10
+    }
+    {
+        ARIMAX m(make_series_n(20));
+        m.set_ar_order_p(2);
+        m.set_diff_order_d(2);
+        CHECK_EQ(m.training_time_steps(), 18);  // 2 + 2 + 4 + 10
+    }
+    {
+        ARIMAX m(make_series_n(20));
+        m.set_ar_order_p(3);
+        m.set_include_intercept(false);
+        CHECK_EQ(m.training_time_steps(), 17);  // 0 + 3 + 4 + 10
+    }
+    {
+        ARIMAX m(make_series_n(20));
+        m.set_ar_order_p(2);
+        m.set_include_seasonality(true);
+        CHECK_EQ(m.training_time_steps(), 18);  // 0 + 2 + 6 + 10
+    }
+    {
+        ARIMAX m(make_series_n(20));
+        m.set_trend_type(ARIMAX::Trend::Cubic);
+        CHECK_EQ(m.training_time_steps(), 17);  // 0 + 1 + 6 + 10
+    }
+    {
+        TimeSeries s = make_series_n(20);
+        ARIMAX m(s);
+        m.set_x_order_b(2);
+        CHECK_EQ(m.training_time_steps(), 16);  // no covariates -> b has no role
+        m.set_covariates({make_aligned_cov(s)});
+        CHECK_EQ(m.training_time_steps(), 19);  // K = 1+2 = 3, k = 6 -> 3+6+10 = 19
+    }
+
+    // Structural change moving window refits automatic Box-Cox exponent and preserves manual one.
+    {
+        ARIMAX automatic(make_skewed_series_n(20));
+        automatic.set_transform_type(Transform::BoxCox);
+        double before = automatic.transform_lambda();
+        automatic.set_ar_order_p(3);
+        CHECK_EQ(automatic.training_time_steps(), 18);
+        CHECK_TRUE(std::fabs(automatic.transform_lambda() - before) > 1e-9);
+
+        ARIMAX manual(make_skewed_series_n(20));
+        manual.set_transform_type(Transform::BoxCox);
+        manual.set_transform_parameters(0.5, std::numeric_limits<double>::quiet_NaN());
+        manual.set_ar_order_p(3);
+        CHECK_EQ(manual.training_time_steps(), 18);
+        CHECK_NEAR(manual.transform_lambda(), 0.5, 0.0);
+    }
+
+    // set_covariates(covs, false) keeps saved window & custom parameter priors when layout matches;
+    // rebuilds defaults when layout changes; clone() preserves custom priors, window, lambda & Jacobian.
+    {
+        TimeSeries ts = make_sample_series();
+        TimeSeries cov = make_covariate_series(ts);
+        ARIMAX model(ts);
+        model.set_ar_order_p(1);
+        model.set_ma_order_q(0);
+        model.set_x_order_b(0);
+        model.set_covariates({cov});
+        model.set_use_default_flat_priors(false);
+        model.parameters()[1].set_value(0.42);
+        model.parameters()[1].set_lower_bound(-3.0);
+        model.parameters()[1].set_upper_bound(3.0);
+        model.parameters()[1].set_prior_distribution(
+            std::make_unique<corehydro::numerics::distributions::Normal>(0.5, 0.1));
+
+        // Clone preserves custom covariate coefficient, bounds, and Normal prior.
+        ARIMAX cloned = model.clone();
+        CHECK_NEAR(cloned.parameters()[1].value(), 0.42, 0.0);
+        CHECK_NEAR(cloned.parameters()[1].lower_bound(), -3.0, 0.0);
+        CHECK_NEAR(cloned.parameters()[1].upper_bound(), 3.0, 0.0);
+        auto* cloned_norm = dynamic_cast<const corehydro::numerics::distributions::Normal*>(
+            &cloned.parameters()[1].prior_distribution());
+        CHECK_TRUE(cloned_norm != nullptr);
+        if (cloned_norm != nullptr) {
+            CHECK_NEAR(cloned_norm->mu(), 0.5, 0.0);
+            CHECK_NEAR(cloned_norm->sigma(), 0.1, 0.0);
+        }
+        model.parameters()[1].set_value(99.0);
+        CHECK_NEAR(cloned.parameters()[1].value(), 0.42, 0.0);
+
+        // set_covariates(..., false) with matching layout keeps custom prior & window.
+        cloned.set_training_time_steps(30);
+        cloned.set_covariates({cov}, /*reset_parameters=*/false);
+        CHECK_EQ(cloned.training_time_steps(), 30);
+        CHECK_NEAR(cloned.parameters()[1].value(), 0.42, 0.0);
+        CHECK_TRUE(dynamic_cast<const corehydro::numerics::distributions::Normal*>(
+                       &cloned.parameters()[1].prior_distribution()) != nullptr);
+
+        // set_covariates(..., false) with changed layout (2 covariates) rebuilds defaults.
+        cloned.set_covariates({cov, cov}, /*reset_parameters=*/false);
+        CHECK_EQ(cloned.number_of_parameters(), 5);
+        CHECK_TRUE(dynamic_cast<const corehydro::numerics::distributions::Uniform*>(
+                       &cloned.parameters()[1].prior_distribution()) != nullptr);
+
+        // Default reset_parameters=true rebuilds defaults even for same count.
+        ARIMAX reset_test = model.clone();
+        reset_test.parameters()[1].set_value(0.42);
+        reset_test.set_covariates({cov});
+        CHECK_NEAR(reset_test.parameters()[1].value(), 0.0, 0.0);
+        CHECK_TRUE(dynamic_cast<const corehydro::numerics::distributions::Uniform*>(
+                       &reset_test.parameters()[1].prior_distribution()) != nullptr);
+    }
+}
+
+void test_conditioning_order_and_jacobian_window() {
+    const std::vector<double> y = {3.0, 4.5, 2.5, 5.0, 4.0, 6.5, 5.5, 7.0, 6.0, 8.0};
+    const std::vector<double> x = {1.0, 2.0, 0.5, 1.5, 3.0, 2.5, 1.0, 2.0, 1.5, 0.5};
+
+    // Hand-derived distributed-lag ARIMAX(1,0,0) with b=2, K = p + b = 3.
+    {
+        ARIMAX model;
+        model.set_include_intercept(true);
+        model.set_ar_order_p(1);
+        model.set_diff_order_d(0);
+        model.set_ma_order_q(0);
+        model.set_x_order_b(2);
+        model.set_covariate_extension(ARIMAX::CovariateExtensionMethod::None);
+        model.set_time_series(make_daily(y));
+        model.set_use_default_training_steps(false);
+        model.set_training_time_steps(6);
+        model.set_covariates({make_daily(x)});
+
+        std::vector<double> params = {1.0, 0.8, 0.3, -0.2, 0.4, 1.5};
+        auto res = model.residuals(params);
+        const std::vector<double> exp_res = {0.0, 0.0, 0.0, 2.77, -0.97, 2.8};
+        CHECK_EQ(res.size(), exp_res.size());
+        for (std::size_t i = 0; i < exp_res.size(); ++i) CHECK_NEAR(res[i], exp_res[i], 1e-12);
+
+        auto pred = model.predict_components(params, 1, -1);
+        const std::vector<double> exp_y = {3.0, 4.5, 2.5, 2.23, 4.97, 3.7, 3.11};
+        CHECK_EQ(pred.y.size(), exp_y.size());
+        for (std::size_t i = 0; i < exp_y.size(); ++i) CHECK_NEAR(pred.y[i], exp_y[i], 1e-12);
+        CHECK_NEAR(pred.covariate_part[3], 0.95, 1e-12);
+        CHECK_NEAR(pred.covariate_part[4], 2.75, 1e-12);
+        CHECK_NEAR(pred.covariate_part[5], 2.6, 1e-12);
+        CHECK_NEAR(pred.covariate_part[6], 0.95, 1e-12);
+
+        // Validate trainingDifferenceCount <= K error at K=3, absent at K+1=4.
+        model.set_training_time_steps(3);
+        auto v_at = model.validate();
+        CHECK_TRUE(!v_at.is_valid);
+        CHECK_TRUE(messages_contain(v_at, "conditioning order (3)"));
+        model.set_training_time_steps(4);
+        auto v_above = model.validate();
+        CHECK_TRUE(!messages_contain(v_above, "differenced model steps"));
+    }
+
+    // Without covariates, b has no role: K = max(p, q) = 1 even when b = 2.
+    {
+        ARIMAX model;
+        model.set_include_intercept(true);
+        model.set_ar_order_p(1);
+        model.set_diff_order_d(0);
+        model.set_ma_order_q(0);
+        model.set_x_order_b(2);
+        model.set_time_series(make_daily(y));
+        model.set_use_default_training_steps(false);
+        model.set_training_time_steps(static_cast<int>(y.size()));
+        std::vector<double> params = {1.0, 0.4, 1.5};
+        auto pw = model.pointwise_data_log_likelihood(params);
+        CHECK_EQ(pw.size(), y.size() - 1);
+    }
+
+    // Changing x_order_b and adding/removing covariates refreshes Jacobian window accurately.
+    {
+        std::vector<double> p2 = {1.0, 0.8, 0.3, -0.2, 0.4, 1.5};
+        std::vector<double> p0 = {1.0, 0.8, 0.4, 1.5};
+        std::vector<double> p_nocov = {1.0, 0.4, 1.5};
+
+        auto make_rebuilt = [&](bool with_cov, int b) {
+            ARIMAX m;
+            m.set_include_intercept(true);
+            m.set_ar_order_p(1);
+            m.set_diff_order_d(0);
+            m.set_ma_order_q(0);
+            m.set_x_order_b(b);
+            m.set_time_series(make_daily(y));
+            m.set_use_default_training_steps(false);
+            m.set_training_time_steps(static_cast<int>(y.size()));
+            if (with_cov) m.set_covariates({make_daily(x)});
+            m.set_transform_type(Transform::Logarithmic);
+            return m;
+        };
+
+        ARIMAX changed = make_rebuilt(true, 0);
+        changed.set_x_order_b(2);
+        ARIMAX ref2 = make_rebuilt(true, 2);
+        CHECK_NEAR(changed.data_log_likelihood(p2), ref2.data_log_likelihood(p2), 1e-12);
+
+        changed.set_x_order_b(0);
+        ARIMAX ref0 = make_rebuilt(true, 0);
+        CHECK_NEAR(changed.data_log_likelihood(p0), ref0.data_log_likelihood(p0), 1e-12);
+
+        ARIMAX added = make_rebuilt(false, 2);
+        added.set_covariates({make_daily(x)});
+        CHECK_NEAR(added.data_log_likelihood(p2), ref2.data_log_likelihood(p2), 1e-12);
+
+        ARIMAX removed = make_rebuilt(true, 2);
+        removed.set_covariates({});
+        ARIMAX ref_nc = make_rebuilt(false, 2);
+        CHECK_NEAR(removed.data_log_likelihood(p_nocov), ref_nc.data_log_likelihood(p_nocov), 1e-12);
+    }
+
+    // Cloned Box-Cox ARIMAX with lagged covariate preserves exponent and K=p+b Jacobian window.
+    {
+        const double lambda = 0.4;
+        std::vector<double> p = {1.0, 0.8, 0.3, -0.2, 0.4, 1.5};
+        ARIMAX src;
+        src.set_include_intercept(true);
+        src.set_ar_order_p(1);
+        src.set_diff_order_d(0);
+        src.set_ma_order_q(0);
+        src.set_x_order_b(2);
+        src.set_transform_type(Transform::BoxCox);
+        src.set_transform_parameters(lambda);
+        src.set_time_series(make_daily(y));
+        src.set_use_default_training_steps(false);
+        src.set_training_time_steps(static_cast<int>(y.size()));
+        src.set_covariates({make_daily(x)});
+        src.set_transform_parameters(lambda);
+
+        ARIMAX cloned = src.clone();
+        CHECK_NEAR(cloned.transform_lambda(), lambda, 0.0);
+        CHECK_NEAR(cloned.data_log_likelihood(p), src.data_log_likelihood(p), 1e-12);
+        auto pw_s = src.pointwise_data_log_likelihood(p);
+        auto pw_c = cloned.pointwise_data_log_likelihood(p);
+        CHECK_EQ(pw_s.size(), pw_c.size());
+        for (std::size_t i = 0; i < pw_s.size(); ++i) CHECK_NEAR(pw_s[i], pw_c[i], 1e-12);
+    }
+}
+
+void test_exact_date_alignment_and_holdout_isolation() {
+    const DateTime start(2001, 2, 3);
+    const std::vector<double> raw = {1.2, 1.9, 3.1, 4.8, 7.4, 10.9, 15.7, 22.0, 30.2, 41.0};
+    const std::vector<double> cov = {2.0, -1.0, 0.5, 3.0, -2.0, 1.5, 4.0, -0.5, 8.0, -7.0};
+
+    auto make_model = [&](int d, const TimeSeries& resp, const TimeSeries& c, Transform tr) {
+        ARIMAX m;
+        m.set_include_intercept(true);
+        m.set_ar_order_p(1);
+        m.set_diff_order_d(d);
+        m.set_ma_order_q(1);
+        m.set_x_order_b(0);
+        m.set_transform_type(tr);
+        if (tr == Transform::BoxCox)
+            m.set_transform_parameters(0.4, std::numeric_limits<double>::quiet_NaN());
+        m.set_time_series(resp);
+        m.set_use_default_training_steps(false);
+        m.set_training_time_steps(8);
+        m.set_covariates({c});
+        return m;
+    };
+
+    // Differencing preserves later raw dates and exact training boundary (d = 0, 1, 2).
+    for (int d = 0; d <= 2; ++d) {
+        ARIMAX m = make_model(d, make_daily(raw, start), make_daily(cov, start), Transform::BoxCox);
+        CHECK_EQ(m.differenced_series().count(), static_cast<int>(raw.size()) - d);
+        CHECK_EQ(m.training_time_series().count(), 8 - d);
+        CHECK_TRUE(m.differenced_series()[0].index() == start.add_days(d));
+        CHECK_TRUE(m.training_time_series().last().index() == start.add_days(7));
+    }
+
+    // Holdout mutations on response and covariate cannot enter training values, default parameters
+    // (which read training_time_series_, not diff_series_), residuals, or likelihood.
+    {
+        std::vector<double> alt_raw = raw;
+        alt_raw[8] = 3002.0;
+        alt_raw[9] = 0.041;
+        std::vector<double> alt_cov = cov;
+        alt_cov[8] = -900.0;
+        alt_cov[9] = 1200.0;
+
+        ARIMAX base = make_model(1, make_daily(raw, start), make_daily(cov, start), Transform::BoxCox);
+        ARIMAX mut =
+            make_model(1, make_daily(alt_raw, start), make_daily(alt_cov, start), Transform::BoxCox);
+        std::vector<double> p = {0.25, 1.1, 0.3, -0.2, 0.75};
+        CHECK_TRUE(base.training_time_series().values_to_array() ==
+                   mut.training_time_series().values_to_array());
+        auto bp = base.parameter_values();
+        auto mp = mut.parameter_values();
+        for (std::size_t i = 0; i < bp.size(); ++i) CHECK_NEAR(bp[i], mp[i], 1e-12);
+        CHECK_NEAR(base.data_log_likelihood(p), mut.data_log_likelihood(p), 1e-12);
+    }
+
+    // Shifted covariate rejected without positional fallback; hint appears ONCE after missing errors.
+    {
+        TimeSeries shifted = make_daily(cov, start.add_days(1));
+        ARIMAX m = make_model(0, make_daily(raw, start), shifted, Transform::None);
+        auto v = m.validate();
+        CHECK_TRUE(!v.is_valid);
+        CHECK_TRUE(messages_contain(v, "missing required timestamp"));
+        int last_missing = -1, hint_idx = -1, hint_count = 0;
+        for (int i = 0; i < static_cast<int>(v.validation_messages.size()); ++i) {
+            if (v.validation_messages[static_cast<std::size_t>(i)].find("missing required timestamp") !=
+                std::string::npos)
+                last_missing = i;
+            if (v.validation_messages[static_cast<std::size_t>(i)] == kCovariateHint) {
+                hint_idx = i;
+                ++hint_count;
+            }
+        }
+        CHECK_EQ(hint_count, 1);
+        CHECK_TRUE(hint_idx > last_missing);
+
+        std::vector<double> p = {0.25, 1.1, 0.3, -0.2, 0.75};
+        CHECK_TRUE(m.data_log_likelihood(p) == -std::numeric_limits<double>::infinity());
+        auto pw = m.pointwise_data_log_likelihood(p);
+        CHECK_EQ(pw.size(), 7u);
+        for (double val : pw) CHECK_TRUE(val == -std::numeric_limits<double>::infinity());
+        auto comps = m.pointwise_data_log_likelihood_components(p);
+        CHECK_EQ(comps.size(), 7u);
+        for (const auto& c : comps)
+            CHECK_TRUE(c.log_likelihood() == -std::numeric_limits<double>::infinity());
+
+        // Two covariates missing dates -> hint still appears ONCE.
+        m.set_covariates({shifted, make_daily(cov, start.add_days(2))});
+        auto v2 = m.validate();
+        int hint_count2 = 0;
+        for (const auto& msg : v2.validation_messages)
+            if (msg == kCovariateHint) ++hint_count2;
+        CHECK_EQ(hint_count2, 1);
+    }
+
+    // Duplicate required timestamp rejected with NO hint; extra outside dates allowed.
+    {
+        TimeSeries dup = make_daily(cov, start);
+        dup[9].set_index(dup[0].index());  // duplicates day 0 while all days 0..7 remain covered
+        ARIMAX dm = make_model(0, make_daily(raw, start), dup, Transform::None);
+        auto dv = dm.validate();
+        CHECK_TRUE(!dv.is_valid);
+        CHECK_TRUE(messages_contain(dv, "duplicate required timestamp"));
+        CHECK_TRUE(!messages_contain(dv, kCovariateHint));
+
+        std::vector<double> ext_vals = {99.0, 2.0, -1.0, 0.5, 3.0, -2.0,
+                                        1.5,  4.0, -0.5, 8.0, -7.0, 101.0};
+        TimeSeries ext = make_daily(ext_vals, start.add_days(-1));
+        ARIMAX em = make_model(0, make_daily(raw, start), ext, Transform::None);
+        auto ev = em.validate();
+        CHECK_TRUE(ev.is_valid);
+        CHECK_TRUE(!messages_contain(ev, kCovariateHint));
+        std::vector<double> p = {0.25, 1.1, 0.3, -0.2, 0.75};
+        CHECK_TRUE(std::isfinite(em.data_log_likelihood(p)));
+    }
+
+    // Differenced response uses level covariate at later raw date + aligned Jacobian.
+    {
+        ARIMAX m = make_model(1, make_daily(raw, start), make_daily(cov, start), Transform::BoxCox);
+        std::vector<double> p = {0.25, 1.1, 0.3, -0.2, 0.75};
+        auto res = m.residuals(p);
+        std::vector<double> tr(raw.size());
+        for (std::size_t i = 0; i < raw.size(); ++i) tr[i] = BoxCox::transform(raw[i], 0.4);
+        auto diffs = diff_vec(tr, 1);
+        double mean0 = 0.25 + 1.1 * cov[1];
+        double mean1 = 0.25 + 1.1 * cov[2];
+        double exp_r1 = diffs[1] - (mean1 + 0.3 * (diffs[0] - mean0));
+        CHECK_NEAR(res[0], 0.0, 1e-12);
+        CHECK_NEAR(res[1], exp_r1, 1e-12);
+
+        auto pw = m.pointwise_data_log_likelihood(p);
+        auto comps = m.pointwise_data_log_likelihood_components(p);
+        CHECK_EQ(pw.size(), 6u);
+        double pw_sum = 0.0, c_sum = 0.0;
+        for (std::size_t i = 0; i < pw.size(); ++i) {
+            pw_sum += pw[i];
+            c_sum += comps[i].log_likelihood();
+        }
+        CHECK_NEAR(pw_sum, m.data_log_likelihood(p), 1e-12);
+        CHECK_NEAR(c_sum, pw_sum, 1e-12);
+        CHECK_NEAR(comps[0].value(), m.training_time_series()[1].value(), 1e-12);
+    }
+}
+
+void test_invalid_scale_pointwise_jacobian_and_prior_metadata() {
+    // Invalid scales across all 5 methods.
+    {
+        ARIMAX m(make_daily({1.25, -0.5, 2.0, 0.75, -1.5}));
+        m.set_include_intercept(false);
+        m.set_ar_order_p(1);
+        m.set_diff_order_d(0);
+        m.set_ma_order_q(0);
+        m.set_x_order_b(0);
+        m.set_use_jeffreys_rule_for_scale(true);
+
+        std::vector<double> valid_p = {0.0, 1.75};
+        auto valid_pc = m.pointwise_prior_log_likelihood(valid_p);
+        bool found_jeff = false;
+        for (const auto& c : valid_pc) {
+            if (c.type() == PriorComponentType::JeffreysScalePrior) {
+                found_jeff = true;
+                CHECK_TRUE(c.name() == "Jeffreys Scale: \xCF\x83");
+                CHECK_NEAR(c.log_likelihood(), -std::log(1.75), 1e-12);
+            }
+        }
+        CHECK_TRUE(found_jeff);
+
+        for (double bad : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity(),
+                           -std::numeric_limits<double>::infinity()}) {
+            std::vector<double> bad_p = {0.0, bad};
+            CHECK_TRUE(m.data_log_likelihood(bad_p) == -std::numeric_limits<double>::infinity());
+            CHECK_TRUE(m.prior_log_likelihood(bad_p) == -std::numeric_limits<double>::infinity());
+            CHECK_TRUE(m.log_likelihood(bad_p) == -std::numeric_limits<double>::infinity());
+            for (double v : m.pointwise_data_log_likelihood(bad_p))
+                CHECK_TRUE(v == -std::numeric_limits<double>::infinity());
+            for (const auto& c : m.pointwise_data_log_likelihood_components(bad_p))
+                CHECK_TRUE(c.log_likelihood() == -std::numeric_limits<double>::infinity());
+            auto pc = m.pointwise_prior_log_likelihood(bad_p);
+            CHECK_TRUE(pc[1].log_likelihood() == -std::numeric_limits<double>::infinity());
+            double s = 0.0;
+            for (const auto& c : pc) s += c.log_likelihood();
+            CHECK_TRUE(s == -std::numeric_limits<double>::infinity());
+        }
+    }
+
+    // Per-observation Logarithmic Jacobian attribution for ARIMAX(1,1,0) with covariate.
+    {
+        const std::vector<double> raw = {12.0, 15.5, 14.2, 18.9, 21.3, 19.8,
+                                         24.6, 23.1, 27.4, 26.0, 30.2, 29.5};
+        const std::vector<double> cov = {0.4, -1.2, 0.8, 1.5, -0.3, 0.9,
+                                         2.1, -0.7, 1.1, 0.2, -1.6, 0.6};
+        std::vector<double> logged(raw.size());
+        for (std::size_t i = 0; i < raw.size(); ++i) logged[i] = std::log(raw[i]);
+
+        auto build = [&](const std::vector<double>& v, Transform tr) {
+            ARIMAX m;
+            m.set_include_intercept(true);
+            m.set_ar_order_p(1);
+            m.set_diff_order_d(1);
+            m.set_ma_order_q(0);
+            m.set_x_order_b(0);
+            m.set_covariate_extension(ARIMAX::CovariateExtensionMethod::None);
+            m.set_transform_type(tr);
+            m.set_time_series(make_daily(v));
+            m.set_use_default_training_steps(false);
+            m.set_training_time_steps(static_cast<int>(v.size()));
+            m.set_covariates({make_daily(cov)});
+            return m;
+        };
+
+        ARIMAX m_log = build(raw, Transform::Logarithmic);
+        ARIMAX m_plain = build(logged, Transform::None);
+        std::vector<double> p = {0.05, 0.2, 0.4, 0.3};
+        auto pw = m_log.pointwise_data_log_likelihood(p);
+        auto pl = m_plain.pointwise_data_log_likelihood(p);
+        auto comps = m_log.pointwise_data_log_likelihood_components(p);
+        CHECK_EQ(pw.size(), raw.size() - 2);
+        double sum = 0.0;
+        for (std::size_t i = 0; i < pw.size(); ++i) {
+            double expected = pl[i] - std::log(raw[2 + i]);
+            CHECK_NEAR(pw[i], expected, 1e-12);
+            CHECK_NEAR(comps[i].log_likelihood(), expected, 1e-12);
+            sum += pw[i];
+        }
+        CHECK_NEAR(sum, m_log.data_log_likelihood(p), 1e-10);
+    }
+}
+
+void test_prediction_reintegration_and_guards() {
+    // d=1 boundary conditioning with level covariate.
+    {
+        ARIMAX m;
+        m.set_include_intercept(false);
+        m.set_ar_order_p(0);
+        m.set_diff_order_d(1);
+        m.set_ma_order_q(0);
+        m.set_x_order_b(0);
+        m.set_covariate_extension(ARIMAX::CovariateExtensionMethod::None);
+        m.set_time_series(make_daily({10, 14, 15, 999}));
+        m.set_use_default_training_steps(false);
+        m.set_training_time_steps(3);
+        m.set_covariates({make_daily({0, 1, 1, 1, 1})});
+
+        auto r = m.predict_components({2.0, 1.0}, 2, -1);
+        const std::vector<double> exp_y = {10.0, 12.0, 16.0, 17.0, 19.0};
+        const std::vector<double> exp_c = {0.0, 2.0, 2.0, 2.0, 2.0};
+        for (std::size_t i = 0; i < exp_y.size(); ++i) {
+            CHECK_NEAR(r.y[i], exp_y[i], 1e-12);
+            CHECK_NEAR(r.covariate_part[i], exp_c[i], 1e-12);
+        }
+    }
+
+    // Log ARIMAX(1,1,1) model-scale differences -> single inverse transform.
+    {
+        std::vector<double> raw = {std::exp(1.0), std::exp(1.5), std::exp(1.6), std::exp(9.0)};
+        ARIMAX m;
+        m.set_include_intercept(true);
+        m.set_ar_order_p(1);
+        m.set_diff_order_d(1);
+        m.set_ma_order_q(1);
+        m.set_x_order_b(0);
+        m.set_transform_type(Transform::Logarithmic);
+        m.set_time_series(make_daily(raw));
+        m.set_use_default_training_steps(false);
+        m.set_training_time_steps(3);
+        auto y = m.predict_components({0.05, 0.5, 0.25, 0.2}, 2, -1).y;
+        const std::vector<double> exp_t = {1.0, 1.5, 1.775, 1.63125, 1.671875};
+        for (std::size_t i = 0; i < exp_t.size(); ++i)
+            CHECK_NEAR(y[i], std::exp(exp_t[i]), 1e-12);
+    }
+
+    // Forecast-step guards & short generate_random_series on differenced ARIMAX(1,1,0).
+    {
+        const std::vector<double> raw = {12.0, 15.5, 14.2, 18.9, 21.3, 19.8,
+                                         24.6, 23.1, 27.4, 26.0, 30.2, 29.5};
+        const std::vector<double> params = {0.5, 0.3, 1.2};
+        ARIMAX m;
+        m.set_include_intercept(true);
+        m.set_ar_order_p(1);
+        m.set_diff_order_d(1);
+        m.set_ma_order_q(0);
+        m.set_x_order_b(0);
+        m.set_time_series(make_daily(raw));
+        m.set_use_default_training_steps(false);
+        m.set_training_time_steps(static_cast<int>(raw.size()));
+        m.set_parameter_values(params);
+
+        CHECK_TRUE(throws_type<std::out_of_range>([&] { m.predict_components(params, -1, -1); }));
+        CHECK_TRUE(throws_type<std::out_of_range>([&] { m.predict(-1); }));
+        CHECK_TRUE(throws_type<std::out_of_range>([&] { m.generate_random_series(0); }));
+        CHECK_TRUE(throws_type<std::out_of_range>([&] { m.generate_random_series(-1); }));
+
+        int short_steps = m.training_time_steps() - 5;
+        auto exp_y = m.predict_components(params, 0, 4242).y;
+        auto gen = m.generate_random_series(short_steps, 4242);
+        CHECK_EQ(gen.count(), short_steps);
+        for (int i = 0; i < short_steps; ++i)
+            CHECK_NEAR(gen[i].value(), exp_y[static_cast<std::size_t>(i)], 0.0);
+    }
+}
+
+void test_generation_v201() {
+    // Bit-for-bit C# MersenneTwister golden from TimeSeriesArimaxGenerationTests.cs @ 0d478ef.
+    const DateTime start(2005, 6, 7);
+    const std::vector<double> model_scale_golden = {
+        2.2620632327954455, -0.6690412732355178, 2.2364682873083486,
+        2.718481409956337,  -3.097232432613497,  1.0828631290683435,
+        3.8879909176213205, 0.179815385903625};
+
+    // Transform::None, d=0 golden.
+    {
+        ARIMAX m(make_daily({10.0, 12, 15, 19, 24, 30, 37, 45}, start));
+        m.set_include_intercept(true);
+        m.set_ar_order_p(1);
+        m.set_diff_order_d(0);
+        m.set_ma_order_q(1);
+        m.set_x_order_b(0);
+        m.set_transform_type(Transform::None);
+        m.set_covariate_extension(ARIMAX::CovariateExtensionMethod::None);
+        m.set_covariates({make_daily({2.0, -1, 0.5, 3, -2, 1.5, 4, -0.5}, start)});
+        m.set_parameter_values({0.25, 1.1, 0.3, -0.2, 0.75});
+
+        auto g = m.generate_random_values(8, 24682);
+        CHECK_EQ(g.size(), model_scale_golden.size());
+        for (std::size_t i = 0; i < model_scale_golden.size(); ++i)
+            CHECK_NEAR(g[i], model_scale_golden[i], 1e-12);
+    }
+
+    // YeoJohnson d=1 date-aligned model-scale recurrence + single inverse transform.
+    {
+        const double lambda = 0.6;
+        std::vector<double> t_data = {2, 3, 4, 5, 6};
+        std::vector<double> raw_data(t_data.size());
+        for (std::size_t i = 0; i < t_data.size(); ++i)
+            raw_data[i] = YeoJohnson::inverse_transform(t_data[i], lambda);
+        ARIMAX m(make_daily(raw_data, start));
+        m.set_include_intercept(true);
+        m.set_ar_order_p(1);
+        m.set_diff_order_d(1);
+        m.set_ma_order_q(1);
+        m.set_x_order_b(0);
+        m.set_transform_type(Transform::YeoJohnson);
+        m.set_covariate_extension(ARIMAX::CovariateExtensionMethod::None);
+        m.set_covariates({make_daily({99.0, 2, -1, 0.5, 3, -2, 1.5, 4.0}, start)});
+        m.set_transform_parameters(lambda, std::numeric_limits<double>::quiet_NaN());
+        m.set_parameter_values({0.25, 1.1, 0.3, -0.2, 0.75});
+
+        std::vector<double> exp_t(8);
+        exp_t[0] = t_data[0];
+        for (std::size_t i = 1; i < exp_t.size(); ++i)
+            exp_t[i] = exp_t[i - 1] + model_scale_golden[i - 1];
+        auto g = m.generate_random_values(8, 24682);
+        for (std::size_t i = 0; i < exp_t.size(); ++i)
+            CHECK_NEAR(g[i], YeoJohnson::inverse_transform(exp_t[i], lambda), 1e-12);
+    }
+
+    // Log generation: deterministic components remain additive on log model scale (no double-transform).
+    {
+        std::vector<double> cov_vals = {-2, 1, 3, -1, 0.5, 4, -3, 2};
+        auto build_comp = [&]() {
+            ARIMAX m(make_daily(std::vector<double>(8, 10.0), start));
+            m.set_include_intercept(true);
+            m.set_trend_type(ARIMAX::Trend::Linear);
+            m.set_include_seasonality(true);
+            m.set_ar_order_p(0);
+            m.set_diff_order_d(0);
+            m.set_ma_order_q(0);
+            m.set_x_order_b(0);
+            m.set_transform_type(Transform::Logarithmic);
+            m.set_covariate_extension(ARIMAX::CovariateExtensionMethod::None);
+            m.set_covariates({make_daily(cov_vals, start)});
+            return m;
+        };
+        ARIMAX base = build_comp();
+        ARIMAX shifted = build_comp();
+        base.set_parameter_values({0.0, 0.0, 0.0, 0.0, 0.0, 0.4});
+        shifted.set_parameter_values({0.2, 0.03, 0.15, -0.08, 0.1, 0.4});
+        auto vb = base.generate_random_values(8, 24683);
+        auto vs = shifted.generate_random_values(8, 24683);
+        for (int t = 0; t < 8; ++t) {
+            double angle = 2.0 * corehydro::numerics::kPi * t / shifted.seasonal_period();
+            double expected_shift = 0.2 + 0.03 * t + 0.15 * std::sin(angle) -
+                                    0.08 * std::cos(angle) + 0.1 * cov_vals[static_cast<std::size_t>(t)];
+            CHECK_NEAR(std::log(vs[static_cast<std::size_t>(t)]) -
+                           std::log(vb[static_cast<std::size_t>(t)]),
+                       expected_shift, 1e-12);
+        }
+    }
+
+    // Observed vs zero anchors (d=1) and sample_size <= d (d=2).
+    {
+        TimeSeries cov = make_daily({1.0, 2, 3, 4, 5, 6, 7, 8}, start);
+        ARIMAX att(make_daily({5.0, 6, 7, 8, 9}, start));
+        att.set_ar_order_p(0);
+        att.set_diff_order_d(1);
+        att.set_covariate_extension(ARIMAX::CovariateExtensionMethod::None);
+        att.set_covariates({cov});
+        att.set_parameter_values({0.25, 1.1, 0.75});
+
+        ARIMAX unatt;
+        unatt.set_ar_order_p(0);
+        unatt.set_diff_order_d(1);
+        unatt.set_covariate_extension(ARIMAX::CovariateExtensionMethod::None);
+        unatt.set_covariates({cov});
+        unatt.set_parameter_values({0.25, 1.1, 0.75});
+
+        auto ga = att.generate_random_values(8, 24684);
+        auto gu = unatt.generate_random_values(8, 24684);
+        for (std::size_t i = 0; i < 8; ++i) CHECK_NEAR(ga[i] - gu[i], 5.0, 1e-12);
+
+        ARIMAX d2_att(make_daily({7.0, 9.0, 12.0}, start));
+        d2_att.set_ar_order_p(0);
+        d2_att.set_diff_order_d(2);
+        ARIMAX d2_unatt;
+        d2_unatt.set_ar_order_p(0);
+        d2_unatt.set_diff_order_d(2);
+        auto r_att = d2_att.generate_random_values(2, 24685);
+        auto r_unatt = d2_unatt.generate_random_values(2, 24685);
+        CHECK_NEAR(r_att[0], 7.0, 0.0);
+        CHECK_NEAR(r_att[1], 9.0, 0.0);
+        CHECK_NEAR(r_unatt[0], 0.0, 0.0);
+        CHECK_NEAR(r_unatt[1], 0.0, 0.0);
+    }
+
+    // Explicit covariates matched by exact response date even when ordinate order is reversed;
+    // missing required timestamp throws with message naming raw response index.
+    {
+        TimeSeries resp = make_daily(std::vector<double>(8, 10.0), start);
+        TimeSeries cfg = make_daily({2.0, -1, 0.5, 3, -2, 1.5, 4, -0.5}, start);
+        TimeSeries ord = make_daily({3.0, 1, 4, 1.5, -2, 5, 0.25, 2}, start);
+        TimeSeries rev(ord.time_interval());
+        for (int i = ord.count() - 1; i >= 0; --i) rev.add(ord[i].clone());
+
+        ARIMAX m(resp);
+        m.set_ar_order_p(0);
+        m.set_diff_order_d(0);
+        m.set_covariate_extension(ARIMAX::CovariateExtensionMethod::None);
+        m.set_covariates({cfg});
+        m.set_parameter_values({0.25, 1.1, 0.75});
+
+        auto go = m.generate_random_values(8, 24686, std::vector<TimeSeries>{ord});
+        auto gr = m.generate_random_values(8, 24686, std::vector<TimeSeries>{rev});
+        CHECK_TRUE(go == gr);
+
+        TimeSeries bad_cov = make_daily({1.0, 2, 3, 4, 5, 6}, start);
+        bad_cov[2].set_index(start.add_days(20));
+        ARIMAX mb(make_daily({10.0, 11, 12, 13, 14, 15}, start));
+        mb.set_ar_order_p(0);
+        mb.set_diff_order_d(1);
+        mb.set_covariate_extension(ARIMAX::CovariateExtensionMethod::None);
+        mb.set_covariates({bad_cov});
+        mb.set_parameter_values({0.25, 1.1, 0.75});
+        CHECK_THROWS_MSG(mb.generate_random_values(6, 24687), "missing required timestamp");
+        CHECK_THROWS_MSG(mb.generate_random_values(6, 24687), "raw response index 2");
+    }
+}
+
+}  // namespace v201_arimax
+
 }  // namespace
 
 int main() {
@@ -859,6 +1637,14 @@ int main() {
     p6_covariate_extension::test_predict_extension_none_throws_when_insufficient();
     p6_covariate_extension::test_predict_extension_extends_covariates();
     p6_covariate_extension::test_generate_random_values_extension();
+
+    // v2.0.1 regressions.
+    v201_arimax::test_default_training_window_and_clone_and_covariate_reset();
+    v201_arimax::test_conditioning_order_and_jacobian_window();
+    v201_arimax::test_exact_date_alignment_and_holdout_isolation();
+    v201_arimax::test_invalid_scale_pointwise_jacobian_and_prior_metadata();
+    v201_arimax::test_prediction_reintegration_and_guards();
+    v201_arimax::test_generation_v201();
 
     return chtest::summary("arimax");
 }

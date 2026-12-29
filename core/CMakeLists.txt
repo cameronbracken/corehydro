@@ -141,6 +141,7 @@ set(BF_TESTS
   test_generalized_linear_model
   test_memory_safety_ub
   test_port_parity
+  test_bestfit_v201_foundations
 )
 
 # Sobol test takes the direction-number file as its sole argument.

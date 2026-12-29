@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Support/IUnivariateAnalysis.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Support/IUnivariateAnalysis.cs @ 0d478ef
 //
 // Capability interface for univariate distribution analyses. Sits at the base of the interface
 // diamond -- IUnivariateAnalysis -> IBayesianAnalysis -> IAnalysis (virtual) and IUnivariateAnalysis

@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Support/WeightedUnivariateAnalysis.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Support/WeightedUnivariateAnalysis.cs @ 0d478ef
 //
 // Trivial child-wrapper DTO used by CompositeAnalysis: pairs an IUnivariateAnalysis with a weight.
 // The wrapped analysis may be any IUnivariateAnalysis sibling (UnivariateAnalysis,

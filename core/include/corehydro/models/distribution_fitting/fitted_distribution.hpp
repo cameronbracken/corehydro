@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DistributionFitting/FittedDistribution.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DistributionFitting/FittedDistribution.cs @ 0d478ef
 //
 // A goodness-of-fit DTO: one fitted univariate distribution plus its AIC / BIC / RMSE metrics,
 // a fit-succeeded flag, a show-results flag, and an optional failure diagnostic. Produced by

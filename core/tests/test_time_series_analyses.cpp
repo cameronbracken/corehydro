@@ -23,7 +23,9 @@
 //     notification system in this port (the clamp/dedup logic they lean on IS ported and tested
 //     via the set/get + clamp checks).
 #include <algorithm>
+#include <cmath>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 #include "corehydro/analyses/time_series/ar_analysis.hpp"
@@ -34,21 +36,30 @@
 #include "corehydro/models/time_series/arimax.hpp"
 #include "corehydro/models/time_series/auto_regressive.hpp"
 #include "corehydro/models/time_series/moving_average.hpp"
+#include "corehydro/numerics/data/goodness_of_fit.hpp"
 #include "corehydro/numerics/data/time_series/time_series.hpp"
+#include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
+#include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
 #include "check.hpp"
 
 using corehydro::analyses::ARAnalysis;
 using corehydro::analyses::ARIMAAnalysis;
 using corehydro::analyses::ARIMAXAnalysis;
 using corehydro::analyses::MAAnalysis;
+using corehydro::estimation::PointEstimateType;
 using corehydro::models::ARIMA;
 using corehydro::models::ARIMAX;
 using corehydro::models::AutoRegressive;
 using corehydro::models::MovingAverage;
+using corehydro::numerics::data::GoodnessOfFit;
 using corehydro::numerics::data::TimeInterval;
 using corehydro::numerics::data::TimeSeries;
+using corehydro::numerics::distributions::Normal;
+using corehydro::numerics::math::optimization::ParameterSet;
 using corehydro::numerics::sampling::MersenneTwister;
+using corehydro::numerics::sampling::mcmc::MCMCResults;
 
 namespace {
 // P6 index swap: the TimeSeries container indexes by DateTime rather than by an integer offset.
@@ -378,6 +389,305 @@ void test_arimax_bayesian_config() {
     CHECK_EQ(analysis.bayesian_analysis().iterations(), 10000);
 }
 
+// =========================================================================================
+// v2.0.1: DataLogLikelihood routing for AIC/BIC + negative forecast_steps clamping
+// =========================================================================================
+
+TimeSeries short_series() {
+    std::vector<double> vals = {9.0, 11.0, 10.0, 12.0, 8.0, 10.0};
+    TimeSeries ts(TimeInterval::OneDay, kT0, t0_plus(5, TimeInterval::OneDay));
+    for (int i = 0; i < ts.count(); ++i) ts[i].set_value(vals[static_cast<std::size_t>(i)]);
+    return ts;
+}
+
+class CountingAutoRegressive : public AutoRegressive {
+   public:
+    CountingAutoRegressive(const TimeSeries& series, double fixed_data_ll)
+        : AutoRegressive(series, /*order=*/0, /*include_intercept=*/true),
+          fixed_data_ll_(fixed_data_ll) {}
+
+    mutable int data_calls = 0;
+    mutable int prior_calls = 0;
+    mutable int posterior_calls = 0;
+    mutable std::vector<double> last_data_params;
+
+    double data_log_likelihood(std::vector<double>& parameters) const override {
+        ++data_calls;
+        last_data_params = parameters;
+        return fixed_data_ll_;
+    }
+    double prior_log_likelihood(std::vector<double>& /*parameters*/) const override {
+        ++prior_calls;
+        return 7.0;
+    }
+    double log_likelihood(std::vector<double>& /*parameters*/) const override {
+        ++posterior_calls;
+        return fixed_data_ll_ + 7.0;
+    }
+
+   private:
+    double fixed_data_ll_;
+};
+
+// Mirrors C# AnalysisInformationCriteriaRoutingTests.TimeSeriesCriteria_UseOneDataLikelihoodCallAtMap.
+void test_ar_criteria_routing_counting_probe() {
+    constexpr double kDataLl = -12.5;
+    std::vector<double> map_values = {10.0, 1.5};
+    auto probe = std::make_unique<CountingAutoRegressive>(short_series(), kDataLl);
+    probe->set_default_parameters();
+    CountingAutoRegressive* raw = probe.get();
+
+    ARAnalysis analysis(std::move(probe));
+    analysis.bayesian_analysis().set_point_estimator(PointEstimateType::PosteriorMean);
+    analysis.bayesian_analysis().set_output_length(6);
+
+    std::vector<ParameterSet> draws = {
+        ParameterSet({9.2, 1.2}, -20.0),  ParameterSet({9.6, 1.3}, -19.5),
+        ParameterSet({9.9, 1.4}, -19.0),  ParameterSet({10.1, 1.6}, -19.0),
+        ParameterSet({10.4, 1.7}, -19.5), ParameterSet({10.8, 1.8}, -20.0),
+    };
+    analysis.bayesian_analysis().set_custom_mcmc_results(
+        MCMCResults(ParameterSet(map_values, kDataLl + 7.0), draws, 0.1),
+        /*skip_information_criteria=*/true);
+
+    analysis.create_uncertainty_analysis_results();
+
+    CHECK_EQ(raw->data_calls, 1);
+    CHECK_EQ(raw->prior_calls, 0);
+    CHECK_EQ(raw->posterior_calls, 0);
+    CHECK_EQ(raw->last_data_params.size(), map_values.size());
+    CHECK_NEAR(raw->last_data_params[0], map_values[0], 1e-12);
+    CHECK_NEAR(raw->last_data_params[1], map_values[1], 1e-12);
+
+    const auto* res = analysis.analysis_results();
+    CHECK_TRUE(res != nullptr);
+    int k = raw->number_of_parameters();
+    int n = raw->time_series().count();
+    CHECK_NEAR(res->aic, -2.0 * kDataLl + 2.0 * k, 1e-12);
+    CHECK_NEAR(res->bic, -2.0 * kDataLl + k * std::log(static_cast<double>(n)), 1e-12);
+}
+
+// Verifies all four time-series analyses (AR, MA, ARIMA, ARIMAX) use data_log_likelihood at MAP
+// even when an informative prior makes log_likelihood(MAP) != data_log_likelihood(MAP).
+void test_all_four_ic_use_data_log_likelihood() {
+    auto build_draws = [](const std::vector<double>& map) {
+        std::vector<ParameterSet> draws;
+        for (int i = -2; i <= 3; ++i) {
+            std::vector<double> p = map;
+            p[0] += 0.05 * static_cast<double>(i);
+            draws.emplace_back(std::move(p), -10.0);
+        }
+        return draws;
+    };
+
+    // AR(1)
+    {
+        auto model = make_ar_model(1);
+        model->set_use_default_flat_priors(false);
+        model->parameters()[0].set_prior_distribution(std::make_unique<Normal>(5000.0, 100.0));
+        std::vector<double> map = {5000.0, 0.5, 500.0};
+        double data_ll = model->data_log_likelihood(map);
+        double full_ll = model->log_likelihood(map);
+        CHECK_TRUE(std::fabs(full_ll - data_ll) > 1e-3);
+
+        ARAnalysis analysis(std::move(model));
+        analysis.bayesian_analysis().set_output_length(6);
+        analysis.bayesian_analysis().set_custom_mcmc_results(
+            MCMCResults(ParameterSet(map, full_ll), build_draws(map), 0.1), true);
+        analysis.create_uncertainty_analysis_results();
+
+        const auto* res = analysis.analysis_results();
+        CHECK_TRUE(res != nullptr);
+        int k = analysis.auto_regressive().number_of_parameters();
+        int n = analysis.auto_regressive().time_series().count();
+        CHECK_NEAR(res->aic, GoodnessOfFit::aic(k, data_ll), 1e-10);
+        CHECK_NEAR(res->bic, GoodnessOfFit::bic(n, k, data_ll), 1e-10);
+        CHECK_TRUE(std::fabs(res->aic - GoodnessOfFit::aic(k, full_ll)) > 1e-3);
+    }
+
+    // MA(1)
+    {
+        auto model = make_ma_model(1);
+        model->set_use_default_flat_priors(false);
+        model->parameters()[0].set_prior_distribution(std::make_unique<Normal>(5000.0, 100.0));
+        std::vector<double> map = {5000.0, 0.4, 500.0};
+        double data_ll = model->data_log_likelihood(map);
+        double full_ll = model->log_likelihood(map);
+        CHECK_TRUE(std::fabs(full_ll - data_ll) > 1e-3);
+
+        MAAnalysis analysis(std::move(model));
+        analysis.bayesian_analysis().set_output_length(6);
+        analysis.bayesian_analysis().set_custom_mcmc_results(
+            MCMCResults(ParameterSet(map, full_ll), build_draws(map), 0.1), true);
+        analysis.create_uncertainty_analysis_results();
+
+        const auto* res = analysis.analysis_results();
+        CHECK_TRUE(res != nullptr);
+        int k = analysis.moving_average().number_of_parameters();
+        int n = analysis.moving_average().time_series().count();
+        CHECK_NEAR(res->aic, GoodnessOfFit::aic(k, data_ll), 1e-10);
+        CHECK_NEAR(res->bic, GoodnessOfFit::bic(n, k, data_ll), 1e-10);
+        CHECK_TRUE(std::fabs(res->aic - GoodnessOfFit::aic(k, full_ll)) > 1e-3);
+    }
+
+    // ARIMA(1,0,1)
+    {
+        auto model = make_arima_model(1, 0, 1);
+        model->set_use_default_flat_priors(false);
+        model->parameters()[0].set_prior_distribution(std::make_unique<Normal>(5000.0, 100.0));
+        std::vector<double> map = {5000.0, 0.5, 0.3, 500.0};
+        double data_ll = model->data_log_likelihood(map);
+        double full_ll = model->log_likelihood(map);
+        CHECK_TRUE(std::fabs(full_ll - data_ll) > 1e-3);
+
+        ARIMAAnalysis analysis(std::move(model));
+        analysis.bayesian_analysis().set_output_length(6);
+        analysis.bayesian_analysis().set_custom_mcmc_results(
+            MCMCResults(ParameterSet(map, full_ll), build_draws(map), 0.1), true);
+        analysis.create_uncertainty_analysis_results();
+
+        const auto* res = analysis.analysis_results();
+        CHECK_TRUE(res != nullptr);
+        int k = analysis.arima().number_of_parameters();
+        int n = analysis.arima().time_series().count();
+        CHECK_NEAR(res->aic, GoodnessOfFit::aic(k, data_ll), 1e-10);
+        CHECK_NEAR(res->bic, GoodnessOfFit::bic(n, k, data_ll), 1e-10);
+        CHECK_TRUE(std::fabs(res->aic - GoodnessOfFit::aic(k, full_ll)) > 1e-3);
+    }
+
+    // ARIMAX (uses training_time_steps as BIC n)
+    {
+        auto model = make_arimax_model();
+        model->set_use_default_flat_priors(false);
+        model->parameters()[0].set_prior_distribution(std::make_unique<Normal>(5000.0, 100.0));
+        std::vector<double> map;
+        for (const auto& p : model->parameters()) map.push_back(p.value());
+        map[0] = 5000.0;
+        double data_ll = model->data_log_likelihood(map);
+        double full_ll = model->log_likelihood(map);
+        CHECK_TRUE(std::fabs(full_ll - data_ll) > 1e-3);
+
+        ARIMAXAnalysis analysis(std::move(model));
+        analysis.bayesian_analysis().set_output_length(6);
+        analysis.bayesian_analysis().set_custom_mcmc_results(
+            MCMCResults(ParameterSet(map, full_ll), build_draws(map), 0.1), true);
+        analysis.create_uncertainty_analysis_results();
+
+        const auto* res = analysis.analysis_results();
+        CHECK_TRUE(res != nullptr);
+        int k = analysis.arimax().number_of_parameters();
+        int n_train = analysis.arimax().training_time_steps();
+        CHECK_NEAR(res->aic, GoodnessOfFit::aic(k, data_ll), 1e-10);
+        CHECK_NEAR(res->bic, GoodnessOfFit::bic(n_train, k, data_ll), 1e-10);
+        CHECK_TRUE(std::fabs(res->aic - GoodnessOfFit::aic(k, full_ll)) > 1e-3);
+    }
+}
+
+// Verifies v2.0.1 negative forecastStepsForPredict clamping and trimming to leading n values
+// across ARAnalysis, MAAnalysis, ARIMAAnalysis, and ARIMAXAnalysis when injected state has
+// training_time_steps > time_series.count() + forecasting_time_steps.
+void test_all_four_clamp_negative_forecast_steps_and_trim() {
+    auto build_draws = [](const std::vector<double>& map) {
+        std::vector<ParameterSet> draws;
+        for (int i = 0; i < 6; ++i) {
+            std::vector<double> p = map;
+            p[0] += 0.01 * static_cast<double>(i);
+            draws.emplace_back(std::move(p), -10.0);
+        }
+        return draws;
+    };
+
+    const int n_expected = short_series().count();  // 6, with forecasting_time_steps = 0
+
+    // ARAnalysis: training = 9 > data_length = 6 => forecastStepsForPredict = -3
+    {
+        auto model = std::make_unique<AutoRegressive>(short_series(), 1);
+        model->set_use_default_training_steps(false);
+        model->set_training_time_steps(9);
+        std::vector<double> map = {10.0, 0.3, 1.0};
+        CHECK_THROWS(model->predict_components(map, -3));
+
+        ARAnalysis analysis(std::move(model));
+        analysis.bayesian_analysis().set_output_length(6);
+        analysis.bayesian_analysis().set_custom_mcmc_results(
+            MCMCResults(ParameterSet(map, -10.0), build_draws(map), 0.1), true);
+        analysis.create_uncertainty_analysis_results();
+
+        const auto* res = analysis.analysis_results();
+        CHECK_TRUE(res != nullptr);
+        CHECK_EQ(res->mode_curve.size(), static_cast<std::size_t>(n_expected));
+        CHECK_EQ(res->mean_curve.size(), static_cast<std::size_t>(n_expected));
+        CHECK_EQ(res->confidence_intervals.size(), static_cast<std::size_t>(n_expected));
+    }
+
+    // MAAnalysis: training = 9 > data_length = 6 => forecastStepsForPredict = -3
+    {
+        auto model = std::make_unique<MovingAverage>(short_series(), 1);
+        model->set_use_default_training_steps(false);
+        model->set_training_time_steps(9);
+        std::vector<double> map = {10.0, 0.3, 1.0};
+        CHECK_THROWS(model->predict_components(map, -3));
+
+        MAAnalysis analysis(std::move(model));
+        analysis.bayesian_analysis().set_output_length(6);
+        analysis.bayesian_analysis().set_custom_mcmc_results(
+            MCMCResults(ParameterSet(map, -10.0), build_draws(map), 0.1), true);
+        analysis.create_uncertainty_analysis_results();
+
+        const auto* res = analysis.analysis_results();
+        CHECK_TRUE(res != nullptr);
+        CHECK_EQ(res->mode_curve.size(), static_cast<std::size_t>(n_expected));
+        CHECK_EQ(res->mean_curve.size(), static_cast<std::size_t>(n_expected));
+        CHECK_EQ(res->confidence_intervals.size(), static_cast<std::size_t>(n_expected));
+    }
+
+    // ARIMAAnalysis (d=0): training = 9 > data_length = 6 => forecastStepsForPredict = -3
+    {
+        auto model = std::make_unique<ARIMA>(short_series(), 1, 0, 1);
+        model->set_use_default_training_steps(false);
+        model->set_training_time_steps(9);
+        std::vector<double> map = {10.0, 0.3, 0.2, 1.0};
+        CHECK_THROWS(model->predict_components(map, -3));
+
+        ARIMAAnalysis analysis(std::move(model));
+        analysis.bayesian_analysis().set_output_length(6);
+        analysis.bayesian_analysis().set_custom_mcmc_results(
+            MCMCResults(ParameterSet(map, -10.0), build_draws(map), 0.1), true);
+        analysis.create_uncertainty_analysis_results();
+
+        const auto* res = analysis.analysis_results();
+        CHECK_TRUE(res != nullptr);
+        CHECK_EQ(res->mode_curve.size(), static_cast<std::size_t>(n_expected));
+        CHECK_EQ(res->mean_curve.size(), static_cast<std::size_t>(n_expected));
+        CHECK_EQ(res->confidence_intervals.size(), static_cast<std::size_t>(n_expected));
+    }
+
+    // ARIMAXAnalysis (d=0): training = 9 > data_length = 6 => forecastStepsForPredict = -3
+    {
+        auto model = std::make_unique<ARIMAX>(short_series());
+        model->set_ar_order_p(1);
+        model->set_diff_order_d(0);
+        model->set_ma_order_q(0);
+        model->set_use_default_training_steps(false);
+        model->set_training_time_steps(9);
+        std::vector<double> map;
+        for (const auto& p : model->parameters()) map.push_back(p.value());
+        CHECK_THROWS(model->predict_components(map, -3));
+
+        ARIMAXAnalysis analysis(std::move(model));
+        analysis.bayesian_analysis().set_output_length(6);
+        analysis.bayesian_analysis().set_custom_mcmc_results(
+            MCMCResults(ParameterSet(map, -10.0), build_draws(map), 0.1), true);
+        analysis.create_uncertainty_analysis_results();
+
+        const auto* res = analysis.analysis_results();
+        CHECK_TRUE(res != nullptr);
+        CHECK_EQ(res->mode_curve.size(), static_cast<std::size_t>(n_expected));
+        CHECK_EQ(res->mean_curve.size(), static_cast<std::size_t>(n_expected));
+        CHECK_EQ(res->confidence_intervals.size(), static_cast<std::size_t>(n_expected));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -424,6 +734,11 @@ int main() {
     test_arimax_clear_results();
     test_arimax_model_orders();
     test_arimax_bayesian_config();
+
+    // v2.0.1 contracts
+    test_ar_criteria_routing_counting_probe();
+    test_all_four_ic_use_data_log_likelihood();
+    test_all_four_clamp_negative_forecast_steps_and_trim();
 
     return chtest::summary("time_series_analyses");
 }

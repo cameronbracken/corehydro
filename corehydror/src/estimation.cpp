@@ -217,12 +217,10 @@ double ch_estimation_bic_(std::string target, std::string model_json, doubles da
     std::string construct =
         "{\"model\":" + model_json + ",\"optimizer\":" + json_string(optimizer) + "}";
     est::support::FitResult r = est::support::run_fit(target, construct, data);
-    // The live rebuild stays: `n` is only known at assertion-dispatch time. `MaximumLikelihood::
-    // get_bic(n)` (maximum_likelihood.hpp:448-453) IS this call -- GoodnessOfFit::bic(n,
-    // number_of_parameters(), maximum_log_likelihood()) -- so evaluating it off the runner's
-    // FitResult is the same function on the same arguments, not a re-derivation.
+    // At BestFit v2.0.1 both MaximumLikelihood::get_bic(n) and MaximumAPosteriori::get_bic(n)
+    // evaluate GoodnessOfFit::bic(n, number_of_parameters(), data_log_likelihood).
     return corehydro::numerics::data::GoodnessOfFit::bic(n, static_cast<int>(r.parameters.size()),
-                                                         r.log_likelihood);
+                                                         r.data_log_likelihood);
 }
 
 // --- BayesianAnalysis (Task T12) -----------------------------------------------------------

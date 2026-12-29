@@ -19,6 +19,15 @@ namespace corehydro::numerics::distributions::distribution_numerics {
 
 using Constraints = std::tuple<std::vector<double>, std::vector<double>, std::vector<double>>;
 
+// Typed subclass of std::out_of_range for sample-validation errors (mirrors C#
+// ArgumentOutOfRangeException(..., "sample") / ArgumentException(..., "sample") so BestFit's
+// TryGetDefaultParameterConstraints can distinguish sample-domain rejections from unrelated
+// runtime errors without breaking any caller that catches std::out_of_range).
+class SampleValidationError : public std::out_of_range {
+   public:
+    using std::out_of_range::out_of_range;
+};
+
 inline bool finite(double value) { return std::isfinite(value); }
 
 template <class Legacy, class Fallback>
@@ -115,14 +124,14 @@ inline void validate_confidence_inputs(int sample_size, const std::vector<double
 inline void validate_sample(const std::vector<double>& sample, int minimum_count = 2,
                             bool positive = false) {
     if (sample.size() < static_cast<std::size_t>(minimum_count))
-        throw std::out_of_range("insufficient observations to initialize the distribution");
+        throw SampleValidationError("insufficient observations to initialize the distribution");
     bool distinct = false;
     for (double value : sample) {
         if (!finite(value) || (positive && value <= 0.0))
-            throw std::out_of_range("observations do not satisfy the initialization domain");
+            throw SampleValidationError("observations do not satisfy the initialization domain");
         distinct = distinct || value != sample.front();
     }
-    if (!distinct) throw std::out_of_range("a constant sample cannot initialize a positive scale");
+    if (!distinct) throw SampleValidationError("a constant sample cannot initialize a positive scale");
 }
 
 inline math::linalg::Matrix2D quantile_gradient_matrix(

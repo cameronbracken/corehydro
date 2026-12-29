@@ -1,4 +1,4 @@
-// ported from: Analyses/Univariate/UnivariateAnalysis.cs @ fc28c0c
+// ported from: Analyses/Univariate/UnivariateAnalysis.cs @ 0d478ef
 //
 // The first concrete Analyses-layer port (A5): a Bayesian MCMC frequency-curve analysis over a
 // univariate distribution model. It drives a BayesianAnalysis (Phase 4) over the model, then
@@ -57,6 +57,7 @@
 #include <vector>
 
 #include "corehydro/analyses/support/analysis_base.hpp"
+#include "corehydro/analyses/support/goodness_of_fit_guards.hpp"
 #include "corehydro/analyses/support/i_univariate_analysis.hpp"
 #include "corehydro/estimation/bayesian_analysis.hpp"
 #include "corehydro/models/univariate_distribution/univariate_distribution_model.hpp"
@@ -296,24 +297,39 @@ class UnivariateAnalysis : public AnalysisBase, public IUnivariateAnalysis {
             model.set_parameter_values(results.map.values);
         }
 
-        // Mode curve on the non-exceedance grid (C# 630-632; deviation 1).
+        // Mode curve on the non-exceedance grid (C# 667-669; deviation 1).
         analysis_results_->mode_curve.assign(probability_ordinates_.count(), 0.0);
         for (std::size_t i = 0; i < probability_ordinates_.count(); ++i) {
             analysis_results_->mode_curve[i] =
                 model.distribution().inverse_cdf(1.0 - probability_ordinates_[i]);
         }
 
-        // Information criteria at the MAP estimate (C# 640-645).
-        std::vector<double> map_values = results.map.values;  // log_likelihood takes a mutable ref
-        double log_l = model.log_likelihood(map_values);
+        // Retain posterior uncertainty while refreshing the chronology's selected point estimate.
+        // A time index moved past the record changes the curve's extent; the chronology reprocess
+        // rebuilds the intervals, so the old ones are not paired with it.
+        if (model.is_nonstationary() && chronology_analysis_results_.has_value()) {
+            std::vector<double> chronology_mode = model.get_nonstationary_return_level();
+            if (chronology_analysis_results_->mean_curve.size() == chronology_mode.size() &&
+                chronology_analysis_results_->confidence_intervals.size() ==
+                    chronology_mode.size()) {
+                chronology_parent_ = model.distribution().clone();
+                chronology_analysis_results_->parent_distribution = chronology_parent_.get();
+                chronology_analysis_results_->mode_curve = std::move(chronology_mode);
+            }
+        }
+
+        // AIC/BIC use the data likelihood at MAP and are comparable with MLE
+        // criteria only when all active priors are flat.
+        std::vector<double> map_values = results.map.values;
+        double log_l = model.data_log_likelihood(map_values);
         int k = model.number_of_parameters();
         int n = model.data_frame().total_record_length();
         double aic = GoodnessOfFit::aic(k, log_l);
         double bic = GoodnessOfFit::bic(n, k, log_l);
         double dic = bayesian_analysis_.dic();
 
-        // RMSE over Exact + Uncertain + Interval data (C# 648-654). The three-arg overload
-        // (observed, plotting-position complements, model) matches the C# call site.
+        // RMSE over Exact + Uncertain + Interval data. Undefined (NaN) when residual
+        // degrees of freedom are not positive.
         const corehydro::models::DataFrame& df = model.data_frame();
         std::vector<double> values = df.exact_series().values_to_list();
         {
@@ -330,7 +346,7 @@ class UnivariateAnalysis : public AnalysisBase, public IUnivariateAnalysis {
             probs.push_back(df.uncertain_series()[i].plotting_position_complement());
         for (std::size_t i = 0; i < df.interval_series().count(); ++i)
             probs.push_back(df.interval_series()[i].plotting_position_complement());
-        double rmse = GoodnessOfFit::rmse(values, probs, model.distribution());
+        double rmse = GoodnessOfFitGuards::rmse_or_nan(values, probs, model.distribution());
 
         analysis_results_->aic = aic;
         analysis_results_->bic = bic;
@@ -338,9 +354,10 @@ class UnivariateAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         analysis_results_->rmse = rmse;
     }
 
-    // C# `CreateChronologyResultsAsync` (C# 729), synchronous. NONSTATIONARY ONLY: builds the
+    // C# `CreateChronologyResultsAsync` (C# 780), synchronous. NONSTATIONARY ONLY: builds the
     // time-varying return-level mode curve, then the posterior mean + credible band at each time
-    // step via percentiles at a = (1 - CredibleIntervalWidth) / 2.
+    // step via percentiles at a = (1 - CredibleIntervalWidth) / 2, assigning the completed object
+    // atomically once complete.
     void create_chronology_results() {
         chronology_analysis_results_.reset();
         chronology_parent_.reset();
@@ -352,17 +369,17 @@ class UnivariateAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         const auto& results = *bayesian_analysis_.results();
         UnivariateDistributionModel& model = *univariate_distribution_;
 
-        // Set the point estimator (C# 742-749).
+        // Set the point estimator (C# 793-800).
         if (bayesian_analysis_.point_estimator() == PointEstimateType::PosteriorMean) {
             model.set_parameter_values(results.posterior_mean.values);
         } else {
             model.set_parameter_values(results.map.values);
         }
 
+        // Build locally and assign atomically once complete (C# 804-834).
+        std::unique_ptr<UnivariateDistributionBase> new_parent = model.distribution().clone();
         UncertaintyAnalysisResults chrono;
-        // Own the parent clone (deviation 5).
-        chronology_parent_ = model.distribution().clone();
-        chrono.parent_distribution = chronology_parent_.get();
+        chrono.parent_distribution = new_parent.get();
         chrono.mode_curve = model.get_nonstationary_return_level();
 
         int realz = bayesian_analysis_.output_length();
@@ -391,6 +408,8 @@ class UnivariateAnalysis : public AnalysisBase, public IUnivariateAnalysis {
 
         chrono.mean_curve = std::move(mean);
         chrono.confidence_intervals = std::move(ci);
+        chronology_parent_ = std::move(new_parent);
+        chrono.parent_distribution = chronology_parent_.get();
         chronology_analysis_results_ = std::move(chrono);
     }
 

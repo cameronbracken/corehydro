@@ -1251,9 +1251,9 @@ int main() {
             t.moment_conditions = moments3;
             sup::CallbackResult r = sup::run_callback("gmm", "fit", options, t);
 
-            // v2.2.0 preserves the finite incumbent when the final BFGS weighting update cannot
-            // satisfy the safeguarded line search, and reports that termination distinctly.
-            CHECK_EQ(r.status, std::string("LineSearchFailed"));
+            // BestFit v2.0.1 scale-relative parameter convergence exits cleanly at iteration 17
+            // with OptimizationStatus::Success (previously ran to iteration 19 and LineSearchFailed).
+            CHECK_EQ(r.status, std::string("Success"));
             CHECK_EQ(named(r, "number_of_moment_conditions"), 3.0);
             CHECK_EQ(named(r, "number_of_parameters"), 2.0);
             CHECK_EQ(named(r, "degree_of_freedom"), 1.0);
@@ -1265,29 +1265,25 @@ int main() {
             CHECK_TRUE(std::abs(named(r, "parameter[0]") - mean_hat) > 1e-3);
             CHECK_TRUE(named(r, "standard_error[0]") > 0.0);
             CHECK_TRUE(named(r, "standard_error[1]") > 0.0);
-            // THE property this case exists for: a non-zero degrees of freedom takes
-            // post_process() down its chi-squared branch instead of writing the structural NaN, so
-            // the p-value is a real probability. J ITSELF IS STILL NOT ASSERTED, and this is worth
-            // being explicit about, because over-identifying is often assumed to fix it and does
-            // not: V = S - D(D'S^-1 D)^-1 D' has rank exactly q - p for ANY q and p, so it is
-            // singular here too -- the rank only moves from 0 to 1 -- and inverting it amplifies
-            // the optimizer's convergence tolerance rather than anything about the data. Measured
-            // on THIS fit, the real C# library returns J = 214.59 with a p-value of 0 while this
-            // core returns J = -129.46 with a p-value of 1, from parameters that agree to 2e-11.
-            // So what is pinned is that the branch was TAKEN, not what it produced.
+            // BestFit v2.0.1 computes Hansen's J = n * g' W g directly from the completed weighting
+            // matrix (no singular V^-1 inversion), so J >= 0 and j_stat_pval is in [0, 1].
+            CHECK_TRUE(std::isfinite(named(r, "j_stat")) && named(r, "j_stat") >= 0.0);
             CHECK_TRUE(!std::isnan(named(r, "j_stat_pval")));
             CHECK_TRUE(named(r, "j_stat_pval") >= 0.0 && named(r, "j_stat_pval") <= 1.0);
 
-            // And OneStep is refused for an over-identified problem, by the ported estimator's own
-            // validation, with its own message -- the one strategy/identification combination the
-            // just-identified cases above can never reach.
-            CHECK_THROWS_MSG(
-                sup::run_callback("gmm", "fit",
-                                  R"({"initial": [5.0, 0.5], "lower": [0.0, 0.001],
-                                      "upper": [10.0, 10.0], "sample_size": 8,
-                                      "strategy": "OneStep"})",
-                                  t),
-                "over-identified, so you cannot use the one-step estimation method");
+            // BestFit v2.0.1 allows OneStep on over-identified problems, leaving Hansen's J and
+            // its p-value as NaN because the identity weighting matrix is not efficient.
+            {
+                sup::CallbackResult r_one = sup::run_callback(
+                    "gmm", "fit",
+                    R"({"initial": [5.0, 0.5], "lower": [0.0, 0.001],
+                        "upper": [10.0, 10.0], "sample_size": 8,
+                        "strategy": "OneStep"})",
+                    t);
+                CHECK_EQ(named(r_one, "gmm_iterations"), 1.0);
+                CHECK_TRUE(std::isnan(named(r_one, "j_stat")));
+                CHECK_TRUE(std::isnan(named(r_one, "j_stat_pval")));
+            }
         }
 
         // A host exception inside EACH of the three delegates reaches the caller. One test per

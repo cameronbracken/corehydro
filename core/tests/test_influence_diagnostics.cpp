@@ -25,15 +25,23 @@
 //     / presentation-only, no XElement / ToString port.
 #include <climits>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "corehydro/diagnostics/influence_diagnostics.hpp"
 #include "corehydro/diagnostics/prior_influence_diagnostics.hpp"
+#include "corehydro/models/data_frame/data_frame.hpp"
 #include "corehydro/models/support/data_component.hpp"
 #include "corehydro/models/support/prior_component.hpp"
+#include "corehydro/models/univariate_distribution/mixture_model.hpp"
+#include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
+#include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
+#include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
 #include "check.hpp"
 
 using corehydro::diagnostics::InfluenceDiagnostics;
@@ -41,7 +49,14 @@ using corehydro::diagnostics::ParetoKCategory;
 using corehydro::diagnostics::PriorInfluenceDiagnostics;
 using corehydro::models::DataComponent;
 using corehydro::models::DataComponentType;
+using corehydro::models::DataFrame;
+using corehydro::models::ExactSeries;
+using corehydro::models::MixtureModel;
 using corehydro::models::PriorComponentType;
+using corehydro::numerics::distributions::Normal;
+using corehydro::numerics::distributions::UnivariateDistributionType;
+using corehydro::numerics::math::optimization::ParameterSet;
+using corehydro::numerics::sampling::mcmc::MCMCResults;
 
 using ObservationInfluence = InfluenceDiagnostics::ObservationInfluence;
 using PriorComponentSummary = PriorInfluenceDiagnostics::PriorComponentSummary;
@@ -229,7 +244,7 @@ void test_influence_indexer() {
     CHECK_NEAR(diag[2].pareto_k(), 0.9, 1e-12);
 }
 
-// C# ParetoKCategory boundary classifications (Category property body, C# 497): the 0.5 / 0.7 /
+// C# ParetoKCategory boundary classifications (Category property body, C# 653): the 0.5 / 0.7 /
 // 1.0 edges are exact and half-open (Good < 0.5 <= OK < 0.7 <= Bad < 1.0 <= VeryBad).
 void test_influence_category_boundaries() {
     CHECK_TRUE(obs(0, 0.49).category() == ParetoKCategory::Good);
@@ -239,6 +254,120 @@ void test_influence_category_boundaries() {
     CHECK_TRUE(obs(0, 0.99).category() == ParetoKCategory::Bad);
     CHECK_TRUE(obs(0, 1.0).category() == ParetoKCategory::VeryBad);
     CHECK_TRUE(obs(0, 1.5).category() == ParetoKCategory::VeryBad);
+    CHECK_TRUE(obs(0, std::numeric_limits<double>::quiet_NaN()).category() ==
+               ParetoKCategory::VeryBad);
+    CHECK_TRUE(obs(0, std::numeric_limits<double>::infinity()).category() ==
+               ParetoKCategory::VeryBad);
+}
+
+// --- BestFit v2.0.1: sample-size Pareto-k threshold & NaN/+Inf reliability -----------------
+
+// C# InfluenceDiagnosticsParetoKLimitTests.NaNParetoK_CountsAboveEveryLimit_AndIsUnreliable.
+void test_influence_nan_pareto_k_counts_above_every_limit_and_is_unreliable() {
+    std::vector<ObservationInfluence> arr;
+    arr.reserve(200);
+    for (int i = 0; i < 200; ++i) arr.push_back(obs(i, 0.2));
+    arr[7] = obs(7, std::numeric_limits<double>::quiet_NaN());
+
+    InfluenceDiagnostics diag(arr);
+
+    CHECK_EQ(diag.count_pareto_k_above_05(), 1);
+    CHECK_EQ(diag.count_pareto_k_above_07(), 1);
+    CHECK_EQ(diag.count_pareto_k_above_10(), 1);
+    CHECK_TRUE(!diag.is_reliable());
+    CHECK_NEAR(diag.mean_pareto_k(), 0.2, 1e-12);
+    CHECK_NEAR(diag.max_pareto_k(), 0.2, 1e-12);
+    CHECK_TRUE(diag[7].category() == ParetoKCategory::VeryBad);
+}
+
+// Positive infinity counts above every limit AND propagates into mean_pareto_k / max_pareto_k.
+void test_influence_pos_inf_pareto_k_propagates_to_mean_and_max() {
+    const double inf = std::numeric_limits<double>::infinity();
+    InfluenceDiagnostics diag(std::vector<double>{0.2, inf, 0.3},
+                              std::vector<double>{-1.0, -2.0, -3.0});
+
+    CHECK_EQ(diag.count_pareto_k_above_05(), 1);
+    CHECK_EQ(diag.count_pareto_k_above_07(), 1);
+    CHECK_EQ(diag.count_pareto_k_above_10(), 1);
+    CHECK_TRUE(!diag.is_reliable());
+    CHECK_TRUE(std::isinf(diag.mean_pareto_k()) && diag.mean_pareto_k() > 0.0);
+    CHECK_TRUE(std::isinf(diag.max_pareto_k()) && diag.max_pareto_k() > 0.0);
+    CHECK_TRUE(diag[1].category() == ParetoKCategory::VeryBad);
+}
+
+// C# InfluenceDiagnosticsTests.InternalBayesianThreshold_FlagsValueBelowLegacyBoundary.
+void test_influence_sample_size_threshold_flags_below_legacy_boundary() {
+    const double diagnostic_threshold = 0.375803649418215;
+    InfluenceDiagnostics diag(std::vector<double>{0.1, 0.411627035764065},
+                              std::vector<double>{-1.0, -2.0}, std::nullopt, diagnostic_threshold);
+
+    CHECK_TRUE(diag.uses_sample_size_diagnostic_threshold());
+    CHECK_NEAR(diag.diagnostic_threshold(), diagnostic_threshold, 1e-15);
+    CHECK_TRUE(!diag.is_reliable());
+    CHECK_EQ(diag.count_pareto_k_above_05(), 0);
+    CHECK_TRUE(diag[0].category() == ParetoKCategory::Good);
+    CHECK_TRUE(diag[1].category() == ParetoKCategory::OK);
+
+    std::string summary = diag.get_reliability_summary();
+    CHECK_TRUE(summary.find("CAUTION") != std::string::npos);
+    CHECK_TRUE(summary.find("0.376") != std::string::npos);
+}
+
+// Sample-size threshold clamping (> 0.7 -> 0.7), NaN throw, GOOD and UNRELIABLE summaries.
+void test_influence_sample_size_threshold_clamp_nan_and_summaries() {
+    // NaN diagnostic_threshold throws std::invalid_argument.
+    CHECK_THROWS(InfluenceDiagnostics(std::vector<double>{0.1}, std::vector<double>{-1.0},
+                                      std::nullopt, std::numeric_limits<double>::quiet_NaN()));
+
+    // Threshold above 0.7 is clamped to 0.7.
+    InfluenceDiagnostics clamped(std::vector<double>{0.5, 0.72}, std::vector<double>{-1.0, -2.0},
+                                 std::nullopt, 0.95);
+    CHECK_NEAR(clamped.diagnostic_threshold(), 0.7, 1e-15);
+    CHECK_TRUE(!clamped.is_reliable());
+
+    // All below threshold -> GOOD with formatted threshold.
+    InfluenceDiagnostics good(std::vector<double>{0.1, 0.3}, std::vector<double>{-1.0, -2.0},
+                              std::nullopt, 0.45);
+    CHECK_TRUE(good.is_reliable());
+    std::string good_summary = good.get_reliability_summary();
+    CHECK_TRUE(good_summary.find("GOOD") != std::string::npos);
+    CHECK_TRUE(good_summary.find("0.450") != std::string::npos);
+
+    // Any k >= 1.0 -> UNRELIABLE with finite-mean wording.
+    InfluenceDiagnostics bad(std::vector<double>{0.1, 1.2}, std::vector<double>{-1.0, -2.0},
+                             std::nullopt, 0.45);
+    CHECK_TRUE(!bad.is_reliable());
+    std::string bad_summary = bad.get_reliability_summary();
+    CHECK_TRUE(bad_summary.find("UNRELIABLE") != std::string::npos);
+    CHECK_TRUE(bad_summary.find("finite-mean guarantee") != std::string::npos);
+}
+
+// C# InfluenceDiagnosticsParetoKLimitTests.GetProblematicObservations_DefaultsToInstanceLimit_AndIncludesNaN
+// and GetProblematicObservations_LegacyDiagnostics_DefaultToFixedLimit.
+void test_influence_get_problematic_defaults_to_instance_limit_and_includes_nan() {
+    const double draw_count_limit = 0.375803649418215;
+    InfluenceDiagnostics diag(
+        std::vector<double>{0.1, 0.41, std::numeric_limits<double>::quiet_NaN(), 0.8},
+        std::vector<double>{-1.0, -2.0, -3.0, -4.0}, std::nullopt, draw_count_limit);
+
+    auto default_sel = diag.get_problematic_observations();
+    auto explicit_sel = diag.get_problematic_observations(0.7);
+
+    CHECK_EQ(static_cast<int>(default_sel.size()), 3);
+    CHECK_EQ(default_sel[0].index(), 2);
+    CHECK_EQ(default_sel[1].index(), 3);
+    CHECK_EQ(default_sel[2].index(), 1);
+
+    CHECK_EQ(static_cast<int>(explicit_sel.size()), 2);
+    CHECK_EQ(explicit_sel[0].index(), 2);
+    CHECK_EQ(explicit_sel[1].index(), 3);
+
+    // Legacy diagnostics keep fixed 0.7 as parameterless default.
+    InfluenceDiagnostics legacy(std::vector<ObservationInfluence>{obs(0, 0.1), obs(1, 0.41),
+                                                                  obs(2, 0.75)});
+    auto legacy_sel = legacy.get_problematic_observations();
+    CHECK_EQ(static_cast<int>(legacy_sel.size()), 1);
+    CHECK_EQ(legacy_sel[0].index(), 2);
 }
 
 // ============================================================================================
@@ -409,6 +538,56 @@ void test_prior_component_summary_cv_zero_mean() {
     CHECK_NEAR(summary.coefficient_of_variation(), 0.0, 1e-10);
 }
 
+// BestFit v2.0.1: PriorInfluenceDiagnostics expands K-1 MixtureModel draws and maps coordinate i
+// in compute_prior_precision_share past the omitted final weight index (K - 1).
+void test_prior_influence_mixture_k_minus_1_mapping() {
+    std::vector<double> data{10.0, 11.5, 9.8, 12.1, 10.4, 28.0, 30.2, 29.5, 31.1, 27.8};
+    DataFrame df;
+    df.set_exact_series(ExactSeries(data));
+    MixtureModel model(std::move(df),
+                       std::vector<UnivariateDistributionType>{UnivariateDistributionType::Normal,
+                                                               UnivariateDistributionType::Normal});
+    // Public parameters: [w1(0), w2(1), mu1(2), sd1(3), mu2(4), sd2(5)] (size 6).
+    CHECK_EQ(model.number_of_parameters(), 6);
+
+    // Give derived weight w2 (public index 1) a tiny-variance prior so if coordinate 1 (mu1)
+    // erroneously indexed into w2's prior, prior_precision_share[1] would collapse toward 1.0.
+    model.parameters()[1].set_prior_distribution(std::make_unique<Normal>(0.5, 1e-4));
+
+    // Build synthetic 5-dim K-1 posterior draws: [w1, mu1, sd1, mu2, sd2].
+    std::vector<ParameterSet> draws;
+    for (int i = 0; i < 40; ++i) {
+        double delta = (static_cast<double>(i) - 19.5) * 0.005;
+        draws.emplace_back(std::vector<double>{0.5 + delta, 10.8 + 4.0 * delta, 1.0 + 0.5 * delta,
+                                               29.3 + 4.0 * delta, 1.3 + 0.5 * delta},
+                           0.0);
+    }
+    MCMCResults results(draws[20], draws, 0.1);
+
+    PriorInfluenceDiagnostics diag(model, results, /*thin_every=*/1);
+
+    // Precision share vector matches the K-1 stored dimension (5, not 6).
+    CHECK_EQ(static_cast<int>(diag.prior_precision_share().size()), 5);
+    for (double s : diag.prior_precision_share()) {
+        CHECK_TRUE(std::isfinite(s));
+        CHECK_TRUE(s >= 0.0 && s <= 1.0);
+    }
+    // Coordinate 1 is mu1 (public index 2, flat/wide Uniform prior), NOT w2 (tiny Normal prior).
+    // Its posterior variance is ~0.053 whereas mu1's wide Uniform prior has large variance,
+    // so prior precision share at coordinate 1 must be tiny (< 0.1), not ~1.0.
+    CHECK_TRUE(diag.prior_precision_share()[1] < 0.1);
+    CHECK_TRUE(std::isfinite(diag.total_prior_log_likelihood()));
+    CHECK_TRUE(std::isfinite(diag.total_data_log_likelihood()));
+    CHECK_TRUE(diag.count() > 0);
+
+    // Infeasible K-1 mixture vector (w1 = 1.5 -> w2 = -0.5) throws std::runtime_error.
+    std::vector<ParameterSet> bad_draws;
+    bad_draws.emplace_back(std::vector<double>{1.5, 10.0, 1.0, 30.0, 1.0}, 0.0);
+    bad_draws.emplace_back(std::vector<double>{1.5, 10.1, 1.0, 30.1, 1.0}, 0.0);
+    MCMCResults bad_results(bad_draws[0], bad_draws, 0.1);
+    CHECK_THROWS(PriorInfluenceDiagnostics(model, bad_results, 1));
+}
+
 }  // namespace
 
 int main() {
@@ -427,6 +606,11 @@ int main() {
     test_influence_reliability_summary_all_branches();
     test_influence_indexer();
     test_influence_category_boundaries();
+    test_influence_nan_pareto_k_counts_above_every_limit_and_is_unreliable();
+    test_influence_pos_inf_pareto_k_propagates_to_mean_and_max();
+    test_influence_sample_size_threshold_flags_below_legacy_boundary();
+    test_influence_sample_size_threshold_clamp_nan_and_summaries();
+    test_influence_get_problematic_defaults_to_instance_limit_and_includes_nan();
 
     test_prior_default_ctor_empty_components();
     test_prior_constructor_components_totals_remain_default();
@@ -444,6 +628,7 @@ int main() {
     test_prior_component_summary_ctor_sets_all();
     test_prior_component_summary_cv_computed();
     test_prior_component_summary_cv_zero_mean();
+    test_prior_influence_mixture_k_minus_1_mapping();
 
     return chtest::summary("influence_diagnostics");
 }

@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataFrame.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataFrame.cs @ 0d478ef
 //
 // The input data frame containing exact, uncertain, interval, and threshold data series --
 // the data container every univariate model consumes. This class satisfies the forward
@@ -164,25 +164,33 @@ class DataFrame {
     // --- The exact data series collection (C# property, line 128). ---
     ExactSeries& exact_series() { return exact_series_; }
     const ExactSeries& exact_series() const { return exact_series_; }
-    void set_exact_series(ExactSeries series) { exact_series_ = std::move(series); }
+    void set_exact_series(ExactSeries series) {
+        exact_series_ = std::move(series);
+        refresh_after_series_replacement(/*recalculate_lambda=*/true);
+    }
 
     // --- The uncertain data series collection (C# property, line 143). ---
     UncertainSeries& uncertain_series() { return uncertain_series_; }
     const UncertainSeries& uncertain_series() const { return uncertain_series_; }
     void set_uncertain_series(UncertainSeries series) {
         uncertain_series_ = std::move(series);
+        refresh_after_series_replacement(/*recalculate_lambda=*/false);
     }
 
     // --- The interval data series collection (C# property, line 158). ---
     IntervalSeries& interval_series() { return interval_series_; }
     const IntervalSeries& interval_series() const { return interval_series_; }
-    void set_interval_series(IntervalSeries series) { interval_series_ = std::move(series); }
+    void set_interval_series(IntervalSeries series) {
+        interval_series_ = std::move(series);
+        refresh_after_series_replacement(/*recalculate_lambda=*/false);
+    }
 
     // --- The threshold data series collection (C# property, line 173). ---
     ThresholdSeries& threshold_series() { return threshold_series_; }
     const ThresholdSeries& threshold_series() const { return threshold_series_; }
     void set_threshold_series(ThresholdSeries series) {
         threshold_series_ = std::move(series);
+        refresh_after_series_replacement(/*recalculate_lambda=*/false);
     }
 
     // The full time series in chronological order (C# property, line 203). Lazy: rebuilds
@@ -260,20 +268,39 @@ class DataFrame {
     // first-validation auto-repair, which this counter handles correctly).
     std::int64_t plotting_position_version() const { return plotting_position_version_; }
 
-    // The average number of events per index (C# line 273).
+    // The average number of events per index (C# line 311).
     double lambda() const { return lambda_; }
 
-    // Sets the lambda value directly without calculation (C# line 1938).
+    // Source-record exposure in years retained when a POT series is extracted from a
+    // TimeSeries (BestFit v2.0.1, C# PointProcessObservationYears, line 328). NaN means
+    // source exposure is unavailable.
+    double point_process_observation_years() const { return point_process_observation_years_; }
+    void set_point_process_observation_years(double value) {
+        if (!std::isnan(value) && (!numerics::is_finite(value) || value <= 0.0)) {
+            throw std::out_of_range(
+                "Point-process observation years must be positive and finite, or NaN when "
+                "unavailable.");
+        }
+        point_process_observation_years_ = value;
+    }
+
+    // Sets the lambda value directly without calculation (C# line 2554).
     void set_lambda(double lambda) { lambda_ = lambda; }
 
-    // Calculates the average number of events per index (C# line 1947): exact-series
-    // count over its index span, 0 when either is empty. Explicit trigger -- see the
-    // invalidation-strategy note.
+    // Calculates the average number of events per index (C# line 2567): exact-series
+    // count over PointProcessObservationYears (when finite and positive) or IndexSpan.
     void calculate_lambda() {
         double events = static_cast<double>(exact_series_.count());
-        double span = static_cast<double>(exact_series_.index_span());
+        double span = numerics::is_finite(point_process_observation_years_) &&
+                              point_process_observation_years_ > 0.0
+                          ? point_process_observation_years_
+                          : static_cast<double>(exact_series_.index_span());
         lambda_ = (events <= 0.0 || span <= 0.0) ? 0.0 : events / span;
     }
+
+    // Out-of-line refresh helpers defined in data_frame_plotting.hpp (BestFit v2.0.1).
+    void refresh_after_series_replacement(bool recalculate_lambda);
+    void recalculate_plotting_positions_after_edit();
 
     // Hirsch-Stedinger censored plotting positions (C# CalculatePlottingPositions,
     // line 1140). Defined in data_frame_plotting.hpp (included below); calls
@@ -452,16 +479,16 @@ class DataFrame {
         full_time_series_ = std::move(new_list);
     }
 
-    // Clear the low outlier results (C# line 794).
+    // Clear the low outlier results and refresh plotting positions (C# line 891, v2.0.1).
     void clear_low_outliers() {
-        for (std::size_t i = 0; i < exact_series_.count(); i++)
-            exact_series_[i].set_is_low_outlier(false);
-        number_of_low_outliers_ = 0;
+        clear_low_outliers_flags_only();
+        recalculate_plotting_positions_after_edit();
     }
 
     // Estimates and sets the low outliers using the Multiple Grubbs Beck Test (MGBT);
-    // exact data only (C# line 805). Throws std::invalid_argument (C# ArgumentException)
-    // when the exact series has errors or fewer than 10 items.
+    // exact data only (C# line 932, v2.0.1). Throws std::invalid_argument (C# ArgumentException)
+    // when the exact series has errors or fewer than 10 items. Refreshes plotting positions
+    // after updating flags.
     void set_low_outliers_from_mgbt() {
         if (!exact_series_.validate().is_valid)
             throw std::invalid_argument("The exact data series has errors.");
@@ -470,7 +497,7 @@ class DataFrame {
                 "The exact data series must have at least 10 items before evaluating low "
                 "outliers.");
 
-        clear_low_outliers();
+        clear_low_outliers_flags_only();
         low_outlier_threshold_ = 0;
 
         std::vector<double> values = exact_series_.values_to_list();
@@ -489,12 +516,14 @@ class DataFrame {
         for (std::size_t i = 0; i < exact_series_.count(); i++)
             exact_series_[i].set_is_low_outlier(exact_series_[i].value() <
                                                 low_outlier_threshold_);
+
+        recalculate_plotting_positions_after_edit();
     }
 
     // Estimates and sets the low outliers using the low outlier threshold value; exact
-    // data only (C# line 852). Throws std::invalid_argument (C# ArgumentException) when
+    // data only (C# line 999, v2.0.1). Throws std::invalid_argument (C# ArgumentException) when
     // the exact series has errors, has fewer than 10 items, or the threshold would censor
-    // more than 50 percent of the values.
+    // more than 50 percent of the values. Refreshes plotting positions after updating flags.
     void set_low_outliers_from_threshold() {
         if (!exact_series_.validate().is_valid)
             throw std::invalid_argument("The exact data series has errors.");
@@ -504,8 +533,8 @@ class DataFrame {
                 "outliers.");
         if (low_outlier_threshold_ > exact_series_.upper_middle_value())
             throw std::invalid_argument(
-                "The low outlier threshold value cannot be set to a value that would "
-                "censor more than 50 percent of the values.");
+                "The low outlier threshold cannot censor more than 50% of the data. Set it to " +
+                std::to_string(exact_series_.upper_middle_value()) + " or less.");
 
         number_of_low_outliers_ = 0;
         for (std::size_t i = 0; i < exact_series_.count(); i++) {
@@ -513,6 +542,8 @@ class DataFrame {
             exact_series_[i].set_is_low_outlier(is_low);
             if (is_low) number_of_low_outliers_ += 1;
         }
+
+        recalculate_plotting_positions_after_edit();
     }
 
     // --- Hypothesis-test facades (C# #region Hypothesis Testing, lines 927-1082; P4 Task
@@ -616,12 +647,8 @@ class DataFrame {
     }
 
     // The linear trend test for stationarity (trend); exact data only (C#
-    // LinearTrendTest, line 1010). NOTE (transcription note 1): the C# method does NOT
-    // call the equivalent `HypothesisTests.LinearTrendTest` static (which exists and is
-    // identical), instead inlining the LinearRegression + StudentT computation itself; it
-    // also computes a local `d` that is assigned but never used and then recomputes the
-    // identical expression inline in the `return`. Both oddities are mirrored here rather
-    // than "cleaned up" to a call through numerics::data::hypothesis_tests::linear_trend_test.
+    // LinearTrendTest, line 1117, BestFit v2.0.1: now delegates directly to
+    // HypothesisTests.LinearTrendTest, removing the inline regression and dead local).
     double linear_trend_test(bool use_log10 = false) const {
         if (exact_series_.count() < 10)
             throw std::invalid_argument(
@@ -632,16 +659,7 @@ class DataFrame {
         for (std::size_t i = 0; i < exact_series_.count(); i++)
             indexes.push_back(static_cast<double>(exact_series_[i].index()));
         std::vector<double> values = exact_sample(use_log10);
-
-        numerics::math::linalg::Matrix x_vals(static_cast<int>(indexes.size()), 1, indexes);
-        numerics::math::linalg::Vector y_vals(values);
-        numerics::data::regression::LinearRegression lm(x_vals, y_vals, true);
-        numerics::distributions::StudentT tdist(static_cast<double>(lm.degrees_of_freedom()));
-        double d = std::fabs(lm.parameters()[1] / lm.parameter_standard_errors()[1]);
-        (void)d;  // upstream computes this and never uses it -- see the note above.
-        return (1.0 - tdist.cdf(std::fabs(lm.parameters()[1] /
-                                          lm.parameter_standard_errors()[1]))) *
-               2.0;
+        return numerics::data::hypothesis_tests::linear_trend_test(indexes, values);
     }
 
     // The Wald-Wolfowitz runs test for independence and stationarity; exact data only (C#
@@ -849,6 +867,57 @@ class DataFrame {
         // Repeated X-values collapse into a single right-continuous CDF step (BestFit
         // v2.0.0); a degenerate sample (fewer than two distinct values, e.g. all-identical)
         // reports unavailable rather than constructing a one-point EmpiricalDistribution.
+        std::optional<numerics::distributions::EmpiricalDistribution> dist =
+            create_empirical_distribution_with_unique_values(values, probs);
+        if (!dist.has_value()) return std::nullopt;
+        return dist->central_moments(1000);
+    }
+
+    // Computes nonparametric central moments using bounded midpoint values for low outliers
+    // (C# internal GetNonparametricMomentsWithLowOutlierMidpoints, BestFit v2.0.1, line 2227).
+    // Each flagged low outlier with observed value x and threshold T is represented by
+    // x + 0.5 * (T - x) before optional log10 transformation.
+    std::optional<std::vector<double>> get_nonparametric_moments_with_low_outlier_midpoints(
+        bool use_log10_values = false) const {
+        if (number_of_low_outliers_ == 0) return get_nonparametric_moments(use_log10_values);
+        if (exact_series_.count() < 4) return std::nullopt;
+
+        int total_count = static_cast<int>(exact_series_.count() + uncertain_series_.count() +
+                                           interval_series_.count());
+        if (total_count < 4 || !numerics::is_finite(low_outlier_threshold_)) return std::nullopt;
+
+        std::vector<double> values;
+        values.reserve(static_cast<std::size_t>(total_count));
+        for (std::size_t i = 0; i < exact_series_.count(); ++i) {
+            double value = exact_series_[i].value();
+            if (exact_series_[i].is_low_outlier()) {
+                value += 0.5 * (low_outlier_threshold_ - value);
+            }
+            if (use_log10_values) {
+                if (value <= 0.0) return std::nullopt;
+                value = std::log10(value);
+            }
+            if (!numerics::is_finite(value)) return std::nullopt;
+            values.push_back(value);
+        }
+
+        if (use_log10_values) {
+            for (std::size_t i = 0; i < uncertain_series_.count(); ++i)
+                values.push_back(uncertain_series_[i].log10_value());
+            for (std::size_t i = 0; i < interval_series_.count(); ++i)
+                values.push_back(interval_series_[i].log10_value());
+        } else {
+            for (std::size_t i = 0; i < uncertain_series_.count(); ++i)
+                values.push_back(uncertain_series_[i].value());
+            for (std::size_t i = 0; i < interval_series_.count(); ++i)
+                values.push_back(interval_series_[i].value());
+        }
+        for (double v : values) {
+            if (!numerics::is_finite(v)) return std::nullopt;
+        }
+        std::sort(values.begin(), values.end());
+
+        std::vector<double> probs = plotting_position_complements();
         std::optional<numerics::distributions::EmpiricalDistribution> dist =
             create_empirical_distribution_with_unique_values(values, probs);
         if (!dist.has_value()) return std::nullopt;
@@ -1171,8 +1240,10 @@ class DataFrame {
             return;
         }
 
-        std::vector<double> moments = dist->central_moments(200);
-        std::vector<double> log_moments = log_dist->central_moments(200);
+        // 1000 fixed steps (BestFit v2.0.1, C# line 2451), matching every other
+        // CentralMoments call on this class.
+        std::vector<double> moments = dist->central_moments(1000);
+        std::vector<double> log_moments = log_dist->central_moments(1000);
 
         if (std::isnan(moments[0]) || std::isnan(moments[1])) {
             for (std::size_t i = 0; i < exact_series_.count(); i++)
@@ -1229,6 +1300,7 @@ class DataFrame {
         copy.interval_series_ = interval_series_.clone();
         copy.threshold_series_ = threshold_series_.clone();
         copy.lambda_ = lambda_;
+        copy.point_process_observation_years_ = point_process_observation_years_;
         copy.number_of_low_outliers_ = number_of_low_outliers_;
         copy.low_outlier_threshold_ = low_outlier_threshold_;
         copy.plotting_parameter_ = plotting_parameter_;
@@ -1241,9 +1313,9 @@ class DataFrame {
     // and both build their ExactData ordinates from a DATE -- so each ordinate's index is the
     // observation's YEAR and the date rides along for the seasonal PointProcess path.
 
-    // Replaces the exact series with one value per time block (C# CreateBlockSeries, line 2339).
-    // Sets lambda to 1 UNCONDITIONALLY: a block series has exactly one event per block by
-    // construction, whatever the underlying record's rate was.
+    // Replaces the exact series with one value per time block (C# CreateBlockSeries, line 2603).
+    // Clears any PointProcessObservationYears retained from an earlier POT extraction and
+    // sets lambda to 1 unconditionally.
     void create_block_series(numerics::data::TimeSeries& time_series,
                              numerics::data::TimeBlockWindow time_block =
                                  numerics::data::TimeBlockWindow::WaterYear,
@@ -1252,6 +1324,8 @@ class DataFrame {
                              numerics::data::SmoothingFunctionType smoothing_function =
                                  numerics::data::SmoothingFunctionType::None,
                              int start_month = 10, int end_month = 9, int period = 1) {
+        set_point_process_observation_years(std::numeric_limits<double>::quiet_NaN());
+
         numerics::data::TimeSeries blocked(numerics::data::TimeInterval::Irregular);
         switch (time_block) {
             case numerics::data::TimeBlockWindow::CalendarYear:
@@ -1281,8 +1355,8 @@ class DataFrame {
     }
 
     // Replaces the exact series with the peaks over a threshold (C#
-    // CreatePeaksOverThresholdSeries, line 2383). Unlike the block series, lambda is the observed
-    // RATE: the event count over the record's span in years (inclusive of both end years).
+    // CreatePeaksOverThresholdSeries, line 2655, v2.0.1). Retains the inclusive source
+    // calendar-year span in PointProcessObservationYears.
     void create_peaks_over_threshold_series(numerics::data::TimeSeries& time_series,
                                             double threshold, int min_steps_between_peaks = 1,
                                             numerics::data::SmoothingFunctionType
@@ -1292,12 +1366,17 @@ class DataFrame {
         numerics::data::TimeSeries pot = time_series.peaks_over_threshold_series(
             threshold, min_steps_between_peaks, smoothing_function, period);
 
+        set_point_process_observation_years(
+            time_series.count() > 0
+                ? static_cast<double>(time_series.end_date().year() -
+                                      time_series.start_date().year() + 1)
+                : std::numeric_limits<double>::quiet_NaN());
+
         exact_series_.clear();
         for (int i = 0; i < pot.count(); ++i)
             exact_series_.add(ExactData(pot[i].index(), pot[i].value()));
         double events = static_cast<double>(exact_series_.count());
-        double span = static_cast<double>(time_series.end_date().year() -
-                                          time_series.start_date().year() + 1);
+        double span = point_process_observation_years_;
         lambda_ = events / span;
     }
 
@@ -1484,10 +1563,17 @@ class DataFrame {
         }
 
         // Uncertain data: draw a "true" magnitude, then shift the error distribution.
+        bool log_space_fit =
+            distribution.type() ==
+                numerics::distributions::UnivariateDistributionType::LogPearsonTypeIII ||
+            distribution.type() ==
+                numerics::distributions::UnivariateDistributionType::LogNormal ||
+            distribution.type() ==
+                numerics::distributions::UnivariateDistributionType::LnNormal;
         for (std::size_t i = 0; i < uncertain_series_.count(); i++) {
             double simulated_value = distribution.inverse_cdf(prng.next_double());
-            auto shifted_dist =
-                shift_distribution(uncertain_series_[i].distribution(), simulated_value);
+            auto shifted_dist = shift_distribution(uncertain_series_[i].distribution(),
+                                                   simulated_value, log_space_fit);
             dataframe.uncertain_series_.add(
                 UncertainData(uncertain_series_[i].index(), std::move(shifted_dist)));
         }
@@ -1565,8 +1651,9 @@ class DataFrame {
             }
         }
 
-        // Post-processing (mirror the C# ordering of the final steps).
+        // Post-processing (mirror the C# ordering of the final steps, DataFrame.cs:3104-3107).
         dataframe.process_threshold_series();
+        dataframe.calculate_plotting_positions();
         if (create_full_time_series) dataframe.create_full_time_series();
 
         return dataframe;
@@ -1586,7 +1673,7 @@ class DataFrame {
     static std::unique_ptr<numerics::distributions::UnivariateDistributionBase>
     shift_distribution(
         const numerics::distributions::UnivariateDistributionBase& original,
-        double new_center) {
+        double new_center, bool prefer_relative_shift = false) {
         namespace nd = numerics::distributions;
         double original_mean = original.mean();
         double shift = new_center - original_mean;
@@ -1594,21 +1681,40 @@ class DataFrame {
         // Guard against degenerate cases (C#: double.IsNaN || double.IsInfinity).
         if (std::isnan(shift) || std::isinf(shift)) return original.clone();
 
+        // Relative (ratio) shift (BestFit v2.0.1, C# line 3164): requested by the caller
+        // for log-space fits, or implied by an error distribution whose support is strictly
+        // positive; both centers must be positive.
+        bool relative = (prefer_relative_shift || original.minimum() > 0.0) &&
+                        original_mean > 0.0 && new_center > 0.0;
+        double relative_ratio = relative ? new_center / original_mean : 1.0;
+
         switch (original.type()) {
             case nd::UnivariateDistributionType::Normal: {
                 const auto& n = static_cast<const nd::Normal&>(original);
-                return std::make_unique<nd::Normal>(n.mu() + shift, n.sigma());
+                return relative
+                           ? std::make_unique<nd::Normal>(n.mu() * relative_ratio,
+                                                          n.sigma() * relative_ratio)
+                           : std::make_unique<nd::Normal>(n.mu() + shift, n.sigma());
             }
             case nd::UnivariateDistributionType::TruncatedNormal: {
                 const auto& tn = static_cast<const nd::TruncatedNormal&>(original);
-                return std::make_unique<nd::TruncatedNormal>(
-                    tn.mu() + shift, tn.sigma(), tn.min_param() + shift,
-                    tn.max_param() + shift);
+                return relative
+                           ? std::make_unique<nd::TruncatedNormal>(
+                                 tn.mu() * relative_ratio, tn.sigma() * relative_ratio,
+                                 tn.min_param() * relative_ratio,
+                                 tn.max_param() * relative_ratio)
+                           : std::make_unique<nd::TruncatedNormal>(
+                                 tn.mu() + shift, tn.sigma(), tn.min_param() + shift,
+                                 tn.max_param() + shift);
             }
             case nd::UnivariateDistributionType::StudentT: {
                 const auto& st = static_cast<const nd::StudentT&>(original);
-                return std::make_unique<nd::StudentT>(st.mu() + shift, st.sigma(),
-                                                      st.degrees_of_freedom());
+                return relative
+                           ? std::make_unique<nd::StudentT>(st.mu() * relative_ratio,
+                                                            st.sigma() * relative_ratio,
+                                                            st.degrees_of_freedom())
+                           : std::make_unique<nd::StudentT>(st.mu() + shift, st.sigma(),
+                                                            st.degrees_of_freedom());
             }
             case nd::UnivariateDistributionType::LogNormal: {
                 const auto& ln = static_cast<const nd::LogNormal&>(original);
@@ -1622,8 +1728,12 @@ class DataFrame {
             case nd::UnivariateDistributionType::LnNormal: {
                 const auto& lnn = static_cast<const nd::LnNormal&>(original);
                 // C# uses the real-space (Mean, StandardDeviation) constructor.
-                return std::make_unique<nd::LnNormal>(lnn.mean() + shift,
-                                                      lnn.standard_deviation());
+                return relative
+                           ? std::make_unique<nd::LnNormal>(
+                                 lnn.mean() * relative_ratio,
+                                 lnn.standard_deviation() * relative_ratio)
+                           : std::make_unique<nd::LnNormal>(lnn.mean() + shift,
+                                                            lnn.standard_deviation());
             }
             case nd::UnivariateDistributionType::GammaDistribution: {
                 const auto& g = static_cast<const nd::GammaDistribution&>(original);
@@ -1637,23 +1747,41 @@ class DataFrame {
             }
             case nd::UnivariateDistributionType::Uniform: {
                 const auto& u = static_cast<const nd::Uniform&>(original);
-                return std::make_unique<nd::Uniform>(u.min() + shift, u.max() + shift);
+                return relative ? std::make_unique<nd::Uniform>(u.min() * relative_ratio,
+                                                                u.max() * relative_ratio)
+                                : std::make_unique<nd::Uniform>(u.min() + shift,
+                                                                u.max() + shift);
             }
             case nd::UnivariateDistributionType::Triangular: {
                 const auto& t = static_cast<const nd::Triangular&>(original);
-                return std::make_unique<nd::Triangular>(
-                    t.min_val() + shift, t.most_likely() + shift, t.max_val() + shift);
+                return relative
+                           ? std::make_unique<nd::Triangular>(
+                                 t.min_val() * relative_ratio,
+                                 t.most_likely() * relative_ratio,
+                                 t.max_val() * relative_ratio)
+                           : std::make_unique<nd::Triangular>(
+                                 t.min_val() + shift, t.most_likely() + shift,
+                                 t.max_val() + shift);
             }
             case nd::UnivariateDistributionType::Pert: {
                 const auto& p = static_cast<const nd::Pert&>(original);
-                return std::make_unique<nd::Pert>(p.min_val() + shift,
-                                                  p.most_likely() + shift,
-                                                  p.max_val() + shift);
+                return relative
+                           ? std::make_unique<nd::Pert>(p.min_val() * relative_ratio,
+                                                        p.most_likely() * relative_ratio,
+                                                        p.max_val() * relative_ratio)
+                           : std::make_unique<nd::Pert>(p.min_val() + shift,
+                                                        p.most_likely() + shift,
+                                                        p.max_val() + shift);
             }
             case nd::UnivariateDistributionType::GeneralizedBeta: {
                 const auto& gb = static_cast<const nd::GeneralizedBeta&>(original);
-                return std::make_unique<nd::GeneralizedBeta>(
-                    gb.alpha(), gb.beta(), gb.min_val() + shift, gb.max_val() + shift);
+                return relative
+                           ? std::make_unique<nd::GeneralizedBeta>(
+                                 gb.alpha(), gb.beta(), gb.min_val() * relative_ratio,
+                                 gb.max_val() * relative_ratio)
+                           : std::make_unique<nd::GeneralizedBeta>(
+                                 gb.alpha(), gb.beta(), gb.min_val() + shift,
+                                 gb.max_val() + shift);
             }
             default:
                 // Unrecognized distribution type -- clone as-is. The C# logs a
@@ -1744,7 +1872,14 @@ class DataFrame {
     // getter exactly as the C# property getter does (see the M9 note there).
     mutable std::vector<std::unique_ptr<Data>> full_time_series_;
 
+    void clear_low_outliers_flags_only() {
+        for (std::size_t i = 0; i < exact_series_.count(); i++)
+            exact_series_[i].set_is_low_outlier(false);
+        number_of_low_outliers_ = 0;
+    }
+
     double lambda_ = 1.0;
+    double point_process_observation_years_ = std::numeric_limits<double>::quiet_NaN();
     int number_of_low_outliers_ = 0;
     double low_outlier_threshold_ = 0;
     double plotting_parameter_ = 0.0;

@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Estimation/GeneralizedMethodOfMoments.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Estimation/GeneralizedMethodOfMoments.cs @ 0d478ef
 //
 // GMM parameter estimation: minimizes the quadratic form Q(theta) = g(theta)' W g(theta),
 // where g(theta) is the sample mean of moment conditions and W is a weighting matrix.
@@ -6,6 +6,27 @@
 // BFGS (with the analytic GetGradient) plus an automatic NelderMead fallback.
 // Reference: Hansen, L.P. (1982). Large Sample Properties of Generalized Method of Moments
 // Estimators. Econometrica, 50(4), 1029-1054.
+//
+// BestFit v2.0.1 updates (@ 0d478ef):
+//   - Hansen's J-statistic fixed & scoped: `jstat_` and `jstat_pval_` default to NaN;
+//     `estimate()` preserves `selected_weight_moment_objective_ = g' W g` (unpenalized, with
+//     the completed fit's selected `W`); `post_process(..., compute_jstat=true)` reports
+//     `J = n * selected_weight_moment_objective_` and `1 - ChiSquared(df).cdf(J)` only for
+//     unpenalized over-identified TwoStep/Iterative fits (otherwise NaN). Removed
+//     `get_moment_residual_covariance`.
+//   - Covariance hardened & eigenvalue cap removed (TR-085): `compute_covariance()` uses
+//     `MatrixRegularization::make_symmetric_positive_definite` (not `regularize`), never
+//     mutates `s_` / `w_` (preserving fixed `W` for OneStep), tracks `covariance_status()` /
+//     `covariance_diagnostic()` via `matrices_differ_materially` (tol `1e-8 * max(scale, 1e-12)`),
+//     exposes public `try_get_covariance()`, and `get_covariance()` throws `std::runtime_error`
+//     on failure instead of returning a zero matrix. `post_process()` refreshes `s_` / `w_` at
+//     the final estimate via `update_weighting_matrix_at_estimate()` for non-OneStep fits.
+//   - Over-identified `OneStep` fits are now allowed in `estimate()` and `is_valid()`.
+//   - `estimate_iterative()` adds the scale-relative parameter convergence test
+//     `rel_param_change < relative_tolerance_`.
+//   - `is_non_failure_termination()` also rejects `OptimizationStatus::LineSearchFailed`.
+//   - `get_leverage_diagnostics()` uses the consistent half-quadratic diagnostic objective
+//     `0.5 * g' W g + penalty` whether or not a penalty function is active.
 //
 // The four file-scope C# delegates (JacobianFunction / PenaltyFunction /
 // MomentConditionFunction / PointwiseMomentConditionFunction, C# lines 18-58) live in the
@@ -122,6 +143,7 @@
 
 #include "corehydro/diagnostics/influence_diagnostics.hpp"
 #include "corehydro/diagnostics/leverage_diagnostics.hpp"
+#include "corehydro/estimation/covariance_computation_status.hpp"
 #include "corehydro/estimation/gmm_delegates.hpp"
 #include "corehydro/estimation/numerical_diff.hpp"
 #include "corehydro/estimation/optimization_method.hpp"
@@ -396,6 +418,15 @@ class GeneralizedMethodOfMoments {
     // (see the C# remarks: null while estimate() is mid-iteration or before it is called).
     const std::optional<Matrix>& sigma() const { return sigma_; }
 
+    // Gets the outcome of the most recent covariance computation.
+    CovarianceComputationStatus covariance_status() const { return covariance_status_; }
+
+    // Gets a diagnostic message for the most recent covariance computation (nullopt when
+    // NotComputed or Available; concise detail for Regularized or Failed).
+    const std::optional<std::string>& covariance_diagnostic() const {
+        return covariance_diagnostic_;
+    }
+
     // The best parameter set found during estimation. Initialized to an empty ParameterSet
     // so consumers that bypass is_estimated() get a deterministic empty set.
     const ParameterSet& best_parameter_set() const { return best_parameter_set_; }
@@ -471,10 +502,7 @@ class GeneralizedMethodOfMoments {
                 "Weighting matrix W must be set before computing Q. Call Estimate() or set W "
                 "directly.");
 
-        Vector gtmean = get_g(parameters);
-        // C# `gtmean.Multiply(W)` computes W * gtmean (see Vector.Multiply(Matrix)), then
-        // multiplies elementwise with gtmean and sums: g'Wg.
-        double qv = ((*w_) * gtmean).multiply(gtmean).sum();
+        double qv = get_unpenalized_moment_objective(parameters, *w_);
 
         if (penalty_function_) {
             // Half-quadratic convention: Q = (1/2) g'Wg + penalty. The penalty already
@@ -541,90 +569,75 @@ class GeneralizedMethodOfMoments {
     // Covariance Methods
     // ------------------------------------------------------------------------------------
 
-    // Computes the asymptotic covariance matrix of the estimated parameters (C# 729).
-    // Bread = D'WD + H (penalty curvature always in the bread); non-sandwich shortcut
-    // Sigma = Bread^-1 / n; sandwich meat = D'WSWD (+ H when penalty_is_random); sandwich
-    // Sigma = Bread^-1 Meat Bread^-1 / n. Any failure returns a zero matrix (silent guard).
-    // NOTE: like the C#, this recomputes and STORES S and W at `parameters` as side
-    // effects.
-    Matrix get_covariance(const std::vector<double>& parameters, bool sandwich = true) {
-        try {
-            // 1) S and W -- regularize S before inversion to handle ill-conditioning
-            // under heavy censoring (few observations in some moment conditions).
-            s_ = get_s(parameters);
-            s_ = corehydro::numerics::math::linalg::MatrixRegularization::regularize(*s_);
-            w_ = s_->inverse();
-
-            // 2) Jacobian and penalty Hessian.
-            Matrix d = get_jacobian(parameters);
-            Matrix dT = d.transpose();
-            Matrix H = get_penalty_hessian(parameters);
-
-            // 3) Bread: D'WD + H always includes penalty curvature. Regularize before
-            // inversion to handle near-singular information matrices.
-            Matrix bread = dT * (*w_) * d + H;
-            bread = corehydro::numerics::math::linalg::MatrixRegularization::
-                make_symmetric_positive_definite(bread);
-            Matrix bread_inv = bread.inverse();
-
-            // 4) Non-sandwich shortcut: Sigma = Bread^-1 / n.
-            if (!sandwich) {
-                bread_inv = divide(bread_inv, static_cast<double>(sample_size_));
-                bread_inv = corehydro::numerics::math::linalg::MatrixRegularization::
-                    make_symmetric_positive_definite(bread_inv);
-                return bread_inv;
-            }
-
-            // 5) Sandwich meat: D'WSWD, plus H when penalty parameters are random. When
-            // penalty_is_random = true (B17C regional estimates), the penalty target
-            // theta_0 is itself a random variable with variance MSE, adding P/n to the
-            // meat. When false (deterministic regularization), only data variability
-            // contributes.
-            Matrix meat = dT * (*w_) * (*s_) * (*w_) * d;
-            if (penalty_is_random) meat = meat + H;
-
-            // 6) Sandwich covariance: Sigma = Bread^-1 Meat Bread^-1 / n.
-            Matrix covariance = bread_inv * meat * bread_inv;
-            covariance = divide(covariance, static_cast<double>(sample_size_));
-            covariance = corehydro::numerics::math::linalg::MatrixRegularization::
-                make_symmetric_positive_definite(covariance);
-
-            return covariance;
-        } catch (const std::exception&) {
-            // C# logs "Failed to compute GMM covariance matrix: ..." via Debug.WriteLine;
-            // silent no-throw guard here -- fall back to a zero matrix.
-            return Matrix(number_of_parameters_, number_of_parameters_);
+    // Computes the asymptotic covariance matrix of the estimated parameters. Throws
+    // std::runtime_error on failure instead of returning a zero matrix. Does not mutate `s_`
+    // or `w_`.
+    Matrix get_covariance(const std::vector<double>& parameters, bool sandwich = true) const {
+        Matrix covariance(number_of_parameters_, number_of_parameters_);
+        if (!try_get_covariance(parameters, sandwich, covariance)) {
+            throw std::runtime_error(
+                covariance_diagnostic_.value_or("The GMM covariance matrix is unavailable."));
         }
+        return covariance;
     }
 
-    // Attempts to compute a finite, non-degenerate parameter covariance matrix (C# `internal
-    // bool TryGetCovariance`, widened to public -- see this file's header T13 note; T19-20
-    // consume this). Wraps get_covariance in a try/catch and additionally gates on every
-    // entry being finite AND the diagonal being finite and strictly positive, so a bootstrap
-    // collector can reject a degenerate covariance without disturbing the existing public
-    // get_covariance/get_covariance_matrix behavior. `covariance` is a zero matrix on any
-    // failure (C# `out Matrix covariance`).
-    bool try_get_covariance(const std::vector<double>& parameters, bool sandwich, Matrix& covariance) {
+    // Attempts to compute a finite, non-degenerate parameter covariance matrix. Sets
+    // `covariance_status()` and `covariance_diagnostic()`; leaves `covariance` as a zero
+    // matrix on failure. Does not mutate `s_` or `w_`.
+    bool try_get_covariance(const std::vector<double>& parameters, bool sandwich,
+                            Matrix& covariance) const {
+        covariance = Matrix(number_of_parameters_, number_of_parameters_);
         try {
-            covariance = get_covariance(parameters, sandwich);
-            return matrix_is_finite(covariance) && has_positive_finite_diagonal(covariance);
-        } catch (const std::exception&) {
+            bool was_regularized = false;
+            covariance = compute_covariance(parameters, sandwich, was_regularized);
+            if (!matrix_is_finite(covariance) || !has_positive_finite_diagonal(covariance)) {
+                covariance = Matrix(number_of_parameters_, number_of_parameters_);
+                return set_covariance_failure(
+                    "GMM covariance is non-finite or has a non-positive diagonal variance.");
+            }
+
+            covariance_status_ = was_regularized ? CovarianceComputationStatus::Regularized
+                                                 : CovarianceComputationStatus::Available;
+            if (was_regularized) {
+                covariance_diagnostic_ =
+                    "GMM covariance computation required positive-definite regularization.";
+            } else {
+                covariance_diagnostic_.reset();
+            }
+            return true;
+        } catch (const std::exception& ex) {
             covariance = Matrix(number_of_parameters_, number_of_parameters_);
-            return false;
+            return set_covariance_failure(std::string("GMM covariance computation failed: ") +
+                                          ex.what());
         }
     }
 
     // Returns the parameter covariance matrix, preferring the cached Sigma from
-    // post_process() (C# 786: `Sigma ?? GetCovariance(...)`).
-    Matrix get_covariance_matrix(bool sandwich = true) {
+    // post_process() (validating stored Sigma and throwing std::runtime_error if degenerate).
+    Matrix get_covariance_matrix(bool sandwich = true) const {
         if (!is_estimated_) throw std::invalid_argument("The model has not been estimated.");
-        return sigma_.has_value() ? *sigma_
-                                  : get_covariance(best_parameter_set_.values, sandwich);
+
+        if (sigma_.has_value()) {
+            if (!matrix_is_finite(*sigma_) || !has_positive_finite_diagonal(*sigma_)) {
+                set_covariance_failure(
+                    "The stored GMM covariance is non-finite or has a non-positive diagonal "
+                    "variance.");
+                throw std::runtime_error(
+                    covariance_diagnostic_.value_or("The stored GMM covariance is unavailable."));
+            }
+
+            if (covariance_status_ == CovarianceComputationStatus::NotComputed) {
+                covariance_status_ = CovarianceComputationStatus::Available;
+            }
+            return *sigma_;
+        }
+
+        return get_covariance(best_parameter_set_.values, sandwich);
     }
 
     // Returns the standard errors of the parameter estimates from the diagonal of the
-    // covariance matrix (C# 798).
-    std::vector<double> get_standard_errors() {
+    // covariance matrix.
+    std::vector<double> get_standard_errors() const {
         Matrix cov = get_covariance_matrix();
         std::vector<double> se(static_cast<std::size_t>(number_of_parameters_));
         for (int i = 0; i < number_of_parameters_; ++i)
@@ -632,8 +645,8 @@ class GeneralizedMethodOfMoments {
         return se;
     }
 
-    // Returns the correlation matrix from the covariance matrix (C# 812).
-    Matrix get_correlation_matrix() {
+    // Returns the correlation matrix from the covariance matrix.
+    Matrix get_correlation_matrix() const {
         Matrix cov = get_covariance_matrix();
         Matrix corr(number_of_parameters_, number_of_parameters_);
         for (int i = 0; i < number_of_parameters_; ++i) {
@@ -645,14 +658,14 @@ class GeneralizedMethodOfMoments {
         return corr;
     }
 
-    // Returns the sandwich (robust) covariance matrix (C# 832).
-    Matrix get_sandwich_covariance_matrix() {
+    // Returns the sandwich (robust) covariance matrix.
+    Matrix get_sandwich_covariance_matrix() const {
         if (!is_estimated_) throw std::invalid_argument("The model has not been estimated.");
         return get_covariance(best_parameter_set_.values, /*sandwich=*/true);
     }
 
-    // Returns the robust standard errors from the sandwich covariance matrix (C# 844).
-    std::vector<double> get_robust_standard_errors() {
+    // Returns the robust standard errors from the sandwich covariance matrix.
+    std::vector<double> get_robust_standard_errors() const {
         Matrix sandwich = get_sandwich_covariance_matrix();
         std::vector<double> se(static_cast<std::size_t>(number_of_parameters_));
         for (int i = 0; i < number_of_parameters_; ++i)
@@ -1016,10 +1029,22 @@ class GeneralizedMethodOfMoments {
             }
         }
 
-        // 3. fullSigma = [Hessian(Q)]^{-1}; -Q is the GMM analog of LogLikelihood.
-        auto neg_q = [this](std::vector<double>& parms) { return -this->q(parms); };
-        Matrix full_hess =
-            LD::compute_numerical_hessian_public(neg_q, best_parameter_set_.values, p);
+        // 3. Compute the Hessian inverse for Cook's Distance using one consistent
+        //    half-quadratic diagnostic objective: (1/2) g' W g + penalty, whether or not a
+        //    penalty function is enabled.
+        auto neg_diagnostic_objective = [this](std::vector<double>& parameters) -> double {
+            Vector mean_moments = get_g(parameters);
+            double diagnostic_objective =
+                0.5 * (w_.value() * mean_moments).multiply(mean_moments).sum();
+            if (penalty_function_) {
+                diagnostic_objective += penalty_function_(parameters);
+            }
+            return corehydro::numerics::is_finite(diagnostic_objective)
+                       ? -diagnostic_objective
+                       : std::numeric_limits<double>::lowest();
+        };
+        Matrix full_hess = LD::compute_numerical_hessian_public(
+            neg_diagnostic_objective, best_parameter_set_.values, p);
         Matrix full_neg_hess = full_hess * -1.0;
         Matrix full_sigma(p, p);
         try {
@@ -1115,11 +1140,15 @@ class GeneralizedMethodOfMoments {
     // Estimation
     // ------------------------------------------------------------------------------------
 
-    // Estimates the model parameters using the configured GMM estimation strategy
-    // (C# 2292). Throws when the problem is under-identified without a penalty function,
-    // or when using one-step estimation on an over-identified problem.
+    // Estimates the model parameters using the configured GMM estimation strategy.
+    // Throws when the problem is under-identified without a penalty function.
+    // Over-identified OneStep fits are permitted (fixed weighting matrix).
     bool estimate() {
         is_estimated_ = false;
+        reset_covariance_status();
+        selected_weight_moment_objective_ = std::numeric_limits<double>::quiet_NaN();
+        jstat_ = std::numeric_limits<double>::quiet_NaN();
+        jstat_pval_ = std::numeric_limits<double>::quiet_NaN();
 
         converged_within_tolerance_ = false;
         use_nelder_mead_for_remaining_iterations_ = false;
@@ -1135,11 +1164,6 @@ class GeneralizedMethodOfMoments {
             throw std::invalid_argument(
                 "The GMM problem is under-identified and cannot be estimated without a penalty "
                 "function.");
-        if (identification_status_ == GMMIdentificationStatus::OverIdentified &&
-            estimation_strategy_ == GMMEstimationStrategy::OneStep)
-            throw std::invalid_argument(
-                "The GMM problem is over-identified, so you cannot use the one-step estimation "
-                "method. Use TwoStep or Iterative instead.");
 
         gmm_iterations_ = 0;
         total_function_evaluations_ = 0;
@@ -1157,6 +1181,12 @@ class GeneralizedMethodOfMoments {
 
         // Check if estimation succeeded (empty values = C# `Values == null || Length == 0`).
         if (!best_parameter_set_.values.empty()) {
+            double moment_objective =
+                get_unpenalized_moment_objective(best_parameter_set_.values, w_.value());
+            selected_weight_moment_objective_ =
+                (corehydro::numerics::is_finite(moment_objective) && moment_objective >= 0.0)
+                    ? moment_objective
+                    : std::numeric_limits<double>::quiet_NaN();
             is_estimated_ = true;
             return true;
         }
@@ -1164,34 +1194,44 @@ class GeneralizedMethodOfMoments {
         return false;
     }
 
-    // Post-process estimation results to compute the model covariance and, optionally,
-    // Hansen's J-statistic J = n g' V^-1 g ~ chi2(q - p) (C# 2336). The p-value is NaN
-    // unless the model is over-identified (DoF > 0).
+    // Post-process estimation results to compute model covariance and optional Hansen's
+    // J-statistic J = n * g(thetaHat)' W g(thetaHat) ~ chi2(q - p).
+    // For TwoStep and Iterative fits, refreshes S and W at the final estimate before
+    // covariance computation while preserving the completed fit's selected-weight objective
+    // for Hansen's J. J-statistic fields are NaN for non-overidentified, OneStep, or
+    // penalized fits.
     void post_process(bool use_sandwich = true, bool compute_jstat = false) {
+        if (estimation_strategy_ != GMMEstimationStrategy::OneStep) {
+            update_weighting_matrix_at_estimate();
+        }
+
         // Compute covariance.
         sigma_ = get_covariance(best_parameter_set_.values, use_sandwich);
         if (!compute_jstat) return;
 
-        // Compute the J-statistic. C# `gtMean * Vinv * gtMean` is Vector*Matrix (= Vinv *
-        // gtMean, see Vector.Multiply(Matrix)) followed by an elementwise Vector*Vector;
-        // `.Sum()` then yields g' V^-1 g.
-        Vector gt_mean = get_g(best_parameter_set_.values);
-        Matrix V = get_moment_residual_covariance(best_parameter_set_.values);
-        Matrix v_inv = V.inverse();
-        jstat_ = (v_inv * gt_mean).multiply(gt_mean).sum();
+        if (degree_of_freedom() <= 0 ||
+            estimation_strategy_ == GMMEstimationStrategy::OneStep ||
+            static_cast<bool>(penalty_function_)) {
+            jstat_ = std::numeric_limits<double>::quiet_NaN();
+            jstat_pval_ = std::numeric_limits<double>::quiet_NaN();
+            return;
+        }
 
-        // Compute the p-value (only valid if over-identified).
+        if (!corehydro::numerics::is_finite(selected_weight_moment_objective_) ||
+            selected_weight_moment_objective_ < 0.0) {
+            return;
+        }
+
+        jstat_ = static_cast<double>(sample_size_) * selected_weight_moment_objective_;
         corehydro::numerics::distributions::ChiSquared chi_squared(degree_of_freedom());
-        jstat_pval_ = degree_of_freedom() > 0
-                          ? 1.0 - chi_squared.cdf(jstat_)
-                          : std::numeric_limits<double>::quiet_NaN();
+        jstat_pval_ = 1.0 - chi_squared.cdf(jstat_);
     }
 
     // ------------------------------------------------------------------------------------
     // Utility Methods
     // ------------------------------------------------------------------------------------
 
-    // Clear results (C# 2370).
+    // Clear results.
     void clear_results() {
         is_estimated_ = false;
         status_ = OptimizationStatus::None;
@@ -1202,15 +1242,16 @@ class GeneralizedMethodOfMoments {
         optimizer_fallback_count_ = 0;
         jstat_ = std::numeric_limits<double>::quiet_NaN();
         jstat_pval_ = std::numeric_limits<double>::quiet_NaN();
+        selected_weight_moment_objective_ = std::numeric_limits<double>::quiet_NaN();
         w_.reset();
         s_.reset();
         sigma_.reset();
+        reset_covariance_status();
         best_parameter_set_ = ParameterSet();
         convergence_history_.clear();
     }
 
-    // Validates whether the GMM inputs are valid for estimation (C# 2390; the C# `out
-    // List<string> errors` is an output reference parameter here).
+    // Validates whether the GMM inputs are valid for estimation.
     bool is_valid(std::vector<std::string>& errors) const {
         bool valid = true;
         errors.clear();
@@ -1219,13 +1260,6 @@ class GeneralizedMethodOfMoments {
             !penalty_function_) {
             valid = false;
             errors.push_back("The GMM problem is under-identified and cannot be estimated.");
-        }
-        if (identification_status_ == GMMIdentificationStatus::OverIdentified &&
-            estimation_strategy_ == GMMEstimationStrategy::OneStep) {
-            valid = false;
-            errors.push_back(
-                "The GMM problem is over-identified, so you cannot use the one-step estimation "
-                "method.");
         }
         if (max_gmm_iterations_ < 1 || max_gmm_iterations_ > 1000) {
             valid = false;
@@ -1293,37 +1327,115 @@ class GeneralizedMethodOfMoments {
         return Vector(gradient);
     }
 
-    // Computes the residual covariance matrix of the moment conditions after projection
-    // (C# 863): V = S - D(D'S^-1 D)^-1 D' for two-step/iterative GMM, or
-    // V = (I - P) S (I - P)' with P = D(D'D)^-1 D' for one-step; both divided by n. Feeds
-    // the J-statistic. Inversion failures fall back to a zero matrix (silent guard).
-    Matrix get_moment_residual_covariance(const std::vector<double>& parameters) {
-        Matrix d = get_jacobian(parameters);
-        Matrix dT = d.transpose();
-        // C# `this.S!` null-forgiving dereference -> optional::value().
-        const Matrix current_s = s_.value();
+    // Evaluates the unpenalized GMM moment quadratic g(theta)' W g(theta) with an explicit
+    // weighting matrix.
+    double get_unpenalized_moment_objective(const std::vector<double>& parameters,
+                                            const Matrix& weighting_matrix) const {
+        Vector mean_moments = get_g(parameters);
+        return (weighting_matrix * mean_moments).multiply(mean_moments).sum();
+    }
 
-        try {
-            if (estimation_strategy_ == GMMEstimationStrategy::TwoStep ||
-                estimation_strategy_ == GMMEstimationStrategy::Iterative) {
-                Matrix s_inv = current_s.inverse();
-                Matrix middle = (dT * s_inv * d).inverse();
-                Matrix projection = d * middle * dT;
-                Matrix result = current_s - projection;
-                return divide(result, static_cast<double>(sample_size_));
-            } else {
-                Matrix I = Matrix::identity(current_s.number_of_rows());
-                Matrix middle = (dT * d).inverse();
-                Matrix projection = d * middle * dT;
-                Matrix residual = I - projection;
-                Matrix result = residual * current_s * residual.transpose();
-                return divide(result, static_cast<double>(sample_size_));
+    // Computes GMM covariance without mutating `s_` or `w_`, conditioning only via the
+    // symmetric positive-definite floor (no eigenvalue cap; TR-085) and reporting whether
+    // regularization materially altered any matrix.
+    Matrix compute_covariance(const std::vector<double>& parameters, bool sandwich,
+                              bool& was_regularized) const {
+        was_regularized = false;
+
+        Matrix raw_moment_covariance = moment_condition_function_(parameters).S;
+        Matrix positive_definite_s =
+            corehydro::numerics::math::linalg::MatrixRegularization::
+                make_symmetric_positive_definite(raw_moment_covariance);
+        was_regularized = was_regularized ||
+                          matrices_differ_materially(raw_moment_covariance, positive_definite_s);
+        const Matrix& moment_covariance = positive_definite_s;
+
+        Matrix covariance_weight(number_of_moment_conditions_, number_of_moment_conditions_);
+        if (estimation_strategy_ == GMMEstimationStrategy::OneStep) {
+            if (!w_.has_value()) {
+                throw std::runtime_error(
+                    "The fixed one-step weighting matrix is unavailable for covariance "
+                    "computation.");
             }
-        } catch (const std::exception&) {
-            // C# logs "Matrix inversion failed in GetMomentResidualCovariance" via
-            // Debug.WriteLine; silent no-throw guard here.
-            return Matrix(current_s.number_of_rows(), current_s.number_of_rows());
+            covariance_weight = *w_;
+        } else {
+            covariance_weight = moment_covariance.inverse();
         }
+
+        Matrix jacobian = get_jacobian(parameters);
+        Matrix jacobian_transpose = jacobian.transpose();
+        Matrix penalty_hessian = get_penalty_hessian(parameters);
+
+        Matrix raw_bread = jacobian_transpose * covariance_weight * jacobian + penalty_hessian;
+        Matrix bread =
+            corehydro::numerics::math::linalg::MatrixRegularization::
+                make_symmetric_positive_definite(raw_bread);
+        was_regularized = was_regularized || matrices_differ_materially(raw_bread, bread);
+        Matrix bread_inverse = bread.inverse();
+
+        if (!sandwich) {
+            bread_inverse = divide(bread_inverse, static_cast<double>(sample_size_));
+            Matrix regularized_covariance =
+                corehydro::numerics::math::linalg::MatrixRegularization::
+                    make_symmetric_positive_definite(bread_inverse);
+            was_regularized =
+                was_regularized ||
+                matrices_differ_materially(bread_inverse, regularized_covariance);
+            return regularized_covariance;
+        }
+
+        Matrix meat = jacobian_transpose * covariance_weight * moment_covariance *
+                      covariance_weight * jacobian;
+        if (penalty_is_random) meat = meat + penalty_hessian;
+
+        Matrix raw_covariance = bread_inverse * meat * bread_inverse;
+        raw_covariance = divide(raw_covariance, static_cast<double>(sample_size_));
+        Matrix covariance =
+            corehydro::numerics::math::linalg::MatrixRegularization::
+                make_symmetric_positive_definite(raw_covariance);
+        was_regularized = was_regularized || matrices_differ_materially(raw_covariance, covariance);
+        return covariance;
+    }
+
+    // Refreshes `s_` and `w_` to the SPD-conditioned moment covariance and its inverse
+    // evaluated at the final estimate (no eigenvalue cap; TR-085).
+    void update_weighting_matrix_at_estimate() {
+        Matrix raw_moment_covariance = moment_condition_function_(best_parameter_set_.values).S;
+        s_ = corehydro::numerics::math::linalg::MatrixRegularization::
+            make_symmetric_positive_definite(raw_moment_covariance);
+        w_ = s_->inverse();
+    }
+
+    bool set_covariance_failure(const std::string& diagnostic) const {
+        covariance_status_ = CovarianceComputationStatus::Failed;
+        covariance_diagnostic_ = diagnostic;
+        return false;
+    }
+
+    void reset_covariance_status() const {
+        covariance_status_ = CovarianceComputationStatus::NotComputed;
+        covariance_diagnostic_.reset();
+    }
+
+    static double maximum_absolute_difference(const Matrix& left, const Matrix& right) {
+        double maximum = 0.0;
+        for (int row = 0; row < left.number_of_rows(); ++row) {
+            for (int column = 0; column < left.number_of_columns(); ++column) {
+                maximum = std::max(maximum, std::fabs(left(row, column) - right(row, column)));
+            }
+        }
+        return maximum;
+    }
+
+    static bool matrices_differ_materially(const Matrix& left, const Matrix& right) {
+        double scale = 0.0;
+        for (int row = 0; row < left.number_of_rows(); ++row) {
+            for (int column = 0; column < left.number_of_columns(); ++column) {
+                scale = std::max(scale, std::fabs(left(row, column)));
+            }
+        }
+        const double tolerance = 1e-8 * std::max(scale, 1e-12);
+        return maximum_absolute_difference(left, right) > tolerance;
     }
 
     // --- Profile helpers ------------------------------------------------------------------
@@ -1611,11 +1723,10 @@ class GeneralizedMethodOfMoments {
     }
 
     // Determines whether an optimizer termination status can supply a usable best-effort
-    // result: neither None nor Failure (C# `IsNonFailureTermination`; T13 -- this is what
-    // now accepts MaximumIterationsReached/MaximumFunctionEvaluationsReached as usable
-    // rather than requiring strict Success).
+    // result: none of None, Failure, or LineSearchFailed.
     static bool is_non_failure_termination(OptimizationStatus status) {
-        return status != OptimizationStatus::None && status != OptimizationStatus::Failure;
+        return status != OptimizationStatus::None && status != OptimizationStatus::Failure &&
+               status != OptimizationStatus::LineSearchFailed;
     }
 
     // Runs the primary optimizer with the optional BFGS-to-NelderMead fallback (C# 2108,
@@ -1766,11 +1877,19 @@ class GeneralizedMethodOfMoments {
             double new_q = q(new_values);
             convergence_history_.push_back(new_q);
 
-            // Check convergence: absolute parameter distance OR relative objective change.
+            // Check convergence: absolute parameter distance, relative objective change, or
+            // scale-relative parameter change.
             double distance = corehydro::numerics::distance(new_values, old_values);
             double rel_change = std::fabs(new_q - old_q) / (std::fabs(old_q) + 1e-15);
+            double rel_param_change = 0.0;
+            for (std::size_t i = 0; i < new_values.size(); ++i) {
+                double change = std::fabs(new_values[i] - old_values[i]) /
+                                std::max(1.0, std::fabs(old_values[i]));
+                if (change > rel_param_change) rel_param_change = change;
+            }
 
-            if (distance < absolute_tolerance_ || rel_change < relative_tolerance_) {
+            if (distance < absolute_tolerance_ || rel_change < relative_tolerance_ ||
+                rel_param_change < relative_tolerance_) {
                 converged_within_tolerance_ = true;
                 best_parameter_set_ = optimizer_->best_parameter_set().clone();
                 return;
@@ -1822,6 +1941,7 @@ class GeneralizedMethodOfMoments {
     bool use_nelder_mead_for_remaining_iterations_ = false;
     int optimizer_fallback_count_ = 0;
     bool converged_within_tolerance_ = false;
+    double selected_weight_moment_objective_ = std::numeric_limits<double>::quiet_NaN();
 
     std::unique_ptr<Optimizer> optimizer_;  // transient; null before estimation
     OptimizationStatus status_ = OptimizationStatus::None;
@@ -1830,9 +1950,12 @@ class GeneralizedMethodOfMoments {
     std::optional<Matrix> s_;
     std::optional<Matrix> w_;
     std::optional<Matrix> sigma_;
+    mutable CovarianceComputationStatus covariance_status_ =
+        CovarianceComputationStatus::NotComputed;
+    mutable std::optional<std::string> covariance_diagnostic_;
     ParameterSet best_parameter_set_;
-    double jstat_ = 0.0;
-    double jstat_pval_ = 0.0;
+    double jstat_ = std::numeric_limits<double>::quiet_NaN();
+    double jstat_pval_ = std::numeric_limits<double>::quiet_NaN();
     int gmm_iterations_ = 0;
     int total_function_evaluations_ = 0;
     std::vector<double> convergence_history_;

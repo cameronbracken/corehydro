@@ -1551,19 +1551,21 @@ test_that("an over-identified fit reports a real p-value from the chi-squared br
   expect_identical(dim(vcov(f)), c(2L, 2L)) # p x p, not q x q
 })
 
-test_that("OneStep is refused for an over-identified problem", {
-  # The ported estimator's own validation, and the one strategy/identification combination no
-  # just-identified fit on this surface can reach.
-  expect_error(
-    fit_gmm_moments(gmm_moments3, c(5, 0.5), c(0, 0.001), c(10, 10), length(gmm_data),
-                    strategy = "OneStep"),
-    "over-identified, so you cannot use the one-step estimation method"
-  )
-  # TwoStep and Iterative are accepted for the same problem.
+test_that("OneStep is accepted for an over-identified problem with NaN Hansen J", {
+  # BestFit v2.0.1 allows OneStep on over-identified problems, leaving Hansen's J and its p-value
+  # as NaN because the identity weighting matrix is not efficient.
+  f1 <- fit_gmm_moments(gmm_moments3, c(5, 0.5), c(0, 0.001), c(10, 10), length(gmm_data),
+                        strategy = "OneStep")
+  expect_identical(f1$degree_of_freedom, 1L)
+  expect_identical(f1$gmm_iterations, 1L)
+  expect_true(is.na(f1$j_stat))
+  expect_true(is.na(f1$j_stat_pval))
+  # TwoStep and Iterative are accepted for the same problem and compute a finite Hansen J.
   for (strategy in c("TwoStep", "Iterative")) {
     f <- fit_gmm_moments(gmm_moments3, c(5, 0.5), c(0, 0.001), c(10, 10), length(gmm_data),
                          strategy = strategy)
     expect_identical(f$degree_of_freedom, 1L)
+    expect_true(is.finite(f$j_stat) && f$j_stat >= 0)
   }
 })
 

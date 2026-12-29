@@ -1,7 +1,7 @@
 {
   "target": "PointProcessAnalysis",
   "kind": "analysis",
-  "source": "RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/PointProcessAnalysis.cs @ fc28c0c -- D6 EMITTER-VERIFIED exact oracle. PointProcessAnalysis drives a Bayesian DEMCzs MCMC over a peaks-over-threshold PointProcessModel (single-GEV mark distribution, explicit threshold/total_years) and assembles the frequency (mode) curve + credible band on the exceedance grid. The values below are the exact output of the real RMC.BestFit PointProcessAnalysis driven by tools/oracle_emitter (BuildAndRunAnalysis mirrors point_process_analysis::run(): drive the seeded BayesianAnalysis serially, then CreateFrequencyAnalysisResults); the seeded DEMCzs chain reproduces the ported C++ core to ~1e-10 relative. Values also reproduce bit-identically across C++/R/Python (shared compiled core + bit-exact Mersenne Twister). thinning_interval pinned to 1. Short run (iterations 100, output_length 400). Tolerance held at rel 1e-5 to absorb cross-platform MCMC float variation (the seeded chain runs many post-guard iterations; libm last-bit differences can accumulate across OSes).",
+  "source": "RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/PointProcessAnalysis.cs @ 0d478ef -- EMITTER-VERIFIED exact oracle (re-pinned at BestFit v2.0.1: AIC/BIC evaluate DataLogLikelihood at MAP rather than full LogLikelihood, and PointProcessAnalysis::get_point_estimate_distribution routes through PointProcessModel::get_distribution so RMSE reflects the model-transformed distribution). PointProcessAnalysis drives a Bayesian DEMCzs MCMC over a peaks-over-threshold PointProcessModel (single-GEV mark distribution, explicit threshold/total_years) and assembles the frequency (mode) curve + credible band on the exceedance grid. thinning_interval pinned to 1; short run (iterations 100, output_length 400); rel 1e-5.",
   "datasets": {
     "pot": [950, 1020, 1130, 980, 1250, 1090, 1430, 1010, 1180, 1620, 970, 1300, 1050, 1550, 1210]
   },
@@ -24,10 +24,10 @@
         { "method": "mean_curve", "args": [2], "expected": -37.61633668483614, "mode": "rel", "tol": 1e-5 },
         { "method": "lower_ci", "args": [2], "expected": -2056.510022385834, "mode": "rel", "tol": 1e-5 },
         { "method": "upper_ci", "args": [2], "expected": 1015.1249220615812, "mode": "rel", "tol": 1e-5 },
-        { "method": "aic", "expected": 303.7425402437069, "mode": "rel", "tol": 1e-5 },
-        { "method": "bic", "expected": 305.86669084701356, "mode": "rel", "tol": 1e-5 },
+        { "method": "aic", "expected": 243.30183921217684, "mode": "rel", "tol": 1e-5 },
+        { "method": "bic", "expected": 245.42598981548346, "mode": "rel", "tol": 1e-5 },
         { "method": "dic", "expected": 232.59088641192858, "mode": "rel", "tol": 1e-5 },
-        { "method": "rmse", "expected": 2555.9505317301901, "mode": "rel", "tol": 1e-5 }
+        { "method": "rmse", "expected": 3405.8809767810776, "mode": "rel", "tol": 1e-5 }
       ]
     }
   ]

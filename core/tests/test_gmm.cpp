@@ -44,6 +44,7 @@
 #include <string>
 #include <vector>
 
+#include "corehydro/estimation/covariance_computation_status.hpp"
 #include "corehydro/estimation/generalized_method_of_moments.hpp"
 #include "corehydro/estimation/gmm_delegates.hpp"
 #include "corehydro/estimation/numerical_diff.hpp"
@@ -55,6 +56,7 @@
 #include "corehydro/numerics/tools.hpp"
 #include "check.hpp"
 
+using corehydro::estimation::CovarianceComputationStatus;
 using corehydro::estimation::GeneralizedMethodOfMoments;
 using corehydro::estimation::MomentConditionResult;
 using corehydro::estimation::NumericalDiff;
@@ -212,12 +214,14 @@ void test_is_estimated_before_estimation_is_false() {
     CHECK_TRUE(!make_stub_gmm(2, 2).is_estimated());
 }
 
-// upstream (Expanded) JStat_BeforeEstimation_IsZero (JStat is a default double = 0; the
-// meaningful invariant is on IsEstimated)
-void test_jstat_before_estimation_is_zero() {
+// BestFit v2.0.1: JStat and JStatPval default to NaN before estimation.
+void test_jstat_before_estimation_is_nan() {
     auto gmm = make_stub_gmm(2, 2);
     CHECK_TRUE(!gmm.is_estimated());
-    CHECK_EQ(gmm.jstat(), 0.0);
+    CHECK_TRUE(std::isnan(gmm.jstat()));
+    CHECK_TRUE(std::isnan(gmm.jstat_pval()));
+    CHECK_TRUE(gmm.covariance_status() == CovarianceComputationStatus::NotComputed);
+    CHECK_TRUE(!gmm.covariance_diagnostic().has_value());
 }
 
 // upstream (Expanded) S_W_Sigma_BeforeEstimation_AreNull (C# null -> empty std::optional)
@@ -574,10 +578,21 @@ void test_estimate_guards() {
     auto under = make_stub_gmm(3, 2);
     CHECK_THROWS(under.estimate());
 
-    // Over-identified + OneStep -> throws.
-    auto over = make_stub_gmm(2, 4);
+    // BestFit v2.0.1: Over-identified + OneStep is now allowed (fixed-weight GMM).
+    auto over_moments = [](const std::vector<double>& theta) -> MomentConditionResult {
+        Vector g(2);
+        g[0] = theta[0] - 5.0;
+        g[1] = theta[0] - 7.0;
+        Matrix s(2, 2);
+        s(0, 0) = 1.0;
+        s(1, 1) = 4.0;
+        return {g, s};
+    };
+    GeneralizedMethodOfMoments over(over_moments, 1, 2, kToyN, {2.0}, {0.0}, {10.0});
     over.set_estimation_strategy(GMMEstimationStrategy::OneStep);
-    CHECK_THROWS(over.estimate());
+    CHECK_TRUE(over.estimate());
+    CHECK_TRUE(over.is_estimated());
+    CHECK_NEAR(over.best_parameter_set().values[0], 6.0, 1e-6);
 }
 
 void test_under_identified_with_penalty_estimates() {
@@ -645,16 +660,16 @@ void test_covariance_matrix_guards_and_failure_fallback() {
     for (int i = 0; i < 2; ++i)
         for (int j = 0; j < 2; ++j) CHECK_NEAR(cov(i, j), s(i, j) / kToyN, 1e-8);
 
-    // A throwing moment function inside GetCovariance -> caught -> zero matrix (silent guard).
+    // BestFit v2.0.1: a throwing moment function inside GetCovariance throws std::runtime_error
+    // instead of silently returning a zero matrix, and records Failed status + diagnostic.
     auto throwing_moments = [](const std::vector<double>&) -> MomentConditionResult {
         throw std::runtime_error("boom");
     };
     GeneralizedMethodOfMoments bad(throwing_moments, 2, 2, 10, {0.5, 0.5}, {0.0, 0.0},
                                    {1.0, 1.0});
-    Matrix zero = bad.get_covariance({0.5, 0.5});
-    CHECK_EQ(zero.number_of_rows(), 2);
-    CHECK_EQ(zero(0, 0), 0.0);
-    CHECK_EQ(zero(1, 1), 0.0);
+    CHECK_THROWS_MSG(bad.get_covariance({0.5, 0.5}), "boom");
+    CHECK_TRUE(bad.covariance_status() == CovarianceComputationStatus::Failed);
+    CHECK_TRUE(bad.covariance_diagnostic().has_value());
 }
 
 // The Influence Diagnostics methods are ported (D4), but require a pointwise moment condition
@@ -711,11 +726,12 @@ void test_is_valid_reports_errors() {
     CHECK_TRUE(!under.is_valid(errors));
     CHECK_EQ(static_cast<int>(errors.size()), 1);
 
+    // BestFit v2.0.1: over-identified OneStep is valid.
     auto over = make_stub_gmm(2, 4);
     over.set_estimation_strategy(GMMEstimationStrategy::OneStep);
     errors.clear();
-    CHECK_TRUE(!over.is_valid(errors));
-    CHECK_EQ(static_cast<int>(errors.size()), 1);
+    CHECK_TRUE(over.is_valid(errors));
+    CHECK_TRUE(errors.empty());
 }
 
 void test_clone_copies_configuration() {
@@ -1075,6 +1091,290 @@ void test_try_get_covariance_fails_for_throwing_moments() {
     CHECK_TRUE(!ok);
     CHECK_EQ(covariance(0, 0), 0.0);
     CHECK_EQ(covariance(1, 1), 0.0);
+    CHECK_TRUE(bad.covariance_status() == CovarianceComputationStatus::Failed);
+    CHECK_TRUE(bad.covariance_diagnostic().has_value());
+}
+
+// ======================================================================================
+// PART 4 -- BestFit v2.0.1 tests: Hansen's J-statistic scope & selected-weight objective,
+// eigenvalue-cap removal (TR-085), non-mutating covariance & OneStep fixed-weight covariance,
+// scale-relative iterative convergence, LineSearchFailed rejection, and consistent
+// half-quadratic leverage diagnostics.
+// ======================================================================================
+
+void test_hansen_j_statistic_two_step_iterative_and_scope_rules() {
+    // 1. Over-identified TwoStep (q=2, p=1, df=1):
+    //    g(theta) = (theta - 5, theta - 7), S(theta) = diag(1, 4) at step-1 estimate theta1 = 6,
+    //    but varies with theta: S(theta) = diag(1, 1 + 0.5 * theta).
+    //    Step 1 (W = I): theta1 = 6.0 -> S(6) = diag(1, 4), W_step2 = diag(1, 0.25).
+    //    Step 2 (W = diag(1, 0.25)): minimizes (theta-5)^2 + 0.25*(theta-7)^2 -> theta2 = 5.4.
+    //    Selected-weight objective at theta2 = 5.4:
+    //      g(5.4) = (0.4, -1.6), g' W_step2 g = 0.16 * 1 + 2.56 * 0.25 = 0.8.
+    //    PostProcess refreshes S and W to S(5.4) = diag(1, 3.7) for covariance, while
+    //    Hansen's J MUST keep the completed fit's selected-weight objective:
+    //      J = n * 0.8 = 25 * 0.8 = 20.0, pval = 1 - ChiSquared(1).cdf(20.0).
+    auto state_dep_moments = [](const std::vector<double>& theta) -> MomentConditionResult {
+        Vector g(2);
+        g[0] = theta[0] - 5.0;
+        g[1] = theta[0] - 7.0;
+        Matrix s(2, 2);
+        s(0, 0) = 1.0;
+        s(1, 1) = 1.0 + 0.5 * theta[0];
+        return {g, s};
+    };
+
+    GeneralizedMethodOfMoments two_step(state_dep_moments, 1, 2, kToyN, {6.0}, {0.0}, {10.0});
+    two_step.set_estimation_strategy(GMMEstimationStrategy::TwoStep);
+    CHECK_TRUE(two_step.estimate());
+    CHECK_NEAR(two_step.best_parameter_set().values[0], 5.4, 1e-6);
+    CHECK_NEAR(two_step.objective_function_value(), 0.8, 1e-6);
+
+    two_step.post_process(/*use_sandwich=*/true, /*compute_jstat=*/true);
+    // S and W were refreshed to theta2 = 5.4 -> S(1, 1) = 1 + 0.5 * 5.4 = 3.7.
+    CHECK_TRUE(two_step.s().has_value());
+    CHECK_NEAR((*two_step.s())(1, 1), 3.7, 1e-5);
+    CHECK_NEAR((*two_step.w())(1, 1), 1.0 / 3.7, 1e-5);
+    // J still uses W_step2 (g' W_step2 g = 0.8), NOT the refreshed W!
+    const double expected_j = kToyN * 0.8;
+    const double expected_pval = 1.0 - ChiSquared(1).cdf(expected_j);
+    CHECK_NEAR(two_step.jstat(), expected_j, 1e-5);
+    CHECK_NEAR(two_step.jstat_pval(), expected_pval, 1e-6);
+
+    // 2. Over-identified Iterative (unpenalized): J = n * g(theta*)' W* g(theta*).
+    GeneralizedMethodOfMoments iterative(over_identified_moments, 1, 2, kToyN, {6.0}, {0.0}, {10.0});
+    iterative.set_estimation_strategy(GMMEstimationStrategy::Iterative);
+    CHECK_TRUE(iterative.estimate());
+    iterative.post_process(true, true);
+    CHECK_NEAR(iterative.jstat(), kToyN * 0.8, 1e-5);
+    CHECK_NEAR(iterative.jstat_pval(), 1.0 - ChiSquared(1).cdf(kToyN * 0.8), 1e-6);
+
+    // 3. Over-identified OneStep: J and JStatPval remain NaN even with compute_jstat = true.
+    GeneralizedMethodOfMoments one_step(over_identified_moments, 1, 2, kToyN, {6.0}, {0.0}, {10.0});
+    one_step.set_estimation_strategy(GMMEstimationStrategy::OneStep);
+    CHECK_TRUE(one_step.estimate());
+    one_step.post_process(true, true);
+    CHECK_TRUE(std::isnan(one_step.jstat()));
+    CHECK_TRUE(std::isnan(one_step.jstat_pval()));
+
+    // 4. Just-identified (df == 0): J and JStatPval remain NaN.
+    auto just_id = make_toy_gmm_analytic_jacobian();
+    CHECK_TRUE(just_id.estimate());
+    just_id.post_process(true, true);
+    CHECK_TRUE(std::isnan(just_id.jstat()));
+    CHECK_TRUE(std::isnan(just_id.jstat_pval()));
+
+    // 5. Penalized over-identified TwoStep: J and JStatPval remain NaN.
+    GeneralizedMethodOfMoments penalized(
+        over_identified_moments, 1, 2, kToyN, {6.0}, {0.0}, {10.0}, std::nullopt, nullptr,
+        [](const std::vector<double>& t) { return 0.1 * (t[0] - 5.5) * (t[0] - 5.5); });
+    penalized.set_estimation_strategy(GMMEstimationStrategy::TwoStep);
+    CHECK_TRUE(penalized.estimate());
+    penalized.post_process(true, true);
+    CHECK_TRUE(std::isnan(penalized.jstat()));
+    CHECK_TRUE(std::isnan(penalized.jstat_pval()));
+}
+
+void test_covariance_scale_invariance_no_eigenvalue_cap_and_no_state_mutation() {
+    // 1. TR-085 scale invariance: SPD moment covariance with eigenvalues spanning 1e8 (> 50x
+    //    median 1e4). The former MatrixRegularization::regularize cap at 50*median distorted
+    //    the largest variance by 200x; make_symmetric_positive_definite preserves all scales
+    //    and reports Available (not Regularized).
+    auto wide_scale_moments = [](const std::vector<double>& theta) -> MomentConditionResult {
+        Vector g(3);
+        g[0] = theta[0] - 1.0;
+        g[1] = theta[1] - 2.0;
+        g[2] = theta[2] - 3.0;
+        Matrix s(3, 3);
+        s(0, 0) = 1.0;
+        s(1, 1) = 1.0e4;
+        s(2, 2) = 1.0e8;
+        return {g, s};
+    };
+    auto id3 = [](const std::vector<double>&) -> Matrix2D {
+        return {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
+    };
+    GeneralizedMethodOfMoments wide_gmm(wide_scale_moments, 3, 3, 25, {1.0, 2.0, 3.0},
+                                        {-10.0, -10.0, -10.0}, {10.0, 10.0, 10.0}, std::nullopt,
+                                        id3);
+
+    Matrix cov(3, 3);
+    CHECK_TRUE(wide_gmm.try_get_covariance({1.0, 2.0, 3.0}, true, cov));
+    CHECK_TRUE(wide_gmm.covariance_status() == CovarianceComputationStatus::Available);
+    CHECK_TRUE(!wide_gmm.covariance_diagnostic().has_value());
+    CHECK_NEAR(cov(0, 0), 1.0 / 25.0, 1e-10);
+    CHECK_NEAR(cov(1, 1), 1.0e4 / 25.0, 1e-6);
+    CHECK_NEAR(cov(2, 2), 1.0e8 / 25.0, 1e-2);
+    // Querying covariance must NOT mutate s() or w()!
+    CHECK_TRUE(!wide_gmm.s().has_value());
+    CHECK_TRUE(!wide_gmm.w().has_value());
+
+    // 2. Fixed-weight OneStep preserves W across estimate(), post_process(), and get_covariance(),
+    //    and uses fixed W in Bread = D' W D and Meat = D' W S W D:
+    //      D = [1, 1]', W = diag(2, 1), S = diag(1, 4), n = 25:
+    //      Bread = 2 + 1 = 3, Meat = 2^2 * 1 + 1^2 * 4 = 8, Sigma = (8 / 9) / 25.
+    Matrix fixed_w(2, 2);
+    fixed_w(0, 0) = 2.0;
+    fixed_w(1, 1) = 1.0;
+    auto jac_ones = [](const std::vector<double>&) -> Matrix2D { return {{1.0}, {1.0}}; };
+    GeneralizedMethodOfMoments one_step(over_identified_moments, 1, 2, kToyN, {5.5}, {0.0}, {10.0},
+                                        fixed_w, jac_ones);
+    one_step.set_estimation_strategy(GMMEstimationStrategy::OneStep);
+    CHECK_TRUE(one_step.estimate());
+    // Minimizes 2*(t - 5)^2 + 1*(t - 7)^2 -> t* = 17 / 3.
+    CHECK_NEAR(one_step.best_parameter_set().values[0], 17.0 / 3.0, 1e-6);
+    one_step.post_process(true, false);
+
+    CHECK_TRUE(one_step.w().has_value());
+    CHECK_NEAR((*one_step.w())(0, 0), 2.0, 1e-12);
+    CHECK_NEAR((*one_step.w())(1, 1), 1.0, 1e-12);
+    CHECK_TRUE(one_step.covariance_status() == CovarianceComputationStatus::Available);
+    CHECK_NEAR((*one_step.sigma())(0, 0), (8.0 / 9.0) / kToyN, 1e-9);
+
+    // 3. Indefinite S triggers Regularized status and non-empty diagnostic.
+    auto indef_moments = [](const std::vector<double>& theta) -> MomentConditionResult {
+        Vector g(2);
+        g[0] = theta[0] - 1.0;
+        g[1] = theta[1] - 2.0;
+        Matrix s(2, 2);
+        s(0, 0) = 1.0;
+        s(1, 1) = -0.1;  // non-SPD -> ridge regularization required
+        return {g, s};
+    };
+    GeneralizedMethodOfMoments indef_gmm(indef_moments, 2, 2, 25, {1.0, 2.0}, {-10.0, -10.0},
+                                         {10.0, 10.0}, std::nullopt, identity_jacobian);
+    Matrix reg_cov(2, 2);
+    CHECK_TRUE(indef_gmm.try_get_covariance({1.0, 2.0}, true, reg_cov));
+    CHECK_TRUE(indef_gmm.covariance_status() == CovarianceComputationStatus::Regularized);
+    CHECK_TRUE(indef_gmm.covariance_diagnostic().has_value());
+    CHECK_TRUE(reg_cov(0, 0) > 0.0 && reg_cov(1, 1) > 0.0);
+
+    // 4. OneStep covariance without W set -> fails explicitly with Failed status.
+    GeneralizedMethodOfMoments no_w_one_step(over_identified_moments, 1, 2, kToyN, {5.5}, {0.0},
+                                             {10.0});
+    no_w_one_step.set_estimation_strategy(GMMEstimationStrategy::OneStep);
+    Matrix failed_cov(1, 1);
+    CHECK_TRUE(!no_w_one_step.try_get_covariance({5.5}, true, failed_cov));
+    CHECK_TRUE(no_w_one_step.covariance_status() == CovarianceComputationStatus::Failed);
+    CHECK_THROWS(no_w_one_step.get_covariance({5.5}, true));
+}
+
+void test_iterative_scale_relative_parameter_convergence() {
+    // Large-scale over-identified problem where parameter sits at ~1e6 and shifts by 1e-3
+    // between pass 1 (W = I) and pass 2 (W = S^-1):
+    //   distance = 1e-3 > absolute_tolerance (1e-8)
+    //   rel_change in Q > relative_tolerance (1e-8)
+    //   rel_param_change = 1e-3 / 1e6 = 1e-9 < relative_tolerance (1e-8)!
+    // Without the v2.0.1 scale-relative parameter test, max_gmm_iterations = 2 would NOT
+    // declare convergence on pass 2.
+    auto large_scale_moments = [](const std::vector<double>& theta) -> MomentConditionResult {
+        Vector g(2);
+        g[0] = theta[0] - 1.0e6;
+        g[1] = theta[0] - (1.0e6 + 0.002);
+        Matrix s(2, 2);
+        s(0, 0) = 1.0;
+        s(1, 1) = 9.0;  // pass 1 (W=I): 1e6 + 0.001; pass 2 (W=diag(1, 1/9)): 1e6 + 0.0002 -> delta = 8e-4
+        return {g, s};
+    };
+    auto jac_ones = [](const std::vector<double>&) -> Matrix2D { return {{1.0}, {1.0}}; };
+    GeneralizedMethodOfMoments gmm(large_scale_moments, 1, 2, 25, {1.0e6}, {0.0}, {2.0e6},
+                                   std::nullopt, jac_ones);
+    gmm.set_estimation_strategy(GMMEstimationStrategy::Iterative);
+    gmm.set_max_gmm_iterations(2);
+    gmm.set_absolute_tolerance(1e-8);
+    gmm.set_relative_tolerance(1e-8);
+
+    CHECK_TRUE(gmm.estimate());
+    CHECK_TRUE(gmm.is_estimated());
+    CHECK_EQ(gmm.gmm_iterations(), 2);
+    CHECK_TRUE(gmm.converged_within_tolerance());
+}
+
+void test_line_search_failed_is_rejected_and_triggers_fallback() {
+    // Provide a poisoned analytic Jacobian whose sign is inverted relative to the true gradient
+    // (+g -> -g), so BFGS computes an ASCENT direction and terminates with LineSearchFailed
+    // rather than Success or MaximumFunctionEvaluationsReached.
+    auto negated_jacobian = [](const std::vector<double>&) -> Matrix2D {
+        return {{-1.0, 0.0}, {0.0, -1.0}};
+    };
+
+    // 1. With fallback disabled on TwoStep: BFGS terminates with LineSearchFailed,
+    //    is_non_failure_termination(LineSearchFailed) is false, so minimize_with_fallback()
+    //    returns false and TwoStep aborts before pass 2 (gmm_iterations == 1, s() unset),
+    //    while still retaining BFGS's best finite point (2, 8) per C# MinimizeWithFallback.
+    GeneralizedMethodOfMoments no_fb(toy_moments, 2, 2, kToyN, {2.0, 8.0}, {0.0, 0.0}, {10.0, 10.0},
+                                     std::nullopt, negated_jacobian);
+    no_fb.set_estimation_strategy(GMMEstimationStrategy::TwoStep);
+    no_fb.set_use_fallback_optimizer(false);
+    CHECK_TRUE(no_fb.estimate());
+    CHECK_TRUE(no_fb.status() == OptimizationStatus::LineSearchFailed);
+    CHECK_EQ(no_fb.gmm_iterations(), 1);
+    CHECK_TRUE(!no_fb.s().has_value());
+    CHECK_EQ(no_fb.optimizer_fallback_count(), 0);
+    CHECK_NEAR(no_fb.best_parameter_set().values[0], 2.0, 1e-12);
+    CHECK_NEAR(no_fb.best_parameter_set().values[1], 8.0, 1e-12);
+
+    // 2. With fallback enabled: LineSearchFailed triggers the Nelder-Mead fallback and recovers
+    //    the analytic optimum.
+    GeneralizedMethodOfMoments with_fb(toy_moments, 2, 2, kToyN, {2.0, 8.0}, {0.0, 0.0},
+                                       {10.0, 10.0}, std::nullopt, negated_jacobian);
+    with_fb.set_estimation_strategy(GMMEstimationStrategy::OneStep);
+    with_fb.set_use_fallback_optimizer(true);
+    CHECK_TRUE(with_fb.estimate());
+    CHECK_TRUE(with_fb.is_estimated());
+    CHECK_EQ(with_fb.optimizer_fallback_count(), 1);
+    CHECK_NEAR(with_fb.best_parameter_set().values[0], kC1, 1e-4);
+    CHECK_NEAR(with_fb.best_parameter_set().values[1], kC2, 1e-4);
+}
+
+void test_leverage_diagnostics_uses_consistent_half_quadratic_objective() {
+    // Compare get_leverage_diagnostics() with NO penalty vs a identically-zero penalty.
+    // In v2.0.1 both paths use the same half-quadratic diagnostic objective 0.5 * g' W g + penalty,
+    // so fit influence, variance influence, and total leverage must match identically.
+    const std::vector<double> xs{4.0, 4.5, 5.0, 5.5, 6.0};
+    const std::vector<double> ys{2.0, 2.5, 3.0, 3.5, 4.0};
+    auto pw_moments = [xs, ys](const std::vector<double>& theta) -> Matrix2D {
+        Matrix2D rows;
+        rows.reserve(xs.size());
+        for (std::size_t i = 0; i < xs.size(); ++i) {
+            rows.push_back({theta[0] - xs[i], theta[1] - ys[i]});
+        }
+        return rows;
+    };
+    auto sample_moments = [xs, ys](const std::vector<double>& theta) -> MomentConditionResult {
+        Vector g(2);
+        for (std::size_t i = 0; i < xs.size(); ++i) {
+            g[0] += (theta[0] - xs[i]) / static_cast<double>(xs.size());
+            g[1] += (theta[1] - ys[i]) / static_cast<double>(xs.size());
+        }
+        return {g, toy_s()};
+    };
+
+    GeneralizedMethodOfMoments unpenalized(sample_moments, 2, 2, static_cast<int>(xs.size()),
+                                           {2.0, 8.0}, {0.0, 0.0}, {10.0, 10.0}, std::nullopt,
+                                           identity_jacobian, nullptr, pw_moments);
+    GeneralizedMethodOfMoments zero_penalty(
+        sample_moments, 2, 2, static_cast<int>(xs.size()), {2.0, 8.0}, {0.0, 0.0}, {10.0, 10.0},
+        std::nullopt, identity_jacobian, [](const std::vector<double>&) { return 0.0; },
+        pw_moments);
+
+    CHECK_TRUE(unpenalized.estimate());
+    CHECK_TRUE(zero_penalty.estimate());
+    unpenalized.post_process();
+    zero_penalty.post_process();
+
+    auto ld_unpen = unpenalized.get_leverage_diagnostics();
+    auto ld_zpen = zero_penalty.get_leverage_diagnostics();
+
+    CHECK_EQ(ld_unpen.observations().size(), xs.size());
+    CHECK_EQ(ld_zpen.observations().size(), xs.size());
+    for (std::size_t i = 0; i < xs.size(); ++i) {
+        CHECK_NEAR(ld_unpen.observations()[i].fit_influence(),
+                   ld_zpen.observations()[i].fit_influence(), 1e-8);
+        CHECK_NEAR(ld_unpen.observations()[i].variance_influence(),
+                   ld_zpen.observations()[i].variance_influence(), 1e-8);
+        CHECK_NEAR(ld_unpen.observations()[i].leverage(), ld_zpen.observations()[i].leverage(),
+                   1e-8);
+    }
 }
 
 }  // namespace
@@ -1096,7 +1396,7 @@ int main() {
     test_absolute_tolerance_setter_round_trips();
     test_relative_tolerance_setter_round_trips();
     test_is_estimated_before_estimation_is_false();
-    test_jstat_before_estimation_is_zero();
+    test_jstat_before_estimation_is_nan();
     test_s_w_sigma_before_estimation_are_null();
     test_total_function_evaluations_before_estimation_is_zero();
     test_gmm_iterations_before_estimation_is_zero();
@@ -1149,6 +1449,13 @@ int main() {
     test_max_function_evaluations_reached_is_accepted_without_fallback();
     test_try_get_covariance_succeeds_for_good_fit();
     test_try_get_covariance_fails_for_throwing_moments();
+
+    // PART 4: BestFit v2.0.1 tests.
+    test_hansen_j_statistic_two_step_iterative_and_scope_rules();
+    test_covariance_scale_invariance_no_eigenvalue_cap_and_no_state_mutation();
+    test_iterative_scale_relative_parameter_convergence();
+    test_line_search_failed_is_rejected_and_triggers_fallback();
+    test_leverage_diagnostics_uses_consistent_half_quadratic_objective();
 
     return chtest::summary("gmm");
 }
