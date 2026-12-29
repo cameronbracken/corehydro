@@ -1,18 +1,10 @@
-// ported from: Numerics/Distributions/Univariate/Deterministic.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/Deterministic.cs @ f97fb00
 //
 // Deterministic (degenerate) point-mass distribution with a single value. Logic mirrors
 // the C# source method-for-method. PDF returns 1 at the value and 0 elsewhere (mirroring
 // the C# integer-spike convention). Minimum == Maximum == Value (degenerate support).
-// SD, skewness, and kurtosis are undefined (NaN). Implements IEstimation (MoM only).
-// The WPF PDF-graph builder is not ported.
-// Re-audited against v2.1.4's "Harden distribution parameter validation" wave: C#'s
-// SetParameters previously assigned `Value` (an auto-property) WITHOUT ever computing
-// `_parametersValid` at all, so a Deterministic distribution's ParametersValid was always
-// the base class's `true` default regardless of the value (NaN/Infinity included) -- a
-// real coverage gap, now closed by an explicit `_parametersValid = ValidateParameters(...)`
-// call. This port's set_parameters already computed parameters_valid_ via validate() (NaN/
-// Infinity rejection) on every call -- pre-aligned (already stricter than the pre-wave C#),
-// no code change; the gap here was fixture coverage only (see deterministic.json).
+// StandardDeviation is 0.0 (v2.3.0 fix, was NaN); skewness and kurtosis are undefined (NaN).
+// Implements IEstimation (MoM only). The WPF PDF-graph builder is not ported.
 #pragma once
 #include <string>
 #include <cmath>
@@ -28,10 +20,20 @@ namespace corehydro::numerics::distributions {
 
 class Deterministic : public UnivariateDistributionBase, public IEstimation {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     Deterministic() { set_parameters(0.5); }
     explicit Deterministic(double value) { set_parameters(value); }
 
     double value() const { return value_; }
+    void set_value(double val) { set_parameters(val); }
 
     // --- Identity / parameters ---
     UnivariateDistributionType type() const override {
@@ -50,8 +52,8 @@ class Deterministic : public UnivariateDistributionBase, public IEstimation {
     double mean() const override { return value_; }
     double median() const override { return value_; }
     double mode() const override { return value_; }
-    // SD, skewness, kurtosis are undefined for a degenerate point-mass distribution.
-    double standard_deviation() const override { return kNaN; }
+    // Standard deviation is 0 for a point mass (v2.3.0); skewness and kurtosis are undefined.
+    double standard_deviation() const override { return 0.0; }
     double skewness() const override { return kNaN; }
     double kurtosis() const override { return kNaN; }
     // Degenerate support: the entire probability mass is at the single point.
@@ -61,20 +63,23 @@ class Deterministic : public UnivariateDistributionBase, public IEstimation {
     // --- Distribution functions ---
     // PDF returns 1 at the mass point and 0 elsewhere (matches C# spike convention).
     double pdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("Deterministic: invalid parameters");
         if (x != value_) return 0.0;
         return 1.0;
     }
 
     // CDF is a unit step at Value.
     double cdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("Deterministic: invalid parameters");
         if (x < value_) return 0.0;
         return 1.0;
     }
 
     // InverseCDF always returns Value (the only point with non-zero mass).
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
+        if (!parameters_valid_) throw std::out_of_range("Deterministic: invalid parameters");
         return value_;
     }
 

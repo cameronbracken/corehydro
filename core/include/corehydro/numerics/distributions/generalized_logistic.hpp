@@ -1,15 +1,15 @@
-// ported from: Numerics/Distributions/Univariate/GeneralizedLogistic.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/GeneralizedLogistic.cs @ f97fb00
 //
-// Generalized Logistic distribution: parameters ξ (location), α (scale), κ (shape).
+// Generalized Logistic distribution: parameters xi (location), alpha (scale), kappa (shape).
 // Mirrors the C# source method-for-method. The IBootstrappable, IStandardError, and
 // WPF helpers are not ported (desktop / uncertainty-analysis concerns).
-// κ→0 limit branch: standard logistic distribution.
-// κ > 0: bounded above at ξ + α/κ.
-// κ < 0: bounded below at ξ + α/κ.
-// v2.1.4 (2a0357a) upstreams the exact κ==0 limit (previously an intentional C++
+// kappa->0 limit branch: standard logistic distribution.
+// kappa > 0: bounded above at xi + alpha/kappa.
+// kappa < 0: bounded below at xi + alpha/kappa.
+// v2.1.4 (2a0357a) upstreams the exact kappa==0 limit (previously an intentional C++
 // divergence -- see docs/upstream-csharp-issues.md) and adds a third branch for
-// |κ|<=NearZero (nonzero): a truncated Taylor series in κ, avoiding the ill-conditioned
-// sin(κπ)/(κπ) evaluation for tiny nonzero κ. Series coefficients transcribed exactly
+// |kappa|<=NearZero (nonzero): a truncated Taylor series in kappa, avoiding the ill-conditioned
+// sin(kappapi)/(kappapi) evaluation for tiny nonzero kappa. Series coefficients transcribed exactly
 // from the C# source (not independently derived).
 #pragma once
 #include <string>
@@ -40,6 +40,15 @@ class GeneralizedLogistic : public UnivariateDistributionBase,
                             public IMaximumLikelihoodEstimation,
                             public IStandardError {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     GeneralizedLogistic() { set_parameters(100.0, 10.0, 0.0); }
     GeneralizedLogistic(double location, double scale, double shape) {
         set_parameters(location, scale, shape);
@@ -209,7 +218,7 @@ class GeneralizedLogistic : public UnivariateDistributionBase,
         }
     }
 
-    // Solve for shape κ from skewness using Brent's method inside the open moment domain
+    // Solve for shape kappa from skewness using Brent's method inside the open moment domain
     // (-1/3, 1/3), mirroring GeneralizedLogistic.cs:474-482 @ 7e8e8d1.
     double solve_for_kappa(double skew) const {
         if (!std::isfinite(skew))

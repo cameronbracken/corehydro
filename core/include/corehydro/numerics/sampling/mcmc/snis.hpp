@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/MCMC/SNIS.cs @ 7e8e8d1
+// ported from: Numerics/Sampling/MCMC/SNIS.cs @ f97fb00
 //
 // Self-Normalizing Importance Sampling (SNIS): not a Markov chain at all -- every draw is
 // independent, either straight from the priors (naive Monte Carlo) or from an optional
@@ -6,40 +6,40 @@
 // from a successful MAP fit's Fisher-information covariance, inflated 2.5x). `ChainIteration`
 // is therefore a no-op stub (never called -- see below); `Sample()` is entirely overridden.
 //
-// `Sample()` draw order (verbatim): (1) `InitializeChains()` is called for its SIDE EFFECTS
-// ONLY (running MAP/DifferentialEvolution when `Initialize == MAP`, setting the base class's
-// protected `map_successful_`/`mvn_` -- its own returned initial ParameterSet vector is
-// discarded, exactly as C# calls `InitializeChains();` as a bare statement); (2)
-// `InitializeCustomSettings()` builds `snis_mvn_` from that MAP fit if importance sampling
-// wasn't already configured via the ctor; (3) `ValidateSettings()` -- SNIS's own COMPLETE
-// REPLACEMENT of the base validation (not calling the base implementation, since the base
-// requires `WarmupIterations >= 1` while SNIS's ctor forces `WarmupIterations == 0` -- these
-// are irreconcilable, so C# doesn't call `base.ValidateSettings()` either); (4) `_masterPRNG`
-// (this port's `master_prng_`) is RE-CREATED from `PRNGSeed` here, a SECOND time (the first
-// being the ordinary one inside `Reset()`/the ctor) -- this is why `MarkovChains`/`Output`/
-// `AcceptCount`/`SampleCount`/`MeanLogLikelihood`/`MAP` are all rebuilt inline rather than
-// relying on `reset()`'s versions; (5) `_masterPRNG.NextDoubles(Iterations, NumberOfParameters)`
-// draws the ENTIRE parameter-uniform grid up front, using the sub-MersenneTwister-per-column
-// pattern from `extension_methods.hpp` (P3.2) -- one sub-generator seeded per DIMENSION, each
-// advanced `Iterations` times; getting this single call wrong (e.g. drawing per-iteration
-// instead) desyncs every downstream value against the real C# output.
+// `Sample()` draw order (verbatim @ f97fb00): (1) `ValidateSettings()` runs FIRST so invalid
+// configurations fail fast before MAP optimization -- SNIS's own COMPLETE REPLACEMENT of the
+// base validation (not calling the base implementation, since the base requires
+// `WarmupIterations >= 1` while SNIS's ctor forces `WarmupIterations == 0`); (2)
+// `InitializeChains()` is called for its SIDE EFFECTS ONLY (running MAP/DifferentialEvolution
+// when `Initialize == MAP`, setting the base class's protected `map_successful_`/`mvn_` --
+// its own returned initial ParameterSet vector is discarded, exactly as C# calls
+// `InitializeChains();` as a bare statement); (3) `InitializeCustomSettings()` builds
+// `snis_mvn_` from that MAP fit if importance sampling wasn't already configured via the
+// ctor; (4) `_masterPRNG` (this port's `master_prng_`) is RE-CREATED from `PRNGSeed` here, a
+// SECOND time (the first being the ordinary one inside `Reset()`/the ctor) -- this is why
+// `MarkovChains`/`Output`/`AcceptCount`/`SampleCount`/`MeanLogLikelihood`/`MAP` are all
+// rebuilt inline rather than relying on `reset()`'s versions; (5)
+// `_masterPRNG.NextDoubles(Iterations, NumberOfParameters)` draws the ENTIRE
+// parameter-uniform grid up front, using the sub-MersenneTwister-per-column pattern from
+// `extension_methods.hpp` -- one sub-generator seeded per DIMENSION, each advanced
+// `Iterations` times.
 //
-// `Parallel.For` (twice: the per-draw evaluation loop, and the posterior-weight
-// normalization loop) is not ported -- see mcmc_sampler.hpp's file header on why this port is
-// single-threaded by design. Both C# loops write to DISTINCT, pre-sized array slots with no
-// cross-iteration dependency (unlike RWMH/ARWMH's sequential per-chain PRNG stream), so an
-// ordinary `for` loop reproduces the exact same values regardless of iteration order.
+// `Parallel.For` / `ForEachDraw` (the per-draw evaluation loop and the posterior-weight
+// normalization loop) are executed serially -- see mcmc_sampler.hpp's file header on why this
+// port is single-threaded by design. Both loops write to DISTINCT, pre-sized array slots with
+// no cross-iteration dependency, so serial execution is bit-identical to C#'s parallel and
+// serial schedules.
 //
-// SORT-COMPARATOR DISCREPANCY (transcribed verbatim, not "fixed" -- a new upstream finding,
-// logged in docs/upstream-csharp-issues.md): the C# comment above the sort call reads "Sort
-// list in ascending order of posterior weights", but the comparator itself is
-// `(x, y) => x.Fitness.CompareTo(y.Fitness)` -- it sorts by `Fitness` (the raw
-// log-likelihood), NOT by `Weight` (the just-computed normalized posterior weight the comment
-// describes and the very next lines' CDF construction actually consume). For naive Monte
-// Carlo (no importance distribution) `Weight` and `Fitness` coincide, so this is
-// unobservable; WITH importance sampling they diverge (`Weight = Fitness - mvn.LogPDF(...)`),
-// so the two orderings are genuinely different sorts. `std::stable_sort` matches v2.2.0's
-// `OrderBy(x => x.Fitness)`, so tied fitness values retain seeded draw order across runtimes.
+// v2.3.0 fixes (all transcribed verbatim from SNIS.cs @ f97fb00):
+//   - `validate_settings()` precedes `initialize_chains()`/`initialize_custom_settings()`.
+//   - Naive Monte Carlo mode subtracts the joint prior log-density (`weight = log_lh - log_prior`)
+//     because `LogLikelihoodFunction` returns the full unnormalized log-posterior.
+//   - `map_` maximizes finite `fitness` (log-posterior), while the log-sum-exp normalization
+//     shift `max_w` maximizes finite `weight` separately.
+//   - `markov_chains_[0]` is stably sorted ascending by normalized `.weight` (matching the
+//     quantity the resampling CDF accumulates).
+//   - Output resampling uses a forward inverse-CDF scan (`while (idx < iterations_ - 1 &&
+//     cdf[idx] < rnd_out[i]) ++idx;`) at the Weibull plotting positions.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -50,7 +50,6 @@
 #include <stdexcept>
 #include <vector>
 
-#include "corehydro/numerics/data/interpolation/search.hpp"
 #include "corehydro/numerics/data/plotting_positions.hpp"
 #include "corehydro/numerics/distributions/multivariate/multivariate_normal.hpp"
 #include "corehydro/numerics/math/linalg/matrix.hpp"
@@ -87,11 +86,12 @@ class SNIS : public MCMCSampler {
     // Perform importance sampling. Entirely replaces the base class's driver -- see file
     // header.
     void sample() override {
+        // Validate before initializing, because MAP initialization runs a full optimization.
+        validate_settings();
         initialize_chains();  // Side effects only (MAP fit); return value discarded.
         initialize_custom_settings();
-        validate_settings();
-        // ParallelizeChains / ResumeSimulation / CancellationTokenSource are omitted --
-        // desktop/threading concerns, not math (see mcmc_sampler.hpp's file header).
+        // ParallelizeChains / CancellationTokenSource are omitted -- desktop/threading
+        // concerns, not math (see mcmc_sampler.hpp's file header).
         resume_simulation = false;
 
         // Create inputs.
@@ -123,25 +123,36 @@ class SNIS : public MCMCSampler {
                 log_lh = log_likelihood_function_(parameters);
                 weight = log_lh - snis_mvn_->log_pdf(parameters);
             } else {
-                for (int i = 0; i < number_of_parameters(); ++i)
+                // The draw comes from the joint prior, so its log-density is the importance
+                // correction.
+                double log_prior = 0.0;
+                for (int i = 0; i < number_of_parameters(); ++i) {
                     parameters[static_cast<std::size_t>(i)] =
                         prior_distributions_[static_cast<std::size_t>(i)]->inverse_cdf(
                             rnds[static_cast<std::size_t>(idx)][static_cast<std::size_t>(i)]);
+                    log_prior +=
+                        prior_distributions_[static_cast<std::size_t>(i)]->log_pdf(
+                            parameters[static_cast<std::size_t>(i)]);
+                }
                 log_lh = log_likelihood_function_(parameters);
-                weight = log_lh;
+                weight = log_lh - log_prior;
             }
             // Record sample.
             markov_chains_[0][static_cast<std::size_t>(idx)] = ParameterSet(parameters, log_lh, weight);
         }
 
-        // Get the maximum a posteriori.
+        // Get the maximum a posteriori, the draw with the largest finite log-posterior.
         for (int i = 0; i < iterations_; ++i) {
             const auto& ps = markov_chains_[0][static_cast<std::size_t>(i)];
-            if (is_finite(ps.weight) && ps.weight > map_.weight) map_ = ps.clone();
+            if (is_finite(ps.fitness) && ps.fitness > map_.fitness) map_ = ps.clone();
         }
 
-        // Get the normalization factor.
-        double max_w = map_.weight;
+        // Get the normalization factor from the largest finite log-weight.
+        double max_w = -std::numeric_limits<double>::infinity();
+        for (int i = 0; i < iterations_; ++i) {
+            const auto& ps = markov_chains_[0][static_cast<std::size_t>(i)];
+            if (is_finite(ps.weight) && ps.weight > max_w) max_w = ps.weight;
+        }
         if (!is_finite(max_w))
             throw std::runtime_error("SNIS failed because all importance weights are non-finite.");
 
@@ -164,11 +175,12 @@ class SNIS : public MCMCSampler {
             markov_chains_[0][static_cast<std::size_t>(idx)] = ParameterSet(ps.values, ps.fitness, w);
         }
 
-        // Sort list in ascending order -- BY FITNESS, not by the just-computed Weight; see
-        // file header's SORT-COMPARATOR DISCREPANCY note.
+        // Sort ascending on the normalized weight the CDF below accumulates. Stable sort
+        // preserves original draw order among tied weights (commonly zero weights from
+        // -Infinity draws under wide priors).
         std::stable_sort(markov_chains_[0].begin(), markov_chains_[0].end(),
                           [](const ParameterSet& a, const ParameterSet& b) {
-                              return nan_safe_less(a.fitness, b.fitness);
+                              return nan_safe_less(a.weight, b.weight);
                           });
 
         std::vector<double> cdf(static_cast<std::size_t>(iterations_));
@@ -180,13 +192,16 @@ class SNIS : public MCMCSampler {
                 cdf[static_cast<std::size_t>(i - 1)] +
                 std::max(0.0, markov_chains_[0][static_cast<std::size_t>(i)].weight);
 
-        // Record output.
+        // Record output. Each Weibull plotting position p selects the first draw whose
+        // cumulative weight reaches p, the inverse of the weight CDF, so every draw is output
+        // in proportion to its own weight.
         auto rnd_out = data::plotting_positions::weibull(output_length);
         int idx = 0;
         for (int i = 0; i < output_length; ++i) {
-            idx = data::search::sequential(rnd_out[static_cast<std::size_t>(i)], cdf, idx);
-            if (idx < 0) idx = 0;
-            if (idx >= iterations_) idx = iterations_ - 1;
+            while (idx < iterations_ - 1 &&
+                   cdf[static_cast<std::size_t>(idx)] < rnd_out[static_cast<std::size_t>(i)]) {
+                ++idx;
+            }
             output_[0].push_back(markov_chains_[0][static_cast<std::size_t>(idx)].clone());
         }
         // C# does not increment `Simulations` on this path (no `Simulations += 1` anywhere

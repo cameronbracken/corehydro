@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/MCMC/NUTS.cs @ 7e8e8d1
+// ported from: Numerics/Sampling/MCMC/NUTS.cs @ f97fb00
 //
 // No-U-Turn Sampler (NUTS): an adaptive extension of HMC that eliminates hand-tuning the
 // leapfrog step size/step count. Each ChainIteration recursively doubles a binary tree of
@@ -89,6 +89,10 @@ class NUTS : public MCMCSampler {
     // Reuses HMC's Gradient delegate type verbatim -- see file header.
     using Gradient = HMC::Gradient;
 
+    // Evaluates the log-likelihood and its gradient at one position in a single call.
+    using LogLikelihoodAndGradient =
+        std::function<std::pair<double, std::vector<double>>(const std::vector<double>&)>;
+
     // Constructs a new NUTS sampler. `mass`: optional initial momentum-distribution mass
     // vector (default = identity; adapted during warmup when AdaptMassMatrix is enabled).
     // `step_size`: initial leapfrog step size (default 0.1; adapted during warmup).
@@ -140,6 +144,16 @@ class NUTS : public MCMCSampler {
     Gradient gradient_function() const {
         if (gradient_function_) return gradient_function_;
         return [this](const std::vector<double>& x) { return eval_gradient(x); };
+    }
+
+    // Optional combined delegate returning (log_likelihood, gradient) in a single sweep.
+    // When set, called wherever gradient_function would be called; the returned
+    // log-likelihood is cached alongside the gradient and reused at leapfrog leaves so each
+    // leapfrog step performs one evaluation instead of two.
+    LogLikelihoodAndGradient log_likelihood_and_gradient_function;
+
+    void set_log_likelihood_and_gradient_function(LogLikelihoodAndGradient fn) {
+        log_likelihood_and_gradient_function = std::move(fn);
     }
 
     // Target Metropolis acceptance probability for dual averaging adaptation.
@@ -242,6 +256,10 @@ class NUTS : public MCMCSampler {
         gradient_cache_values_ = gradient_cache_positions_;
         gradient_cache_occupied_.assign(
             static_cast<std::size_t>(n), std::vector<bool>(kGradientCacheSize, false));
+        gradient_cache_log_likelihoods_.assign(
+            static_cast<std::size_t>(n), std::vector<double>(kGradientCacheSize, 0.0));
+        gradient_cache_has_log_likelihood_.assign(
+            static_cast<std::size_t>(n), std::vector<bool>(kGradientCacheSize, false));
         gradient_cache_next_slot_.assign(static_cast<std::size_t>(n), 0);
 
         for (int i = 0; i < n; ++i) {
@@ -311,10 +329,13 @@ class NUTS : public MCMCSampler {
             const std::vector<double>& theta0 = chain_states_[static_cast<std::size_t>(i)].values;
             double log_lh0 = chain_states_[static_cast<std::size_t>(i)].fitness;
 
+            // Only an arithmetic failure of the heuristic falls back to the configured step
+            // size (mapped to std::domain_error in this port, matching hmc.hpp). Any other
+            // exception, such as one thrown by the gradient delegate, propagates to the caller.
             double eps0;
             try {
                 eps0 = find_reasonable_epsilon(theta0, log_lh0, i);
-            } catch (...) {
+            } catch (const std::domain_error&) {
                 eps0 = initial_step_size_;
             }
 
@@ -332,6 +353,14 @@ class NUTS : public MCMCSampler {
         const int sample_num = sample_count_[static_cast<std::size_t>(index)];
         const int warmup_steps = warmup_iterations_ * thinning_interval_;
 
+        // The first transition after warmup fixes the step size at the smoothed dual-averaging
+        // value before it builds its trajectory, so every sampling transition, including this
+        // one, uses it.
+        if (sample_num == warmup_steps + 1) {
+            chain_step_sizes_[static_cast<std::size_t>(index)] =
+                std::exp(chain_log_eps_bar_[static_cast<std::size_t>(index)]);
+        }
+
         double eps = chain_step_sizes_[static_cast<std::size_t>(index)];
         int d = number_of_parameters();
 
@@ -339,7 +368,8 @@ class NUTS : public MCMCSampler {
         linalg::Vector phi(d);
         for (int i = 0; i < d; ++i)
             phi[i] = std::sqrt(mass_matrix_[static_cast<std::size_t>(index)][static_cast<std::size_t>(i)]) *
-                     distributions::Normal::standard_z(chain_prngs_[static_cast<std::size_t>(index)].next_double());
+                     distributions::Normal::standard_z(
+                         next_positive_uniform(chain_prngs_[static_cast<std::size_t>(index)]));
 
         // Compute initial Hamiltonian using the per-chain inverse mass matrix.
         double h0 = -state.fitness +
@@ -401,9 +431,7 @@ class NUTS : public MCMCSampler {
             // Check stopping criterion: divergence or U-turn at the top level.
             if (!subtree.valid) break;
 
-            linalg::Vector d_theta = theta_plus - theta_minus;
-            if (linalg::Vector::dot_product(d_theta, r_minus) < 0 || linalg::Vector::dot_product(d_theta, r_plus) < 0)
-                break;
+            if (is_u_turn(theta_minus, theta_plus, r_minus, r_plus)) break;
 
             ++depth;
         }
@@ -424,9 +452,6 @@ class NUTS : public MCMCSampler {
                     update_mass_matrix(index, current_state);
                 }
             }
-        } else if (sample_num == warmup_steps + 1) {
-            // After warmup, fix step size to the smoothed value.
-            chain_step_sizes_[static_cast<std::size_t>(index)] = std::exp(chain_log_eps_bar_[static_cast<std::size_t>(index)]);
         }
 
         if (sample_num > warmup_steps) {
@@ -487,7 +512,8 @@ class NUTS : public MCMCSampler {
         for (int j = 0; j < d; ++j)
             r0[static_cast<std::size_t>(j)] =
                 std::sqrt(mass_matrix_[static_cast<std::size_t>(chain_index)][static_cast<std::size_t>(j)]) *
-                distributions::Normal::standard_z(chain_prngs_[static_cast<std::size_t>(chain_index)].next_double());
+                distributions::Normal::standard_z(
+                    next_positive_uniform(chain_prngs_[static_cast<std::size_t>(chain_index)]));
 
         // Compute initial Hamiltonian.
         double h0 = -log_lh0 + 0.5 * diagonal_quadratic_form(r0, inverse_mass_matrix_[static_cast<std::size_t>(chain_index)]);
@@ -524,7 +550,7 @@ class NUTS : public MCMCSampler {
         try {
             leapfrog_in_place(theta_prime, r_prime, epsilon, chain_index);
 
-            double log_lh = safe_log_likelihood(theta_prime);
+            double log_lh = leaf_log_likelihood(theta_prime, chain_index);
             double hamiltonian =
                 -log_lh + 0.5 * diagonal_quadratic_form(r_prime, inverse_mass_matrix_[static_cast<std::size_t>(chain_index)]);
             double log_alpha = initial_hamiltonian - hamiltonian;
@@ -541,6 +567,7 @@ class NUTS : public MCMCSampler {
     const std::vector<double>& evaluate_gradient(const std::vector<double>& position,
                                                  int chain_index) {
         const std::size_t chain = static_cast<std::size_t>(chain_index);
+        const int d = number_of_parameters();
         for (std::size_t slot = 0; slot < kGradientCacheSize; ++slot) {
             if (!gradient_cache_occupied_[chain][slot]) continue;
             const auto& stored = gradient_cache_positions_[chain][slot];
@@ -552,22 +579,53 @@ class NUTS : public MCMCSampler {
 
         const std::size_t slot = gradient_cache_next_slot_[chain];
         gradient_cache_occupied_[chain][slot] = false;
+        gradient_cache_has_log_likelihood_[chain][slot] = false;
         gradient_cache_positions_[chain][slot] = position;
-        const std::vector<double> gradient = eval_gradient(position).to_array();
-        if (gradient.size() != static_cast<std::size_t>(number_of_parameters())) {
-            throw std::invalid_argument(
-                "The gradient vector length does not match the number of parameters.");
+
+        std::vector<double> gradient;
+        const bool use_combined = static_cast<bool>(log_likelihood_and_gradient_function);
+        if (use_combined) {
+            auto result = log_likelihood_and_gradient_function(position);
+            gradient_cache_log_likelihoods_[chain][slot] = result.first;
+            gradient = std::move(result.second);
+        } else {
+            gradient = eval_gradient(position).to_array();
         }
-        gradient_cache_values_[chain][slot] = gradient;
+        if (static_cast<int>(gradient.size()) != d) {
+            malformed_gradient_ = std::move(gradient);
+            return malformed_gradient_;
+        }
+
+        gradient_cache_has_log_likelihood_[chain][slot] = use_combined;
+        gradient_cache_values_[chain][slot] = std::move(gradient);
         gradient_cache_occupied_[chain][slot] = true;
         gradient_cache_next_slot_[chain] = (slot + 1) % kGradientCacheSize;
         return gradient_cache_values_[chain][slot];
     }
 
+    // Returns the log-likelihood at the end point of a leapfrog step, reusing the cached
+    // value from log_likelihood_and_gradient_function when present.
+    double leaf_log_likelihood(const std::vector<double>& position, int chain_index) const {
+        if (log_likelihood_and_gradient_function) {
+            const std::size_t chain = static_cast<std::size_t>(chain_index);
+            for (std::size_t slot = 0; slot < kGradientCacheSize; ++slot) {
+                if (!gradient_cache_occupied_[chain][slot] ||
+                    !gradient_cache_has_log_likelihood_[chain][slot])
+                    continue;
+                const auto& stored = gradient_cache_positions_[chain][slot];
+                if (stored.size() == position.size() &&
+                    std::memcmp(stored.data(), position.data(),
+                                position.size() * sizeof(double)) == 0) {
+                    return gradient_cache_log_likelihoods_[chain][slot];
+                }
+            }
+        }
+        return safe_log_likelihood(position);
+    }
+
     // Performs a single leapfrog step in-place on raw arrays, using the per-chain mass
     // matrix. Used by find_reasonable_epsilon to avoid Vector allocations. Calls
-    // gradient_function_ (v2.1.4 fix, formerly called diff::gradient directly) -- see file
-    // header's gradient-path note.
+    // gradient_function_ (or log_likelihood_and_gradient_function when configured).
     void leapfrog_in_place(std::vector<double>& theta, std::vector<double>& momentum, double epsilon, int chain_index) {
         int d = number_of_parameters();
         double half_eps = epsilon * 0.5;
@@ -575,6 +633,7 @@ class NUTS : public MCMCSampler {
 
         // Half-step momentum update.
         const std::vector<double>* grad = &evaluate_gradient(theta, chain_index);
+        throw_if_gradient_length_differs(*grad, d);
         for (int j = 0; j < d; ++j)
             momentum[static_cast<std::size_t>(j)] += (*grad)[static_cast<std::size_t>(j)] * half_eps;
 
@@ -590,6 +649,7 @@ class NUTS : public MCMCSampler {
 
         // Half-step momentum update.
         grad = &evaluate_gradient(theta, chain_index);
+        throw_if_gradient_length_differs(*grad, d);
         for (int j = 0; j < d; ++j)
             momentum[static_cast<std::size_t>(j)] += (*grad)[static_cast<std::size_t>(j)] * half_eps;
     }
@@ -651,10 +711,12 @@ class NUTS : public MCMCSampler {
 
         // Critical: after metric change, find a new reasonable step size (Stan's
         // init_stepsize), then reset dual averaging to re-adapt from the new starting point.
+        // As in initialize_custom_settings(), only an arithmetic failure keeps the current
+        // step size.
         double eps0;
         try {
             eps0 = find_reasonable_epsilon(current_state.values, current_state.fitness, chain_index);
-        } catch (...) {
+        } catch (const std::domain_error&) {
             eps0 = chain_step_sizes_[static_cast<std::size_t>(chain_index)];
         }
         chain_step_sizes_[static_cast<std::size_t>(chain_index)] = eps0;
@@ -725,13 +787,18 @@ class NUTS : public MCMCSampler {
                                                          double epsilon, int chain_index) {
         int d = number_of_parameters();
         const std::vector<double>& inv_mass = inverse_mass_matrix_[static_cast<std::size_t>(chain_index)];
+        double half_eps = epsilon * 0.5;
+
+        linalg::Vector r(d);
+        linalg::Vector q(d);
 
         // Half-step momentum update.
-        linalg::Vector grad(evaluate_gradient(theta.to_array(), chain_index));
-        linalg::Vector r = momentum + grad * (epsilon * 0.5);
+        const std::vector<double>* grad = &evaluate_gradient(theta.to_array(), chain_index);
+        throw_if_gradient_length_differs(*grad, d);
+        for (int j = 0; j < d; ++j)
+            r[j] = momentum[j] + (*grad)[static_cast<std::size_t>(j)] * half_eps;
 
         // Full-step position update using the per-chain inverse mass matrix.
-        linalg::Vector q(d);
         for (int j = 0; j < d; ++j) q[j] = theta[j] + inv_mass[static_cast<std::size_t>(j)] * r[j] * epsilon;
 
         // Enforce parameter bounds.
@@ -743,10 +810,34 @@ class NUTS : public MCMCSampler {
         }
 
         // Half-step momentum update.
-        grad = linalg::Vector(evaluate_gradient(q.to_array(), chain_index));
-        r = r + grad * (epsilon * 0.5);
+        grad = &evaluate_gradient(q.to_array(), chain_index);
+        throw_if_gradient_length_differs(*grad, d);
+        for (int j = 0; j < d; ++j)
+            r[j] = r[j] + (*grad)[static_cast<std::size_t>(j)] * half_eps;
 
         return {q, r};
+    }
+
+    // Rejects a gradient whose length differs from the parameter count.
+    static void throw_if_gradient_length_differs(const std::vector<double>& gradient, int length) {
+        if (static_cast<int>(gradient.size()) != length)
+            throw std::invalid_argument("Vectors must be the same length.");
+    }
+
+    // Evaluates the no-U-turn criterion of Hoffman and Gelman (2014), Equation 9, without
+    // allocating a difference vector.
+    static bool is_u_turn(const linalg::Vector& theta_minus, const linalg::Vector& theta_plus,
+                          const linalg::Vector& momentum_minus, const linalg::Vector& momentum_plus) {
+        const int n = theta_plus.length();
+        double sum = 0.0;
+        for (int i = 0; i < n; ++i)
+            sum += (theta_plus[i] - theta_minus[i]) * momentum_minus[i];
+        if (sum < 0.0) return true;
+
+        sum = 0.0;
+        for (int i = 0; i < n; ++i)
+            sum += (theta_plus[i] - theta_minus[i]) * momentum_plus[i];
+        return sum < 0.0;
     }
 
     // Computes the diagonal quadratic form phi^T M^-1 phi using a Vector and raw array.
@@ -771,7 +862,7 @@ class NUTS : public MCMCSampler {
                 return invalid_tree_state(theta, momentum);
             }
 
-            double log_lh = safe_log_likelihood(theta_prime.to_array());
+            double log_lh = leaf_log_likelihood(theta_prime.to_array(), chain_index);
             double h = -log_lh + 0.5 * diagonal_quadratic_form_vec(momentum_prime, inverse_mass_matrix_[static_cast<std::size_t>(chain_index)]);
             double log_weight = -h;
             if (!corehydro::numerics::is_finite(log_lh) || !corehydro::numerics::is_finite(h) ||
@@ -830,9 +921,7 @@ class NUTS : public MCMCSampler {
             tree.num_alpha += tree2.num_alpha;
 
             // Check U-turn criterion on the combined tree.
-            linalg::Vector d_theta = tree.theta_plus - tree.theta_minus;
-            bool uturn = linalg::Vector::dot_product(d_theta, tree.momentum_minus) < 0 ||
-                         linalg::Vector::dot_product(d_theta, tree.momentum_plus) < 0;
+            bool uturn = is_u_turn(tree.theta_minus, tree.theta_plus, tree.momentum_minus, tree.momentum_plus);
             tree.valid = tree2.valid && !uturn;
         }
 
@@ -869,11 +958,9 @@ class NUTS : public MCMCSampler {
             chain_step_sizes_[static_cast<std::size_t>(chain_index)] = 1e5;
     }
 
-    // Computes log(exp(a) + exp(b)) in a numerically stable way.
+    // Delegates to corehydro::numerics::log_sum_exp (mirrors Tools.LogSumExp(double, double)).
     static double log_sum_exp(double a, double b) {
-        double max = detail::nuts_nan_max(a, b);
-        if (max == -std::numeric_limits<double>::infinity()) return -std::numeric_limits<double>::infinity();
-        return max + std::log(std::exp(a - max) + std::exp(b - max));
+        return corehydro::numerics::log_sum_exp(a, b);
     }
 
     // Evaluates the log-likelihood, returning negative infinity if the parameters are out
@@ -945,6 +1032,8 @@ class NUTS : public MCMCSampler {
     std::vector<std::vector<std::vector<double>>> gradient_cache_positions_;
     std::vector<std::vector<std::vector<double>>> gradient_cache_values_;
     std::vector<std::vector<bool>> gradient_cache_occupied_;
+    std::vector<std::vector<double>> gradient_cache_log_likelihoods_;
+    std::vector<std::vector<bool>> gradient_cache_has_log_likelihood_;
     std::vector<std::size_t> gradient_cache_next_slot_;
     std::vector<double> malformed_gradient_;
 

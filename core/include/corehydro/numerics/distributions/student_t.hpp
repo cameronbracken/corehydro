@@ -1,34 +1,34 @@
-// ported from: Numerics/Distributions/Univariate/StudentT.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/StudentT.cs @ f97fb00
 //
-// The Student's t distribution with parameters µ (location), σ (scale), and ν (degrees of freedom).
-// PDF via log-gamma formula, scaled by the 1/sigma Jacobian; CDF via regularized incomplete beta
-// with the t→beta argument transform betaX = (Z + sqrt(Z²+ν)) / (2·sqrt(Z²+ν)); InverseCDF via two
-// Beta.IncompleteInverse paths split at p=0.25/0.75 matching the Accord Math Library algorithm
-// (mirrored from C# source). No estimation interfaces upstream. Logic mirrors the C# source
-// method-for-method.
-//
-// v2.1.4 (2a0357a) upstream fixes ported here (audited Jacobian fix, "Fix audited Numerics port
-// issues"; see also the finite-dof validation from "Harden distribution parameter validation"):
-//   - PDF now multiplies by 1/sigma (previously returned the unscaled standard-t density T_nu(Z)
-//     even when sigma != 1, so the density did not integrate to 1 for sigma != 1 -- upstreamed the
-//     bug this port's oracle note used to cross-reference; see the pdf() comment below).
-//   - InverseCDF's tail path recomputes t as sqrt(nu)*sqrt(1-z)/sqrt(z) (algebraically equivalent to
-//     the old sqrt(nu/z - nu) but avoids the old double.MaxValue*z<nu overflow guard, which used to
-//     saturate to a bare +-double.MaxValue that dropped the mu/sigma location-scale transform
-//     entirely at extreme tail probabilities).
-//
-// CDF/InverseCDF beta transform notes (both copied from Accord Math Library via C# source):
-//   CDF: for nu < 1e8, transform Z=(x-mu)/sigma to betaX as above; feed Beta.Incomplete(nu/2, nu/2, betaX).
-//   InverseCDF mid path (0.25 < p < 0.75): uses IncompleteInverse(0.5, nu/2, |1-2p|), t=sqrt(nu*z/(1-z)).
-//   InverseCDF tail path (p <= 0.25 or p >= 0.75): uses IncompleteInverse(nu/2, 0.5, 2*p_adj),
-//     t=sqrt(nu)*sqrt(1-z)/sqrt(z); no overflow guard (mu+sigma*t retained even at extreme tails).
+// The Student's t distribution with parameters mu (location), sigma (scale), and nu (degrees of
+// freedom >= 1).
+// v2.3.0 sync (@ f97fb00):
+// - Removes nu >= 1e8 Normal snap in cdf (kept in pdf/log_pdf); adds cancellation-free w,
+//   0.5 - 0.5 * beta::incomplete(0.5, nu/2, ...) for z^2 < 0.5, asymptotic_two_sided_tail via
+//   beta::asymptotic_incomplete for nu >= 30 & x >= 0.7, and standard_log_lower_tail for extreme
+//   tails; adds ccdf/log_cdf/log_ccdf/log_pdf overrides.
+// - inverse_cdf rejects NaN, uses Normal quantile for nu >= 1e16 in center, Cauchy asymptotic for
+//   nu == 1 far tail, and Brent on standard_log_cdf (tail_quantile) for nu >= 30 tails or
+//   subnormal 2 * min(p, 1 - p).
+// - Implements IEstimation (MLE), IMaximumLikelihoodEstimation, IBootstrappable, and base vector
+//   overloads.
 #pragma once
-#include <string>
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
+#include "corehydro/numerics/data/statistics.hpp"
+#include "corehydro/numerics/distributions/base/distribution_numerics.hpp"
+#include "corehydro/numerics/distributions/base/i_bootstrappable.hpp"
+#include "corehydro/numerics/distributions/base/i_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
+#include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
+#include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/math/optimization/nelder_mead.hpp"
+#include "corehydro/numerics/math/rootfinding/brent.hpp"
 #include "corehydro/numerics/math/special/beta.hpp"
 #include "corehydro/numerics/math/special/gamma.hpp"
 #include "corehydro/numerics/tools.hpp"
@@ -37,8 +37,20 @@ namespace corehydro::numerics::distributions {
 
 namespace sf_st = corehydro::numerics::math::special;
 
-class StudentT : public UnivariateDistributionBase {
+class StudentT : public UnivariateDistributionBase,
+                 public IEstimation,
+                 public IMaximumLikelihoodEstimation,
+                 public IBootstrappable {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     // Constructs a standard Student's t distribution with 10 degrees of freedom (mu=0, sigma=1).
     StudentT() { set_parameters(0.0, 1.0, 10.0); }
 
@@ -65,40 +77,33 @@ class StudentT : public UnivariateDistributionBase {
         mu_ = mu;
         sigma_ = sigma;
         nu_ = v;
+        update_density_constants();
         parameters_valid_ = validate(mu, sigma, v);
     }
-    void set_parameters(const std::vector<double>& p) override { require_parameter_count(p);
+    void set_parameters(const std::vector<double>& p) override {
+        require_parameter_count(p);
         set_parameters(p[0], p[1], p[2]);
     }
 
     // --- Moments / support ---
-
-    // Mean exists only when nu > 1; otherwise NaN (C# returns double.NaN).
     double mean() const override {
         if (nu_ > 1.0) return mu_;
         return kNaN;
     }
-
-    // Median = mu (always, per C#).
     double median() const override { return mu_; }
-
-    // Mode = mu (always, per C#).
     double mode() const override { return mu_; }
 
-    // SD = sqrt(sigma^2 * nu / (nu-2)) for nu>2; +Inf for 1<nu<=2; NaN for nu<=1.
     double standard_deviation() const override {
         if (nu_ > 2.0) return std::sqrt(sigma_ * sigma_ * nu_ / (nu_ - 2.0));
         if (nu_ > 1.0) return kInf;
         return kNaN;
     }
 
-    // Skewness = 0 for nu>3; NaN otherwise.
     double skewness() const override {
         if (nu_ > 3.0) return 0.0;
         return kNaN;
     }
 
-    // Kurtosis = 3 + 6/(nu-4) for nu>4; +Inf for 2<nu<=4; NaN for nu<=2.
     double kurtosis() const override {
         if (nu_ > 4.0) return 3.0 + 6.0 / (nu_ - 4.0);
         if (nu_ > 2.0) return kInf;
@@ -108,61 +113,136 @@ class StudentT : public UnivariateDistributionBase {
     double minimum() const override { return -kInf; }
     double maximum() const override { return kInf; }
 
+    // --- Estimation ---
+    void estimate(const std::vector<double>& sample, ParameterEstimationMethod method) override {
+        distribution_numerics::validate_sample(sample, 4);
+        if (method == ParameterEstimationMethod::MaximumLikelihood) {
+            set_parameters(mle(sample));
+        } else {
+            throw std::logic_error("StudentT: only MaximumLikelihood estimation is implemented");
+        }
+    }
+
+    std::unique_ptr<UnivariateDistributionBase> bootstrap(ParameterEstimationMethod method,
+                                                          int sample_size,
+                                                          int seed = -1) const override {
+        auto new_distribution = std::make_unique<StudentT>(mu_, sigma_, nu_);
+        auto sample = new_distribution->generate_random_values(sample_size, seed);
+        new_distribution->estimate(sample, method);
+        if (!new_distribution->parameters_valid())
+            throw std::runtime_error("Bootstrapped distribution parameters are invalid.");
+        return new_distribution;
+    }
+
+    void get_parameter_constraints(const std::vector<double>& sample,
+                                   std::vector<double>& initials, std::vector<double>& lowers,
+                                   std::vector<double>& uppers) const override {
+        distribution_numerics::validate_sample(sample, 4);
+        auto moments = data::product_moments(sample);
+        double location = data::percentile(sample, 0.5);
+        double std_dev = moments[1];
+        if (!(std_dev > 0.0) || std::isinf(std_dev) || !is_finite(location))
+            throw std::invalid_argument(
+                "Sample moments must be finite with positive dispersion.");
+        double v = moments[3] > 0.0 ? clamp(4.0 + 6.0 / moments[3], 2.5, 100.0) : 30.0;
+        double scale = std_dev * std::sqrt((v - 2.0) / v);
+        double location_bound =
+            std::pow(10.0, std::ceil(std::log10(std::max(std::fabs(location), std_dev)) + 1.0));
+        double scale_bound = std::pow(10.0, std::ceil(std::log10(std_dev) + 1.0));
+        initials = {location, scale, v};
+        lowers = {-location_bound, std::min(kDoubleMachineEpsilon, scale / 10.0), 1.0};
+        uppers = {location_bound, scale_bound, 1000.0};
+    }
+
+    std::vector<double> mle(const std::vector<double>& sample) const {
+        std::vector<double> initials, lowers, uppers;
+        get_parameter_constraints(sample, initials, lowers, uppers);
+        auto log_lh = [&sample](const std::vector<double>& x) {
+            StudentT t;
+            t.set_parameters(x);
+            return t.log_likelihood(sample);
+        };
+        math::optimization::NelderMead solver(log_lh, 3, initials, lowers, uppers);
+        solver.maximize();
+        return solver.best_parameters();
+    }
+
     // --- Distribution functions ---
-
-    // PDF: for nu >= 1e8, delegate to standard normal PDF. Otherwise use log-gamma formula.
-    // Both branches multiply by 1/sigma (the audited Jacobian fix, upstreamed at v2.1.4/2a0357a):
-    // Z=(x-mu)/sigma is the standardized argument, but the location-scale density is
-    // T_nu(Z)/sigma, not the bare standard-t density T_nu(Z) -- without the 1/sigma factor the
-    // result does not integrate to 1 for sigma != 1.
     double pdf(double x) const override {
-        if (!parameters_valid_) throw std::invalid_argument("StudentT: invalid parameters");
+        if (!parameters_valid_) throw std::out_of_range("StudentT: invalid parameters");
         double inverse_sigma = 1.0 / sigma_;
-        double Z = (x - mu_) * inverse_sigma;
-        if (nu_ >= 1.0e8) {
-            // Large-df fallback: standard normal PDF at Z (mirrors C# Normal.StandardPDF(Z)), scaled.
-            return (std::exp(-0.5 * Z * Z) / kSqrt2PI) * inverse_sigma;
+        double z = (x - mu_) * inverse_sigma;
+        if (nu_ >= 100000000.0) {
+            return Normal::standard_pdf(z) * inverse_sigma;
         }
-        return std::exp(sf_st::log_gamma((nu_ + 1.0) / 2.0) -
-                        sf_st::log_gamma(nu_ / 2.0)) *
-               std::pow(1.0 + Z * Z / nu_, -0.5 * (nu_ + 1.0)) * inverse_sigma /
-               std::sqrt(nu_ * kPi);
+        return density_constant_ * std::pow(1.0 + z * z / nu_, -0.5 * (nu_ + 1.0)) * inverse_sigma /
+               sqrt_nu_pi_;
     }
 
-    // CDF: for nu >= 1e8, delegate to standard normal CDF. Otherwise use the incomplete beta
-    // transform: betaX = (Z + sqrt(Z^2+nu)) / (2*sqrt(Z^2+nu)), result = Beta.Incomplete(nu/2, nu/2, betaX).
+    double log_pdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("StudentT: invalid parameters");
+        double z = (x - mu_) / sigma_;
+        if (nu_ >= 100000000.0) {
+            return Normal::standard_log_pdf(z) - std::log(sigma_);
+        }
+        double ratio = z * z / nu_;
+        double log_kernel = std::isinf(ratio)
+                                ? 2.0 * std::log(std::fabs(z)) - std::log(nu_)
+                                : corehydro::numerics::log1p(ratio);
+        return log_density_constant_ - 0.5 * (nu_ + 1.0) * log_kernel - std::log(sigma_);
+    }
+
     double cdf(double x) const override {
-        if (!parameters_valid_) throw std::invalid_argument("StudentT: invalid parameters");
-        double Z = (x - mu_) / sigma_;
-        if (nu_ >= 1.0e8) {
-            return standard_z_cdf(Z);
-        }
-        double inner = std::sqrt(Z * Z + nu_);
-        double betaX = (Z + inner) / (2.0 * inner);
-        return sf_st::beta::incomplete(nu_ / 2.0, nu_ / 2.0, betaX);
+        if (!parameters_valid_) throw std::out_of_range("StudentT: invalid parameters");
+        double z = (x - mu_) / sigma_;
+        if (std::isnan(z)) return kNaN;
+        return standard_cdf(z);
     }
 
-    // InverseCDF: implements the Accord Math Library algorithm mirrored from the C# source.
-    // Mid-range path (0.25 < p < 0.75): IncompleteInverse(0.5, nu/2, |1-2p|), t = sqrt(nu*z/(1-z)).
-    // Tail path (p <= 0.25 or p >= 0.75): reflect if p > 0.5, then IncompleteInverse(nu/2, 0.5, 2p),
-    //   t = sqrt(nu)*sqrt(1-z)/sqrt(z) (v2.1.4/2a0357a: algebraically equivalent to the old
-    //   sqrt(nu/z - nu) but drops the old double.MaxValue*z<nu overflow guard, which used to
-    //   saturate to a bare +-double.MaxValue -- ignoring mu/sigma entirely -- at extreme tail
-    //   probabilities; mu + sigma*t is now retained all the way to the extreme tail).
+    double ccdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("StudentT: invalid parameters");
+        double z = (x - mu_) / sigma_;
+        if (std::isnan(z)) return kNaN;
+        return standard_cdf(-z);
+    }
+
+    double log_cdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("StudentT: invalid parameters");
+        double z = (x - mu_) / sigma_;
+        if (std::isnan(z)) return kNaN;
+        return standard_log_cdf(z);
+    }
+
+    double log_ccdf(double x) const override {
+        if (!parameters_valid_) throw std::out_of_range("StudentT: invalid parameters");
+        double z = (x - mu_) / sigma_;
+        if (std::isnan(z)) return kNaN;
+        return standard_log_cdf(-z);
+    }
+
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
-        if (!parameters_valid_) throw std::invalid_argument("StudentT: invalid parameters");
+        if (!parameters_valid_) throw std::out_of_range("StudentT: invalid parameters");
 
         if (probability > 0.25 && probability < 0.75) {
             if (probability == 0.5) return mu_;
-            double z = sf_st::beta::incomplete_inverse(
-                0.5, 0.5 * nu_, std::fabs(1.0 - 2.0 * probability));
+            if (nu_ >= 1E16) {
+                return mu_ + sigma_ * Normal::standard_z(probability);
+            }
+            double z = sf_st::beta::incomplete_inverse(0.5, 0.5 * nu_,
+                                                       std::fabs(1.0 - 2.0 * probability));
             double t = std::sqrt(nu_ * z / (1.0 - z));
             if (probability < 0.5) t = -t;
             return mu_ + sigma_ * t;
+        } else if (nu_ == 1.0 && std::min(probability, 1.0 - probability) < 1E-150) {
+            double t = 1.0 / kPi / std::min(probability, 1.0 - probability);
+            return mu_ + sigma_ * (probability < 0.5 ? -t : t);
+        } else if (nu_ >= kLargeDegreesOfFreedom ||
+                   std::min(probability, 1.0 - probability) < kSubnormalTail) {
+            return mu_ + sigma_ * tail_quantile(probability);
         } else {
             int rflg = -1;
             double p = probability;
@@ -189,18 +269,91 @@ class StudentT : public UnivariateDistributionBase {
         return std::make_unique<StudentT>(mu_, sigma_, nu_);
     }
 
-    // --- Standard normal CDF helper (for large-df fallback, mirrors C# Normal.StandardCDF) ---
-    static double standard_z_cdf(double z) {
-        return 0.5 * (1.0 + std::erf(z / kSqrt2));
-    }
+    // Preserved static helper for existing C++ callers.
+    static double standard_z_cdf(double z) { return Normal::standard_cdf(z); }
 
    private:
+    static constexpr double kLargeDegreesOfFreedom = 2.0 * sf_st::beta::kAsymptoticMinimumShape;
+    static constexpr double kSubnormalTail = 1.1125369292536007E-308;
+
+    void update_density_constants() {
+        double log_gamma_ratio =
+            sf_st::log_gamma(0.5) - sf_st::beta::log_function(nu_ / 2.0, 0.5);
+        density_constant_ = std::exp(log_gamma_ratio);
+        sqrt_nu_pi_ = std::sqrt(nu_ * kPi);
+        log_density_constant_ = log_gamma_ratio - std::log(sqrt_nu_pi_);
+    }
+
+    double standard_cdf(double z) const {
+        if (z == 0.0) return 0.5;
+        if (z > 0.0) return 1.0 - standard_cdf(-z);
+        if (std::isinf(z) && z < 0.0) return 0.0;
+        double v = nu_;
+        double tail = asymptotic_two_sided_tail(-z, false);
+        if (!std::isnan(tail)) return 0.5 * tail;
+        double s = -z / std::sqrt(v);
+        if (z * z < 0.5)
+            return 0.5 - 0.5 * sf_st::beta::incomplete(0.5, v / 2.0, s * s / (1.0 + s * s));
+        if (s > 1E150) return std::exp(standard_log_lower_tail(z));
+        double q = std::sqrt(1.0 + s * s);
+        return sf_st::beta::incomplete(v / 2.0, v / 2.0, 1.0 / (2.0 * q * (s + q)));
+    }
+
+    double asymptotic_two_sided_tail(double s, bool logarithm) const {
+        double v = nu_;
+        double a = 0.5 * v;
+        double s2 = s * s;
+        if (a < sf_st::beta::kAsymptoticMinimumShape || !(s2 < kInf)) return kNaN;
+        double s2_low = sf_st::beta::product_error(s, s, s2);
+        double u = s2 / v;
+        double u_low = (s2 - u * v - sf_st::beta::product_error(u, v, u * v) + s2_low) / v;
+        double log_x = -corehydro::numerics::log1p(u);
+        if (log_x < sf_st::beta::kAsymptoticMinimumLogVariable) return kNaN;
+        return sf_st::beta::asymptotic_incomplete(a, 0.5, log_x, -u_low / (1.0 + u), logarithm);
+    }
+
+    double standard_log_cdf(double z) const {
+        if (z > 0.0) return corehydro::numerics::log1p(-standard_cdf(-z));
+        double probability = standard_cdf(z);
+        if (probability >= 1E-290) return std::log(probability);
+        if (std::isinf(z) && z < 0.0) return -kInf;
+        return standard_log_lower_tail(z);
+    }
+
+    double standard_log_lower_tail(double z) const {
+        double log_tail = asymptotic_two_sided_tail(-z, true);
+        if (!std::isnan(log_tail)) return log_tail - kLog2;
+        double a = nu_ / 2.0;
+        constexpr double b = 0.5;
+        double log_r = 0.5 * std::log(nu_) - std::log(-z);
+        double r2 = std::exp(2.0 * log_r);
+        double log_one_minus_y = -corehydro::numerics::log1p(r2);
+        double log_y = 2.0 * log_r + log_one_minus_y;
+        double y = std::exp(log_y);
+        double fraction = y * (a + b - 2.0) - (a - 1.0) < 0.0
+                              ? sf_st::beta::incbcf(a, b, y)
+                              : sf_st::beta::incbd(a, b, y) / std::exp(log_one_minus_y);
+        return a * log_y + b * log_one_minus_y + sf_st::log_gamma(a + b) - sf_st::log_gamma(a) -
+               sf_st::log_gamma(b) + std::log(fraction / a) - std::log(2.0);
+    }
+
+    double tail_quantile(double probability) const {
+        if (probability == 0.5) return 0.0;
+        double q = probability < 0.5 ? probability : 1.0 - probability;
+        double target = std::log(q);
+        double upper = Normal::standard_z(q);
+        while (standard_log_cdf(upper) < target) upper *= 0.5;
+        double lower = 2.0 * upper - 1.0;
+        while (standard_log_cdf(lower) > target) lower *= 2.0;
+        double t = math::rootfinding::solve(
+            [this, target](double x) { return standard_log_cdf(x) - target; }, lower, upper,
+            1E-15 * std::fabs(upper), 200, false);
+        return probability < 0.5 ? t : -t;
+    }
+
     static bool validate(double mu, double sigma, double v) {
         if (std::isnan(mu) || std::isinf(mu)) return false;
         if (std::isnan(sigma) || std::isinf(sigma) || sigma <= 0.0) return false;
-        // v2.1.4/2a0357a: explicit NaN/Inf rejection -- `v < 1.0` alone is false for both,
-        // silently reading a non-finite degrees-of-freedom as valid (same class of bug as
-        // NoncentralT's Task-3 fix).
         if (std::isnan(v) || std::isinf(v) || v < 1.0) return false;
         return true;
     }
@@ -208,6 +361,9 @@ class StudentT : public UnivariateDistributionBase {
     double mu_ = 0.0;
     double sigma_ = 1.0;
     double nu_ = 10.0;
+    double density_constant_ = 0.0;
+    double sqrt_nu_pi_ = 0.0;
+    double log_density_constant_ = 0.0;
 };
 
 }  // namespace corehydro::numerics::distributions

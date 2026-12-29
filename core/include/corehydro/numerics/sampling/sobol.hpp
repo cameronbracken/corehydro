@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/SobolSequence.cs @ 7e8e8d1
+// ported from: Numerics/Sampling/SobolSequence.cs @ f97fb00
 //
 // Sobol quasi-random low-discrepancy sequence. Faithful C++17 port of the C#
 // SobolSequence (itself derived from Apache Commons Math). Bit-exact with the C#

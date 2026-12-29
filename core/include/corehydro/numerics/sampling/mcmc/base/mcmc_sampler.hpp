@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/MCMC/Base/MCMCSampler.cs @ 7e8e8d1
+// ported from: Numerics/Sampling/MCMC/Base/MCMCSampler.cs @ f97fb00
 //
 // Abstract base class for every Bayesian MCMC sampler (RWMH, and later ARWMH/DEMCz/DEMCzs/
 // HMC/NUTS/Gibbs/SNIS): inputs (PRNG seed, chain/iteration/thinning counts, initialization
@@ -24,12 +24,12 @@
 //
 // OMITTED (desktop/threading/eventing concerns, not math): `ParallelizeChains`,
 // `ProgressChanged`/`ReportProgress`/`ProgressChangedRate`, `CancellationTokenSource`/
-// `CancelSimulation`, `[Serializable]`. C# runs the `NumberOfChains` chains via
-// `Parallel.For` when `ParallelizeChains` (default true); each chain draws ONLY from its own
-// per-chain `MersenneTwister` and all shared state (MarkovChains/Output/AcceptCount/
-// SampleCount/MeanLogLikelihood/MAP/PopulationMatrix) is written back SEQUENTIALLY in the
-// "Record output" loop directly below the parallel block -- so serial execution (this port,
-// always) reproduces the exact same per-chain streams and the exact same sequential
+// `CancellationToken`/`CancelSimulation`, `[Serializable]`. C# runs the `NumberOfChains`
+// chains via `Parallel.For` when `ParallelizeChains` (default true); each chain draws ONLY
+// from its own per-chain `MersenneTwister` and all shared state (MarkovChains/Output/
+// AcceptCount/SampleCount/MeanLogLikelihood/MAP/PopulationMatrix) is written back SEQUENTIALLY
+// in the "Record output" loop directly below the parallel block -- so serial execution (this
+// port, always) reproduces the exact same per-chain streams and the exact same sequential
 // record-phase writes as the C# `Parallel.For` path, bit-for-bit. This port is
 // single-threaded by design (no threading dependency for CRAN/PyPI); the C#
 // `ParallelizeChains == false` branch (an explicit sequential `for` loop, functionally
@@ -173,13 +173,30 @@ class MCMCSampler {
     // Whether to update the population matrix when chain states are recorded.
     bool is_population_sampler() const { return is_population_sampler_; }
 
+    // Zero-based index of the chain currently being advanced on this thread, or -1 when the
+    // thread is not inside a chain transition (initialization, MAP, setup, SNIS, or outside
+    // sampling). Restored automatically on return or exception.
+    static int current_chain_index() { return current_chain_index_plus_one_ - 1; }
+
+    // The smallest positive value on the 2^-32 grid that MersenneTwister::next_double()
+    // draws from.
+    static constexpr double kSmallestPositiveUniform = 1.0 / 4294967296.0;
+
+    // Draws a uniform value from a chain generator, replacing an exact 0.0 with
+    // kSmallestPositiveUniform so log(u) is finite and Normal::standard_z(u) stays near -6.23.
+    static double next_positive_uniform(sampling::MersenneTwister& rng) {
+        double u = rng.next_double();
+        return u > 0.0 ? u : kSmallestPositiveUniform;
+    }
+
     // Whether the MCMC simulation should be resumed on the next Sample() call. Default =
     // true (plain public field, no reset() side effect -- matches the C# auto-property).
     bool resume_simulation = true;
 
     // Determines whether to initialize chains via MAP, Randomize, or UserDefined. Default =
     // Randomize (plain public field, no reset() side effect -- matches the C# auto-property;
-    // note InitializeChains() itself may flip this to Randomize on a failed MAP attempt).
+    // a failed MAP attempt sets map_initialization_failed_ and falls back to random
+    // initialization for that run while leaving `initialize` unchanged as MAP).
     InitializationType initialize = InitializationType::Randomize;
 
     // Whether MAP initialization was attempted but failed, falling back to random
@@ -318,7 +335,7 @@ class MCMCSampler {
         for (int i = 1; i <= total_iterations; ++i) {
             for (int j = 0; j < number_of_chains_; ++j) {
                 chain_states_[static_cast<std::size_t>(j)] =
-                    sample_chain(j, chain_states_[static_cast<std::size_t>(j)]);
+                    sample_chain_as_current(j, chain_states_[static_cast<std::size_t>(j)]);
             }
 
             // Record output.
@@ -464,13 +481,20 @@ class MCMCSampler {
         }
 
         sampling::MersenneTwister prng(static_cast<std::uint32_t>(prng_seed_));
-        auto rnds = sampling::LatinHypercube::random(initial_iterations_, number_of_parameters(), prng.next());
+        // The generator overload has no clock fallback, so the starting sample is a
+        // deterministic function of prng_seed_ for every seed (including when prng.next() == 0).
+        sampling::MersenneTwister sub_prng(static_cast<std::uint32_t>(prng.next()));
+        auto rnds = sampling::LatinHypercube::random(initial_iterations_, number_of_parameters(), sub_prng);
         std::vector<double> parameters(static_cast<std::size_t>(number_of_parameters()));
         std::vector<ParameterSet> temp_population;
         std::vector<ParameterSet> initials(static_cast<std::size_t>(number_of_chains_));
         double log_lh = 0.0;
 
         if (initialize == InitializationType::MAP) {
+            // Clear any MAP state from an earlier run on this instance before attempting MAP again.
+            map_successful_ = false;
+            mvn_.reset();
+
             // Use differential evolution to find a global optimum.
             std::vector<double> lower_bounds(static_cast<std::size_t>(number_of_parameters()));
             std::vector<double> upper_bounds(static_cast<std::size_t>(number_of_parameters()));
@@ -522,8 +546,12 @@ class MCMCSampler {
 
                     return initials;
                 } catch (...) {
-                    // If this fails, go to naive initialization below.
-                    initialize = InitializationType::Randomize;
+                    // If this fails, go to naive initialization below. The `initialize`
+                    // setting is left as MAP so a later run on this instance attempts MAP
+                    // again; cleared MAP state makes this run initialize exactly as
+                    // Randomize does.
+                    map_successful_ = false;
+                    mvn_.reset();
                     map_initialization_failed_ = true;
                 }
             }
@@ -583,6 +611,27 @@ class MCMCSampler {
     // Returns a proposed MCMC parameter set and its fitness. Concrete samplers (RWMH, and
     // later ARWMH/DEMCz/.../Gibbs) implement the proposal/accept-reject mechanics here.
     virtual ParameterSet chain_iteration(int index, ParameterSet state) = 0;
+
+   private:
+    // Stores current_chain_index() + 1 for the calling thread, so default 0 means no chain
+    // is being advanced.
+    inline static thread_local int current_chain_index_plus_one_ = 0;
+
+    // Runs sample_chain() with current_chain_index() set to `index` on the calling thread,
+    // restoring the previous value via RAII on return or exception so nested samplers
+    // restore the outer chain index cleanly.
+    ParameterSet sample_chain_as_current(int index, ParameterSet state) {
+        struct ChainIndexGuard {
+            int previous;
+            explicit ChainIndexGuard(int chain_index)
+                : previous(current_chain_index_plus_one_) {
+                current_chain_index_plus_one_ = chain_index + 1;
+            }
+            ~ChainIndexGuard() { current_chain_index_plus_one_ = previous; }
+        };
+        ChainIndexGuard guard(index);
+        return sample_chain(index, std::move(state));
+    }
 };
 
 }  // namespace corehydro::numerics::sampling::mcmc

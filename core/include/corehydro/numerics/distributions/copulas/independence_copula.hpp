@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Bivariate Copulas/IndependenceCopula.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Bivariate Copulas/IndependenceCopula.cs @ f97fb00
 #pragma once
 #include <array>
 #include <memory>
@@ -32,6 +32,11 @@ class IndependenceCopula : public BivariateCopula {
     std::optional<std::string> validate_parameter(double, bool) const override {
         return std::nullopt;
     }
+    using BivariateCopula::pdf;
+    using BivariateCopula::cdf;
+    using BivariateCopula::conditional_cdf;
+    using BivariateCopula::inverse_conditional_cdf;
+
     double pdf(double, double) const override { return 1.0; }
     double cdf(double u, double v) const override { return u * v; }
     double conditional_cdf(double, double v) const override { return v; }

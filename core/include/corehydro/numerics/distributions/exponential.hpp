@@ -1,6 +1,6 @@
-// ported from: Numerics/Distributions/Univariate/Exponential.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Exponential.cs @ f97fb00
 //
-// The (two-parameter) Exponential distribution, location ξ and scale α. Logic mirrors
+// The (two-parameter) Exponential distribution, location xi and scale alpha. Logic mirrors
 // the C# source method-for-method. B4 adds QuantileGradient and the ConditionalMoments
 // override for the Bulletin 17C GMM track.
 #pragma once
@@ -27,6 +27,15 @@ class Exponential : public UnivariateDistributionBase,
                     public ILinearMomentEstimation,
                     public IMaximumLikelihoodEstimation {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     Exponential() { set_parameters(100.0, 10.0); }
     Exponential(double location, double scale) { set_parameters(location, scale); }
 
@@ -77,7 +86,7 @@ class Exponential : public UnivariateDistributionBase,
     double log_cdf(double x) const override {
         if (!parameters_valid_) throw std::out_of_range("Exponential: invalid parameters");
         if (x <= xi_) return -kInf;
-        return distribution_numerics::log1m_exp(
+        return corehydro::numerics::log1mexp(
             -distribution_numerics::standardize(x, xi_, alpha_));
     }
 

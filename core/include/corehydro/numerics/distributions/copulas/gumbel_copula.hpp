@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Bivariate Copulas/GumbelCopula.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Bivariate Copulas/GumbelCopula.cs @ f97fb00
 //
 // The Gumbel (Gumbel-Hougaard) copula. theta in [1, +inf). No PDF/CDF override -- both
 // resolve through ArchimedeanCopula's generic Genest-1986 forms built from the generator
@@ -18,12 +18,14 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "corehydro/numerics/data/correlation.hpp"
 #include "corehydro/numerics/distributions/copulas/base/archimedean_copula.hpp"
 #include "corehydro/numerics/distributions/copulas/base/copula_type.hpp"
 #include "corehydro/numerics/math/rootfinding/brent.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::distributions::copulas {
 
@@ -48,48 +50,84 @@ class GumbelCopula : public ArchimedeanCopula {
     double theta_minimum() const override { return 1.0; }
     double theta_maximum() const override { return std::numeric_limits<double>::infinity(); }
 
+    using BivariateCopula::pdf;
+    using BivariateCopula::cdf;
+    using BivariateCopula::conditional_cdf;
+    using BivariateCopula::inverse_conditional_cdf;
+
     double generator(double t) const override {
-        double a = -std::log(t);
-        return sign(a) * std::pow(std::fabs(a), theta());
+        return std::pow(-std::log(t), theta());
     }
 
     double generator_inverse(double t) const override {
-        double a = -t;
-        return std::exp(sign(a) * std::pow(std::fabs(a), 1.0 / theta()));
+        return std::exp(-std::pow(t, 1.0 / theta()));
     }
 
+    // phi'(t) = -theta * (-ln t)^(theta - 1) / t (negative on (0, 1); sign-flip fix @ f97fb00).
     double generator_prime(double t) const override {
-        double a = std::log(t);
-        return -theta() * sign(a) * std::pow(std::fabs(a), theta() - 1.0) / t;
+        return -theta() * std::pow(-std::log(t), theta() - 1.0) / t;
     }
 
+    // phi''(t) = theta * (-ln t)^(theta - 2) * ((theta - 1) - ln t) / t^2 (positive on (0, 1)).
     double generator_prime2(double t) const override {
-        double a = -std::log(t);
-        return theta() * sign(a) * std::pow(std::fabs(a), theta() - 2.0) *
-               (-theta() + std::log(t) + 1.0) / (t * t);
+        double y = -std::log(t);
+        return theta() * std::pow(y, theta() - 2.0) * ((theta() - 1.0) + y) / (t * t);
     }
 
     double generator_prime_inverse(double t) const override {
-        return corehydro::numerics::math::rootfinding::solve(
-            [this, t](double x) { return generator_prime(x) - t; }, 0.0, 1.0);
+        double th = theta();
+        if (!(t < 0.0)) return t >= 0.0 ? 1.0 : std::numeric_limits<double>::quiet_NaN();
+        double c = std::log(-t) - std::log(th);
+        if (th == 1.0) return c > 0.0 ? std::exp(-c) : 1.0;
+        double start = c > 0.0 ? std::log(c) : std::max(c / (th - 1.0), -745.0);
+        double z = solve_increasing(
+            [th, c](double w) -> std::pair<double, double> {
+                double e = std::exp(w);
+                return {(th - 1.0) * w + e - c, (th - 1.0) + e};
+            },
+            start);
+        return std::exp(-std::exp(z));
     }
 
-    // Solves the conditional distribution C(v|u) = p for v via Brent root-find (no closed
-    // form for Gumbel).
+    double pdf(double u, double v) const override {
+        if (!(u > 0.0 && u < 1.0 && v > 0.0 && v < 1.0)) return ArchimedeanCopula::pdf(u, v);
+        return std::exp(log_pdf(u, v));
+    }
+
+    double log_pdf(double u, double v) const override {
+        if (!parameters_valid()) validate_parameter(theta(), true);
+        if (!(u > 0.0 && u < 1.0 && v > 0.0 && v < 1.0)) return ArchimedeanCopula::log_pdf(u, v);
+        double th = theta();
+        double x = -std::log(u), y = -std::log(v);
+        double high = std::max(x, y), low = std::min(x, y);
+        double g = corehydro::numerics::log1p(std::pow(low / high, th)) / th;
+        double w = high * std::exp(g);
+        double exponent = low - high * corehydro::numerics::expm1(g);
+        return exponent + (th - 1.0) * (std::log(x) + std::log(y)) +
+               (1.0 - 2.0 * th) * (std::log(high) + g) + std::log(w + (th - 1.0));
+    }
+
+    double conditional_cdf(double u, double v) const override {
+        if (!parameters_valid()) validate_parameter(theta(), true);
+        if (v == 0.0) return 0.0;
+        if (v == 1.0) return 1.0;
+        if (!(u > 0.0 && u < 1.0 && v > 0.0 && v < 1.0))
+            return ArchimedeanCopula::conditional_cdf(u, v);
+        return std::exp(log_conditional_cdf(u, v));
+    }
+
+    // Safeguarded Newton inversion on the closed-form conditional CDF, plus exact u in {0, 1}
+    // limits (@ f97fb00).
     double inverse_conditional_cdf(double u, double t) const override {
         if (!parameters_valid()) validate_parameter(theta(), true);
-        double p = t;
-        double th = theta();
-        auto f = [u, p, th](double x) {
-                double lu = -std::log(u);
-                double lx = -std::log(x);
-                double s = std::pow(lu, th) + std::pow(lx, th);
-                double vu = std::pow(lu, th - 1.0) * std::exp(-std::pow(s, 1.0 / th)) *
-                            std::pow(s, 1.0 / th - 1.0) / u;
-                return vu - p;
-            };
-        if (f(1.0) <= 0.0) return 1.0;
-        return corehydro::numerics::math::rootfinding::solve(f, 0.0, 1.0);
+        if (u == 0.0 || u == 1.0) {
+            if (theta() == 1.0 || !(t > 0.0 && t < 1.0)) return t;
+            return u == 0.0 ? 0.0 : 1.0;
+        }
+        if (!(t > 0.0 && t < 1.0))
+            return t >= 1.0 ? 1.0 : (t <= 0.0 ? 0.0 : std::numeric_limits<double>::quiet_NaN());
+        if (theta() == 1.0) return t;
+        return invert_conditional_cdf(u, t, t);
     }
 
     std::array<double, 2> inverse_cdf(double u, double v) const override {
@@ -120,10 +158,32 @@ class GumbelCopula : public ArchimedeanCopula {
         return {{1.0, 100.0}};
     }
 
-   private:
-    // Math.Sign(a): -1, 0, or 1 (distinct from Tools.Sign's Fortran-style 2-arg transfer
-    // used by brent_search.hpp).
-    static double sign(double a) { return a > 0.0 ? 1.0 : (a < 0.0 ? -1.0 : 0.0); }
+   protected:
+    double log_conditional_and_density(double u, double v, double& density) const override {
+        if (!(u > 0.0 && u < 1.0 && v > 0.0 && v < 1.0))
+            return ArchimedeanCopula::log_conditional_and_density(u, v, density);
+        double th = theta();
+        double x = -std::log(u), y = -std::log(v);
+        double high = std::max(x, y), low = std::min(x, y);
+        double g = corehydro::numerics::log1p(std::pow(low / high, th)) / th;
+        double expm1_g = corehydro::numerics::expm1(g);
+        double log_x = std::log(x), log_y = std::log(y), log_high = std::log(high);
+        double log_c = (low - high * expm1_g) + (th - 1.0) * (log_x + log_y) +
+                       (1.0 - 2.0 * th) * (log_high + g) +
+                       std::log(high * std::exp(g) + (th - 1.0));
+        density = std::exp(log_c);
+        return (x - high) - high * expm1_g + (1.0 - th) * (log_high - log_x + g);
+    }
+
+    double log_conditional_cdf(double u, double v) const override {
+        if (!(u > 0.0 && u < 1.0 && v > 0.0 && v < 1.0)) return std::log(conditional_cdf(u, v));
+        double th = theta();
+        double x = -std::log(u), y = -std::log(v);
+        double high = std::max(x, y), low = std::min(x, y);
+        double g = corehydro::numerics::log1p(std::pow(low / high, th)) / th;
+        return (x - high) - high * corehydro::numerics::expm1(g) +
+               (1.0 - th) * (std::log(high) - std::log(x) + g);
+    }
 };
 
 }  // namespace corehydro::numerics::distributions::copulas

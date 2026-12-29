@@ -1,4 +1,4 @@
-// ported from: Numerics/Machine Learning/Supervised/NaiveBayes.cs @ 7e8e8d1
+// ported from: Numerics/Machine Learning/Supervised/NaiveBayes.cs @ f97fb00
 //
 // Gaussian naive Bayes classification: each feature is assumed conditionally normal given the
 // class, and independent of the other features.
@@ -17,9 +17,9 @@
 //    formula (which would be 0/0). All deviations are then floored at the square root of 1e-9
 //    times the largest fitted within-class variance.
 // 4. `MAP` seeds `max` with `double.MinValue` and uses a strict `>`, so ties go to the FIRST
-//    class in `Classes` order; and it constructs a fresh `Normal(mean, sd)` per feature per class
-//    per prediction row rather than caching. The construction is kept -- it validates the
-//    parameters, so a degenerate class surfaces as a throw rather than as a silent NaN.
+//    class in `Classes` order. `predict` builds the class-conditional `Normal(mean, sd)` grid
+//    once per prediction call BEFORE the zero-row early return (matching `NaiveBayes.cs:246-256`),
+//    validating every class-conditional distribution up front and reusing it across all query rows.
 //
 // The `double[,]` constructor overload is not ported, for the same reason as in decision_tree.hpp.
 #pragma once
@@ -150,8 +150,10 @@ class NaiveBayes {
     std::optional<std::vector<double>> predict(const math::linalg::Matrix& x) const {
         if (!is_trained_ || x.number_of_columns() != x_.number_of_columns()) return std::nullopt;
         std::vector<double> result(static_cast<std::size_t>(x.number_of_rows()), 0.0);
+        std::vector<std::vector<distributions::Normal>> normals = class_conditional_normals();
+        if (x.number_of_rows() == 0) return result;
         for (int i = 0; i < x.number_of_rows(); i++)
-            result[static_cast<std::size_t>(i)] = map(x.row(i));
+            result[static_cast<std::size_t>(i)] = map(x.row(i), normals);
         return result;
     }
 
@@ -161,11 +163,32 @@ class NaiveBayes {
     }
 
    private:
+    // Builds the Normal distribution of each class and feature from the current means and
+    // standard deviations, matching `NaiveBayes.ClassConditionalNormals()`.
+    std::vector<std::vector<distributions::Normal>> class_conditional_normals() const {
+        int n_features = x_.number_of_columns();
+        int n_classes = static_cast<int>(classes_.size());
+        std::vector<std::vector<distributions::Normal>> normals;
+        normals.reserve(static_cast<std::size_t>(n_classes));
+        for (int i = 0; i < n_classes; i++) {
+            std::size_t is = static_cast<std::size_t>(i);
+            std::vector<distributions::Normal> row;
+            row.reserve(static_cast<std::size_t>(n_features));
+            for (int j = 0; j < n_features; j++) {
+                std::size_t js = static_cast<std::size_t>(j);
+                row.emplace_back(means_[is][js], standard_deviations_[is][js]);
+            }
+            normals.push_back(std::move(row));
+        }
+        return normals;
+    }
+
     // Returns the class with the maximum posterior probability (note 4).
     //
     // P(y)   = the prior probability, the relative frequency of each class.
     // P(x|y) = the conditional probability, from the Normal PDF.
-    double map(const std::vector<double>& x) const {
+    double map(const std::vector<double>& x,
+               const std::vector<std::vector<distributions::Normal>>& normals) const {
         int n_features = x_.number_of_columns();
         int n_classes = static_cast<int>(classes_.size());
         double max = std::numeric_limits<double>::lowest();
@@ -177,8 +200,7 @@ class NaiveBayes {
             double log_lh = std::log(priors_[is]);
             for (int j = 0; j < n_features; j++) {
                 std::size_t js = static_cast<std::size_t>(j);
-                distributions::Normal norm(means_[is][js], standard_deviations_[is][js]);
-                log_lh += norm.log_pdf(x[js]);
+                log_lh += normals[is][js].log_pdf(x[js]);
             }
             // Keep track of the maximum (strict `>` -- ties go to the earlier class).
             if (log_lh > max) {

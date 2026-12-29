@@ -150,6 +150,12 @@ set(BF_TESTS
   test_numerics_v230_timeseries_paired
   test_numerics_v230_optimizers
   test_numerics_v230_new_optimizers
+  test_numerics_v230_univariate_a
+  test_numerics_v230_univariate_b
+  test_numerics_v230_regional
+  test_numerics_v230_copulas_mvd
+  test_numerics_v230_sampling
+  test_numerics_v230_ml
 )
 
 # Sobol test takes the direction-number file as its sole argument.
@@ -213,6 +219,8 @@ target_compile_options(test_global_optimizers PRIVATE
 target_compile_options(test_numerics_v230_optimizers PRIVATE
   $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
 target_compile_options(test_numerics_v230_new_optimizers PRIVATE
+  $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
+target_compile_options(test_numerics_v230_sampling PRIVATE
   $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
 
 # Generic fixture-driven runner: reads the canonical fixtures/ shared by all languages. It is two

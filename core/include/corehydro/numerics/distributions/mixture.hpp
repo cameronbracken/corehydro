@@ -1,6 +1,9 @@
-// ported from: Numerics/Distributions/Univariate/Mixture.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Mixture.cs @ f97fb00
 //
 // Mixture distribution, including positive-hurdle semantics when zero inflation is enabled.
+// v2.3.0 sync (@ f97fb00): mode() searches global [icdf(0.001), icdf(0.999)] AND per-component
+// [mode +/- 2*iqr] brackets (restricted to >= denorm_min when zero-inflated), plus base vector
+// overloads. (MinimumOfParameters/MaximumOfParameters are not on UnivariateDistributionBase in C++.)
 // log_pdf: log-sum-exp stability (mirrors C# LogPDF).
 // InverseCDF: scale-aware Brent root finding on log CDF or log survival, with the same
 //   empirical fallback used by C# when a finite bracket cannot be solved.
@@ -98,6 +101,15 @@ class Mixture : public UnivariateDistributionBase,
                 public IEstimation,
                 public IMaximumLikelihoodEstimation {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     // Construct from weights + already-created component unique_ptrs (takes ownership).
     Mixture(std::vector<double> weights,
             std::vector<std::unique_ptr<UnivariateDistributionBase>> components)
@@ -359,15 +371,40 @@ class Mixture : public UnivariateDistributionBase,
     }
     double median() const override { return inverse_cdf(0.5); }
     double mode() const override {
-        // Mirrors C# Mode (Mixture.cs line 337): BrentSearch maximizing the PDF over
-        // [InverseCDF(0.001), InverseCDF(0.999)], returning BestParameterSet.Values[0].
-        // This used to ternary-search the same interval, which agrees only where the mixture
-        // density is unimodal; Brent reproduces C# bit-for-bit.
         double lo = inverse_cdf(0.001);
         double hi = inverse_cdf(0.999);
         math::optimization::BrentSearch brent([this](double x) { return pdf(x); }, lo, hi);
+        brent.compute_hessian = false;
+        brent.record_traces = false;
         brent.maximize();
-        return brent.best_parameter();
+        double best_mode = brent.best_parameter();
+        double density = pdf(best_mode);
+        double min_bound = minimum(), max_bound = maximum();
+        if (is_zero_inflated_)
+            min_bound = std::max(min_bound, std::numeric_limits<double>::denorm_min());
+        for (std::size_t i = 0; i < components_.size(); ++i) {
+            if (!(weights_[i] > 0.0)) continue;
+            const auto& component = components_[i];
+            double start = component->mode();
+            if (!is_finite(start)) start = component->inverse_cdf(0.5);
+            double width = component->inverse_cdf(0.75) - component->inverse_cdf(0.25);
+            if (!is_finite(start) || !is_finite(width) || !(width > 0.0)) continue;
+            double lower = std::max(start - 2.0 * width, min_bound);
+            double upper = std::min(start + 2.0 * width, max_bound);
+            if (!(upper > lower)) continue;
+            math::optimization::BrentSearch local(
+                [this](double x) { return pdf(x); }, lower, upper);
+            local.compute_hessian = false;
+            local.record_traces = false;
+            local.maximize();
+            double candidate = local.best_parameter();
+            double candidate_density = pdf(candidate);
+            if (candidate_density > density) {
+                best_mode = candidate;
+                density = candidate_density;
+            }
+        }
+        return best_mode;
     }
     double standard_deviation() const override {
         refresh_cached_configuration();
@@ -404,10 +441,10 @@ class Mixture : public UnivariateDistributionBase,
     }
 
     // --- Distribution functions ---
-    // Mirrors C# PDF: f = Σ wᵢ fᵢ(x); clamp to [0, ∞).
+    // Mirrors C# PDF: f = sum w_i f_i(x); clamp to [0, inf).
     double pdf(double x) const override { return std::exp(log_pdf(x)); }
 
-    // Mirrors C# LogPDF: log-sum-exp over log(wᵢ) + log fᵢ(x).
+    // Mirrors C# LogPDF: log-sum-exp over log(w_i) + log f_i(x).
     double log_pdf(double x) const override {
         validate_evaluation();
         if (is_zero_inflated_ && x <= 0.0)
@@ -421,7 +458,7 @@ class Mixture : public UnivariateDistributionBase,
         return log_sum_exp(lnf);
     }
 
-    // Mirrors C# CDF: F = Σ wᵢ Fᵢ(x); clamped to [0,1].
+    // Mirrors C# CDF: F = sum w_i F_i(x); clamped to [0,1].
     double cdf(double x) const override { return std::exp(log_cdf(x)); }
 
     double log_cdf(double x) const override {
@@ -778,7 +815,7 @@ class Mixture : public UnivariateDistributionBase,
         return true;
     }
 
-    // log-sum-exp trick: log(Σ exp(lnf[i])).
+    // log-sum-exp trick: log(sum exp(lnf[i])).
     static double log_sum_exp(const std::vector<double>& lnf) {
         if (lnf.empty()) return -std::numeric_limits<double>::infinity();
         double max_val = *std::max_element(lnf.begin(), lnf.end());

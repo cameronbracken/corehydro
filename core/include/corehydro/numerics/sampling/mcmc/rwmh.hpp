@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/MCMC/RWMH.cs @ 7e8e8d1
+// ported from: Numerics/Sampling/MCMC/RWMH.cs @ f97fb00
 //
 // Random Walk Metropolis-Hastings (RWMH): the simplest MCMCSampler concretization, and this
 // port's end-to-end exemplar for the whole sampler family. Every chain proposes a new point
@@ -67,13 +67,17 @@ class RWMH : public MCMCSampler {
             proposal_sigma_ = linalg::Matrix(mvn_->covariance());
         }
         // Factorize the fixed covariance once. A chain iteration only translates the mean.
+        // A covariance that fails factorization is rejected here before sampling starts.
         mvn_per_chain_.clear();
         mvn_per_chain_.reserve(static_cast<std::size_t>(number_of_chains()));
         for (int i = 0; i < number_of_chains(); ++i) {
             mvn_per_chain_.emplace_back(number_of_parameters());
-            mvn_per_chain_.back().set_parameters(
-                std::vector<double>(static_cast<std::size_t>(number_of_parameters()), 0.0),
-                proposal_sigma_.to_array());
+            if (!mvn_per_chain_.back().try_set_parameters(
+                    std::vector<double>(static_cast<std::size_t>(number_of_parameters()), 0.0),
+                    proposal_sigma_.to_array())) {
+                throw std::invalid_argument(
+                    "The proposal covariance matrix must be symmetric positive-definite.");
+            }
         }
     }
 
@@ -105,7 +109,7 @@ class RWMH : public MCMCSampler {
 
         // Accept the proposal with probability min(1, r); otherwise leave the state
         // unchanged.
-        double log_u = std::log(chain_prngs_[static_cast<std::size_t>(index)].next_double());
+        double log_u = std::log(next_positive_uniform(chain_prngs_[static_cast<std::size_t>(index)]));
         if (log_u <= log_ratio) {
             // The proposal is accepted.
             accept_count_[static_cast<std::size_t>(index)] += 1;

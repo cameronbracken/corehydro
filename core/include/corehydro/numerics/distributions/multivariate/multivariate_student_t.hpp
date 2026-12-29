@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Multivariate/MultivariateStudentT.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Multivariate/MultivariateStudentT.cs @ f97fb00
 //
 // Re-audited against v2.1.4's "Harden distribution parameter validation" wave:
 // ValidateParameters gained three NaN/Infinity checks -- degrees_of_freedom (previously only
@@ -96,6 +96,35 @@ class MultivariateStudentT : public MultivariateDistribution {
    public:
     void set_mvnuni_seed(int seed) {
         mvnuni_ = sampling::MersenneTwister(static_cast<std::uint32_t>(seed));
+    }
+    sampling::MersenneTwister& mvnuni() const { return mvnuni_; }
+
+    int max_evaluations() const { return max_evaluations_; }
+    void set_max_evaluations(int value) {
+        if (value <= 0)
+            throw std::out_of_range("The maximum number of evaluations must be positive.");
+        max_evaluations_ = value;
+    }
+
+    double absolute_error() const { return absolute_error_; }
+    void set_absolute_error(double value) {
+        if (!(value >= 0.0))
+            throw std::out_of_range("The absolute error must be non-negative.");
+        absolute_error_ = value;
+    }
+
+    double relative_error() const { return relative_error_; }
+    void set_relative_error(double value) {
+        if (!(value >= 0.0))
+            throw std::out_of_range("The relative error must be non-negative.");
+        relative_error_ = value;
+    }
+
+    // Returns the radial factor r = sqrt(W / nu) of the multivariate t integrand, where W is
+    // the chi^2(nu) quantile of u (W / 2 ~ Gamma(half_nu, 1)).
+    // Mirrors internal MultivariateStudentT.RadialFactor @ f97fb00.
+    static double radial_factor(double half_nu, double log_gamma_half_nu, double u) {
+        return detail::student_t_radial_factor(half_nu, log_gamma_half_nu, u);
     }
     // Constructs a standard multivariate Student's t-distribution with zero location vector,
     // identity scale matrix, and the specified degrees of freedom.
@@ -198,14 +227,15 @@ class MultivariateStudentT : public MultivariateDistribution {
     // Set the distribution parameters.
     void set_parameters(double degrees_of_freedom, std::vector<double> location,
                         std::vector<std::vector<double>> scale_matrix) {
-        // Validate parameters
-        validate_parameters(degrees_of_freedom, location, scale_matrix, true);
+        // Validate parameters and reuse the Cholesky decomposition built during validation.
+        std::optional<la::CholeskyDecomposition> chol;
+        validate_parameters_impl(degrees_of_freedom, location, scale_matrix, true, chol);
 
         degrees_of_freedom_ = degrees_of_freedom;
         dimension_ = static_cast<int>(location.size());
         location_ = std::move(location);
         scale_matrix_ = la::Matrix(std::move(scale_matrix));
-        cholesky_.emplace(scale_matrix_);
+        cholesky_.emplace(std::move(*chol));
 
         // Precompute the log of the normalizing constant for the PDF:
         // ln C = LogGamma((v+p)/2) - LogGamma(v/2) - (p/2)*ln(v*pi) - (1/2)*ln|Sigma|
@@ -214,7 +244,8 @@ class MultivariateStudentT : public MultivariateDistribution {
                      sf::log_gamma(degrees_of_freedom_ / 2.0) -
                      (dimension_ / 2.0) * std::log(degrees_of_freedom_ * kPi) - 0.5 * lndet;
 
-        // (`_variance`/`_standardDeviation` lazy-cache fields omitted -- see file header note)
+        correl_.reset();
+        integrator_.reset();
     }
 
     // Validate the distribution parameters. Returns nullopt if valid; if `throw_exception`
@@ -223,6 +254,17 @@ class MultivariateStudentT : public MultivariateDistribution {
                                                      const std::vector<double>& location,
                                                      const std::vector<std::vector<double>>& scale_matrix,
                                                      bool throw_exception) const {
+        std::optional<la::CholeskyDecomposition> unused;
+        return validate_parameters_impl(degrees_of_freedom, location, scale_matrix,
+                                        throw_exception, unused);
+    }
+
+   private:
+    std::optional<std::string> validate_parameters_impl(
+        double degrees_of_freedom, const std::vector<double>& location,
+        const std::vector<std::vector<double>>& scale_matrix, bool throw_exception,
+        std::optional<la::CholeskyDecomposition>& cholesky) const {
+        cholesky.reset();
         if (std::isnan(degrees_of_freedom) || std::isinf(degrees_of_freedom) || degrees_of_freedom <= 0.0) {
             if (throw_exception) throw std::out_of_range("Degrees of freedom must be greater than zero.");
             return "Degrees of freedom must be greater than zero.";
@@ -251,24 +293,13 @@ class MultivariateStudentT : public MultivariateDistribution {
                 }
             }
         }
-        // Cholesky try/catch quirk: UNLIKE MultivariateNormal::validate_parameters (which
-        // lets a non-positive-definite construction propagate unconditionally), the C#
-        // source wraps this probe construction in try/catch and converts ANY exception into
-        // an ArgumentOutOfRangeException ("...not positive-definite"), honoring
-        // `throwException` either way. This port's CholeskyDecomposition ctor throws
-        // `std::invalid_argument` for a non-square matrix (unreachable here -- already
-        // checked above, mirroring the C# ArgumentOutOfRangeException catch-and-rethrow
-        // branch) and `std::runtime_error` for a non-positive-definite/NaN-diagonal one
-        // (mirroring the C# generic-Exception branch). The `!chol.is_positive_definite()`
-        // check below is dead code -- like MultivariateNormal's analogous check, a
-        // construction that returns without throwing always has already set
-        // `is_positive_definite_ = true` -- but is ported verbatim for structural fidelity.
         try {
             la::CholeskyDecomposition chol(m);
             if (!chol.is_positive_definite()) {
                 if (throw_exception) throw std::out_of_range("Scale matrix is not positive-definite.");
                 return "Scale matrix is not positive-definite.";
             }
+            cholesky.emplace(std::move(chol));
         } catch (const std::invalid_argument&) {
             throw;
         } catch (const std::exception&) {
@@ -277,6 +308,8 @@ class MultivariateStudentT : public MultivariateDistribution {
         }
         return std::nullopt;
     }
+
+   public:
 
     // --- Distribution functions ---
 
@@ -310,64 +343,57 @@ class MultivariateStudentT : public MultivariateDistribution {
     }
 
     // The Cumulative Distribution Function (CDF) for the distribution evaluated at a point x.
-    //
-    // For dimension 1, this delegates to the univariate Student's t CDF. For dimensions >=
-    // 2, the CDF is computed via stratified numerical integration over the mixing
-    // representation: P(X <= x) = E_W[ Phi_p((x-mu)*sqrt(W/v); 0, Sigma) ] where W ~
-    // chi^2(v), and Phi_p is the multivariate normal CDF. The expectation is computed by
-    // evaluating the MVN CDF at K=200 stratified quantiles of the chi^2(v) distribution and
-    // averaging (Genz & Bretz (2009), "Computation of Multivariate Normal and t
-    // Probabilities").
+    // Computed with the Genz-Bretz MVTDST method (@ f97fb00): exact Dunnett-Sobel recurrence
+    // for 2D integer nu <= 10000, AGK radial integration for 2D non-integer/large nu, and
+    // randomized Korobov lattice rule for 3D+.
     double cdf(const std::vector<double>& x) const override {
         if (x.size() != static_cast<std::size_t>(dimension_))
             throw std::out_of_range("The vector must be the same dimension as the distribution.");
 
         if (dimension_ == 1) {
-            // Delegate to univariate Student's t CDF
             double sigma = std::sqrt(scale_matrix_(0, 0));
             StudentT univ_t(location_[0], sigma, degrees_of_freedom_);
             return univ_t.cdf(x[0]);
         }
 
-        // For D >= 2, use stratified quantile integration over the chi^2(v) mixing variable.
-        // The multivariate-t CDF can be written as:
-        //   P(X <= x) = E_W[ Phi_MVN((x-mu)*sqrt(W/v); 0, Sigma) ]   where W ~ chi^2(v)
-        //
-        // We evaluate this by computing the MVN CDF at K equally-spaced quantiles of
-        // chi^2(v) and averaging. This is deterministic and works for any v.
-
-        const int K = 200;
-        GammaDistribution gamma(2.0, degrees_of_freedom_ / 2.0);
-
-        // Centered point for MVN CDF evaluation
-        std::vector<double> z_vec(static_cast<std::size_t>(dimension_));
-        for (int i = 0; i < dimension_; ++i)
-            z_vec[static_cast<std::size_t>(i)] = x[static_cast<std::size_t>(i)] - location_[static_cast<std::size_t>(i)];
-
-        // Create MVN with zero mean and the scale matrix Sigma for CDF evaluation
-        MultivariateNormal mvn(std::vector<double>(static_cast<std::size_t>(dimension_), 0.0), scale_matrix_.to_array());
-        mvn.mvnuni() = mvnuni_;
-
-        double sum = 0.0;
-        for (int k = 0; k < K; ++k) {
-            // Use midpoint of each stratum for stratified integration
-            double p = (k + 0.5) / K;
-            double w = gamma.inverse_cdf(p);
-            double scale_factor = std::sqrt(w / degrees_of_freedom_);
-
-            // Scale the centered vector: (x-mu) * sqrt(W/v)
-            std::vector<double> scaled_z(static_cast<std::size_t>(dimension_));
-            for (int i = 0; i < dimension_; ++i)
-                scaled_z[static_cast<std::size_t>(i)] = z_vec[static_cast<std::size_t>(i)] * scale_factor;
-
-            sum += mvn.cdf(scaled_z);
+        std::vector<double> lower(static_cast<std::size_t>(dimension_), 0.0);
+        std::vector<double> upper(static_cast<std::size_t>(dimension_), 0.0);
+        std::vector<int> infin(static_cast<std::size_t>(dimension_), 0);
+        for (int i = 0; i < dimension_; ++i) {
+            std::size_t ui = static_cast<std::size_t>(i);
+            if (std::isnan(x[ui])) return std::numeric_limits<double>::quiet_NaN();
+            if (std::isinf(x[ui]) && x[ui] < 0.0) return 0.0;
+            if (std::isinf(x[ui]) && x[ui] > 0.0) {
+                infin[ui] = -1;
+            } else {
+                upper[ui] = (x[ui] - location_[ui]) / std::sqrt(scale_matrix_(i, i));
+            }
         }
 
-        mvnuni_ = mvn.mvnuni();
-        double result = sum / K;
+        if (!correl_.has_value()) {
+            std::vector<double> correl(static_cast<std::size_t>(dimension_ * (dimension_ - 1) / 2));
+            std::size_t k = 0;
+            for (int i = 1; i < dimension_; ++i) {
+                for (int j = 0; j < i; ++j) {
+                    correl[k++] =
+                        scale_matrix_(i, j) / std::sqrt(scale_matrix_(i, i) * scale_matrix_(j, j));
+                }
+            }
+            correl_.emplace(std::move(correl));
+        }
+        if (!integrator_.has_value()) {
+            integrator_.emplace(std::vector<double>(static_cast<std::size_t>(dimension_), 0.0),
+                                scale_matrix_.to_array());
+        }
+        integrator_->mvnuni() = mvnuni_;
 
-        // Clamp to [0, 1]
-        return std::max(0.0, std::min(1.0, result));
+        double error = 0.0, value = 0.0;
+        int inform = 0;
+        integrator_->mvtdst(dimension_, degrees_of_freedom_, lower, upper, infin, *correl_,
+                            max_evaluations_, absolute_error_, relative_error_, error, value,
+                            inform);
+        mvnuni_ = integrator_->mvnuni();
+        return value;
     }
 
     // Generate a matrix of random values from the multivariate Student's t-distribution,
@@ -376,11 +402,19 @@ class MultivariateStudentT : public MultivariateDistribution {
     // distribution to support non-integer degrees of freedom). seed<=0 seeds from a clock
     // (no reproducible draw; see make_master()).
     std::vector<std::vector<double>> generate_random_values(int sample_size, int seed = -1) const {
+        sampling::MersenneTwister rnd = make_master(seed);
+        return generate_random_values(sample_size, rnd);
+    }
+
+    // Generate a matrix of random values drawing from a supplied generator (C# overload @ f97fb00).
+    // Each row draws `dimension()` values for the normal component and one for chi^2(v).
+    std::vector<std::vector<double>> generate_random_values(int sample_size,
+                                                            sampling::MersenneTwister& rnd) const {
         if (sample_size < 0)
             throw std::out_of_range("Sample size must be non-negative.");
-        sampling::MersenneTwister rnd = make_master(seed);
-        std::vector<std::vector<double>> sample(static_cast<std::size_t>(sample_size),
-                                                  std::vector<double>(static_cast<std::size_t>(dimension_)));
+        std::vector<std::vector<double>> sample(
+            static_cast<std::size_t>(sample_size),
+            std::vector<double>(static_cast<std::size_t>(dimension_)));
 
         // Use Gamma(v/2, 2) to generate chi^2(v) variates, supporting non-integer v
         GammaDistribution gamma(2.0, degrees_of_freedom_ / 2.0);
@@ -388,7 +422,8 @@ class MultivariateStudentT : public MultivariateDistribution {
         for (int i = 0; i < sample_size; ++i) {
             // z ~ N(0, I_p)
             std::vector<double> z(static_cast<std::size_t>(dimension_));
-            for (int j = 0; j < dimension_; ++j) z[static_cast<std::size_t>(j)] = Normal::standard_z(rnd.next_double());
+            for (int j = 0; j < dimension_; ++j)
+                z[static_cast<std::size_t>(j)] = Normal::standard_z(rnd.next_double());
 
             // W ~ chi^2(v) via Gamma(v/2, 2)
             double w = gamma.inverse_cdf(rnd.next_double());
@@ -517,6 +552,9 @@ class MultivariateStudentT : public MultivariateDistribution {
         mvt->cholesky_.emplace(scale_matrix_.clone());
         mvt->lnconstant_ = lnconstant_;
         mvt->mvnuni_ = mvnuni_;
+        mvt->max_evaluations_ = max_evaluations_;
+        mvt->absolute_error_ = absolute_error_;
+        mvt->relative_error_ = relative_error_;
         return mvt;
     }
 
@@ -550,7 +588,13 @@ class MultivariateStudentT : public MultivariateDistribution {
     la::Matrix scale_matrix_ = la::Matrix(0, 0);
     std::optional<la::CholeskyDecomposition> cholesky_;
     double lnconstant_ = 0.0;
-    mutable sampling::MersenneTwister mvnuni_ = sampling::MersenneTwister(12345U);
+    mutable sampling::MersenneTwister mvnuni_ = sampling::MersenneTwister(
+        static_cast<std::uint32_t>(MultivariateNormal::kDefaultMvnuniSeed));
+    int max_evaluations_ = 25000;
+    double absolute_error_ = 1E-5;
+    double relative_error_ = 0.0;
+    mutable std::optional<std::vector<double>> correl_;
+    mutable std::optional<MultivariateNormal> integrator_;
     // (`_variance`/`_standardDeviation` lazy-cache fields omitted -- see file header note)
 };
 

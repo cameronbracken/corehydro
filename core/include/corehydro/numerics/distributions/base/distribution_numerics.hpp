@@ -1,7 +1,11 @@
-// ported from: Numerics/Distributions/Univariate/Base/DistributionNumerics.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Base/DistributionNumerics.cs @ f97fb00
 //           +  Numerics/Distributions/Univariate/Base/DistributionParameterBounds.cs @ 7e8e8d1
-//           +  Numerics/Distributions/Univariate/Base/DistributionTailTransform.cs @ 7e8e8d1
-//           +  Numerics/Distributions/Univariate/Base/DistributionUncertaintyNumerics.cs @ 7e8e8d1
+//           +  Numerics/Distributions/Univariate/Base/DistributionTailTransform.cs @ f97fb00
+//           +  Numerics/Distributions/Univariate/Base/DistributionUncertaintyNumerics.cs @ f97fb00
+//
+// Note: XML configuration attribute helpers (WriteConfigurationAttributes/ReadConfigurationAttributes)
+// and Parallel.For element-range helpers (ForEachElementRange) in DistributionNumerics.cs are
+// desktop/threading plumbing omitted in this serial header-only C++17 core.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -47,6 +51,75 @@ Constraints prefer_legacy_constraints(Legacy&& legacy, Fallback&& fallback) {
     return fallback();
 }
 
+inline double sample_min(const std::vector<double>& values) {
+    if (values.empty()) return std::numeric_limits<double>::quiet_NaN();
+    double min_val = std::numeric_limits<double>::infinity();
+    for (double v : values) {
+        if (std::isnan(v)) return std::numeric_limits<double>::quiet_NaN();
+        if (v < min_val) min_val = v;
+    }
+    return min_val;
+}
+
+inline double sample_max(const std::vector<double>& values) {
+    if (values.empty()) return std::numeric_limits<double>::quiet_NaN();
+    double max_val = -std::numeric_limits<double>::infinity();
+    for (double v : values) {
+        if (std::isnan(v)) return std::numeric_limits<double>::quiet_NaN();
+        if (v > max_val) max_val = v;
+    }
+    return max_val;
+}
+
+inline double sample_mean(const std::vector<double>& values) {
+    if (values.empty()) return std::numeric_limits<double>::quiet_NaN();
+    double sum = 0.0;
+    for (double v : values) sum += v;
+    return sum / static_cast<double>(values.size());
+}
+
+template <class MomentMode>
+Constraints legacy_min_mode_max_constraints(const std::vector<double>& sample,
+                                            MomentMode&& moment_mode) {
+    const double min_val = sample_min(sample);
+    const double max_val = sample_max(sample);
+    const double mean_val = sample_mean(sample);
+    const double mode_val = moment_mode(mean_val, min_val, max_val);
+    std::vector<double> initial = {min_val - kDoubleMachineEpsilon, mode_val,
+                                   max_val + kDoubleMachineEpsilon};
+    std::vector<double> lower = {
+        -std::pow(10.0, std::ceil(std::log10(std::fabs(min_val)) + 1.0)), min_val, max_val};
+    std::vector<double> upper = {
+        min_val, max_val, std::pow(10.0, std::ceil(std::log10(std::fabs(max_val)) + 1.0))};
+    return Constraints(std::move(initial), std::move(lower), std::move(upper));
+}
+
+template <class MomentMode>
+Constraints robust_min_mode_max_constraints(const std::vector<double>& sample,
+                                            MomentMode&& moment_mode) {
+    const double min_val = sample_min(sample);
+    const double max_val = sample_max(sample);
+    const double mean_val = sample_mean(sample);
+    const double mode_val = clamp(moment_mode(mean_val, min_val, max_val), min_val, max_val);
+    double scale = std::max(std::max(std::fabs(min_val), std::fabs(max_val)), max_val - min_val);
+    if (!(scale > 0.0)) scale = 1.0;
+    const double bound = std::pow(10.0, std::ceil(std::log10(scale) + 1.0));
+    std::vector<double> initial = {min_val - kDoubleMachineEpsilon, mode_val,
+                                   max_val + kDoubleMachineEpsilon};
+    std::vector<double> lower = {-bound, min_val, max_val};
+    std::vector<double> upper = {min_val, max_val, bound};
+    return Constraints(std::move(initial), std::move(lower), std::move(upper));
+}
+
+// Initial values and bounds of a three-parameter (min, mode, max) distribution fitted to a
+// sample (Triangular, Pert). Mirrors DistributionNumerics.MinModeMaxConstraints @ f97fb00.
+template <class MomentMode>
+Constraints min_mode_max_constraints(const std::vector<double>& sample, MomentMode&& moment_mode) {
+    return prefer_legacy_constraints(
+        [&]() { return legacy_min_mode_max_constraints(sample, moment_mode); },
+        [&]() { return robust_min_mode_max_constraints(sample, moment_mode); });
+}
+
 inline double standardize(double x, double location, double scale) {
     double difference = x - location;
     return std::isinf(difference) && finite(x) && finite(location)
@@ -54,10 +127,7 @@ inline double standardize(double x, double location, double scale) {
                : difference / scale;
 }
 
-inline double log1m_exp(double a) {
-    if (a > 0.0 || std::isnan(a)) return std::numeric_limits<double>::quiet_NaN();
-    return a < -0.69314718055994530942 ? std::log1p(-std::exp(a)) : std::log(-std::expm1(a));
-}
+inline double log1m_exp(double a) { return corehydro::numerics::log1mexp(a); }
 
 inline double log_difference(double a, double b) {
     if (std::isnan(a) || std::isnan(b) || b > a) return std::numeric_limits<double>::quiet_NaN();
@@ -317,13 +387,10 @@ inline double scaled_quantile_variance(const math::linalg::Matrix2D& covariance,
             if (covariance[i][j] == 0.0 || gradient[i] == 0.0 || gradient[j] == 0.0) continue;
             double term = std::copysign(1.0, covariance[i][j] * gradient[i] * gradient[j]) *
                           std::exp(std::log(std::fabs(covariance[i][j])) + logs[i] + logs[j] - largest);
-            double next = quadratic + term;
-            correction += std::fabs(quadratic) >= std::fabs(term) ? (quadratic - next) + term
-                                                                  : (term - next) + quadratic;
-            quadratic = next;
+            corehydro::numerics::neumaier_add(quadratic, correction, term);
         }
     }
-    quadratic += correction;
+    quadratic = corehydro::numerics::neumaier_result(quadratic, correction);
     if (!finite(quadratic) || quadratic < 0.0)
         throw std::runtime_error("quantile variance is not a nonnegative quadratic form");
     if (quadratic == 0.0) return 0.0;

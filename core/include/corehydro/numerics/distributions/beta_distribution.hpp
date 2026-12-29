@@ -1,6 +1,6 @@
-// ported from: Numerics/Distributions/Univariate/BetaDistribution.cs @ 2a0357a
+// ported from: Numerics/Distributions/Univariate/BetaDistribution.cs @ f97fb00
 //
-// The Beta distribution with shape parameters α (alpha) and β (beta), defined on (0,1).
+// The Beta distribution with shape parameters alpha and beta, defined on (0,1).
 // Logic mirrors the C# source method-for-method. The C# class derives only from
 // UnivariateDistributionBase and implements no estimation interfaces, so none are ported.
 // The WPF helpers are desktop concerns and are not ported.
@@ -24,9 +24,18 @@ namespace corehydro::numerics::distributions {
 
 class BetaDistribution : public UnivariateDistributionBase {
    public:
-    // Constructs a Beta distribution with α = β = 2, defined in the interval (0,1).
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
+    // Constructs a Beta distribution with alpha = beta = 2, defined in the interval (0,1).
     BetaDistribution() { set_parameters(2.0, 2.0); }
-    // Constructs a Beta distribution with the given parameters α and β.
+    // Constructs a Beta distribution with the given parameters alpha and beta.
     BetaDistribution(double alpha, double beta) { set_parameters(alpha, beta); }
 
     double alpha() const { return alpha_; }
@@ -80,13 +89,16 @@ class BetaDistribution : public UnivariateDistributionBase {
     double maximum() const override { return 1.0; }
 
     // --- Distribution functions ---
-    double pdf(double x) const override {
+    double pdf(double x) const override { return std::exp(log_pdf(x)); }
+
+    double log_pdf(double x) const override {
         if (!parameters_valid_) throw std::invalid_argument("BetaDistribution: invalid parameters");
-        if (x < minimum() || x > maximum()) return 0.0;
-        double constant = 1.0 / math::special::beta::function(alpha_, beta_);
-        double a = std::pow(x, alpha_ - 1.0);
-        double b = std::pow(1.0 - x, beta_ - 1.0);
-        return constant * a * b;
+        if (x < minimum() || x > maximum()) return -kInf;
+        const double log_beta = math::special::beta::log_function(alpha_, beta_);
+        // A unit shape contributes a factor of one, including at the matching endpoint.
+        const double a = alpha_ == 1.0 ? 0.0 : (alpha_ - 1.0) * std::log(x);
+        const double b = beta_ == 1.0 ? 0.0 : (beta_ - 1.0) * corehydro::numerics::log1p(-x);
+        return a + b - log_beta;
     }
 
     double cdf(double x) const override {
@@ -96,8 +108,17 @@ class BetaDistribution : public UnivariateDistributionBase {
         return math::special::beta::incomplete(alpha_, beta_, x);
     }
 
+    double ccdf(double x) const override {
+        if (!parameters_valid_) throw std::invalid_argument("BetaDistribution: invalid parameters");
+        if (x <= minimum()) return 1.0;
+        if (x >= maximum()) return 0.0;
+        if (x <= alpha_ / (alpha_ + beta_))
+            return 1.0 - math::special::beta::incomplete(alpha_, beta_, x);
+        return math::special::beta::incomplete(beta_, alpha_, 1.0 - x);
+    }
+
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
+        if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();

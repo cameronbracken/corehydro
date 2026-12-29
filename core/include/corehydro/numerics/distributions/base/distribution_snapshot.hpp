@@ -1,4 +1,5 @@
-// ported from: Numerics/Distributions/Univariate/Base/DistributionSnapshot.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Base/DistributionSnapshot.cs @ f97fb00
+// (v2.3.0 diff in DistributionSnapshot.cs is XML-doc comment only; behavior unchanged.)
 #pragma once
 
 #include <cstdint>

@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Univariate/Uncertainty Analysis/BootstrapAnalysis.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Uncertainty Analysis/BootstrapAnalysis.cs @ f97fb00
 //
 // The standalone frequentist parametric-bootstrap uncertainty engine. Given an IBootstrappable
 // univariate distribution, a parameter-estimation method, a bootstrap sample size and a replication
@@ -7,9 +7,11 @@
 // UncertaintyAnalysisResults (mode/CI/mean curves) via Estimate().
 //
 // DEVIATIONS from the C# source, all deliberate:
-//  * Threading REMOVED: independent element writes become serial loops. Floating-point reductions
-//    retain the upstream fixed 64-chunk partition and serial merge order, so results do not depend
-//    on thread count and match the C# accumulation order.
+//  * Threading / UI plumbing SEVERED: independent element writes become serial loops; C#
+//    `IProgress<int>? Progress` and `CancellationToken` (added in v2.3.0) are .NET-specific
+//    threading/UI plumbing omitted in this serial C++17 core. Floating-point reductions retain
+//    the upstream fixed 64-chunk partition and serial merge order, so results do not depend on
+//    thread count and match the C# accumulation order.
 //  * The owned `Distribution` is stored as an owning std::unique_ptr<UnivariateDistributionBase>
 //    (a clone of the ctor argument), with cached IBootstrappable*/IEstimation* views. The C#
 //    holds the caller's object; cloning keeps ownership simple and the parameters BCa mutates
@@ -70,7 +72,7 @@ class BootstrapAnalysis {
         if (dynamic_cast<const IBootstrappable*>(&distribution) == nullptr)
             throw std::invalid_argument("The distribution must implement IBootstrappable.");
         if (sampleSize < 10)
-            throw std::out_of_range("The sample size must at least 10.");
+            throw std::out_of_range("The sample size must be at least 10.");
         if (replications < 100)
             throw std::out_of_range("The number of bootstrap replications must be at least 100.");
 
@@ -128,10 +130,13 @@ class BootstrapAnalysis {
         for (std::size_t idx = 0; idx < parameterSets.size(); ++idx) {
             try {
                 auto dist = distribution_->clone();
+                if (!dist->validate_parameter_set(parameterSets[idx].values))
+                    throw std::out_of_range(
+                        "The parameter set does not define a valid distribution.");
                 dist->set_parameters(parameterSets[idx].values);
                 if (!dist->parameters_valid())
                     throw std::invalid_argument(
-                        "The parameter set does not define a valid distribution");
+                        "The parameter set does not define a valid distribution.");
                 boot[idx] = std::move(dist);
             } catch (...) {
                 boot[idx].reset();
@@ -402,8 +407,8 @@ class BootstrapAnalysis {
             const double P0 = static_cast<double>(count_leq) /
                               (static_cast<double>(validValues.size()) + 1.0);
             std::sort(validValues.begin(), validValues.end());
+            const double Z0 = distributions::Normal::standard_z(P0);
             for (int j = 0; j < 2; ++j) {
-                double Z0 = distributions::Normal::standard_z(P0);
                 double Z = distributions::Normal::standard_z(CIs[static_cast<std::size_t>(j)]);
                 double BC = distributions::Normal::standard_cdf(2.0 * Z0 + Z);
                 output[i][static_cast<std::size_t>(j)] = data::percentile(validValues, BC, true);
@@ -435,7 +440,9 @@ class BootstrapAnalysis {
             double SE = data::standard_deviation(validValues);
             for (int j = 0; j < 2; ++j) {
                 double Z = distributions::Normal::standard_z(CIs[static_cast<std::size_t>(j)]);
-                output[i][static_cast<std::size_t>(j)] = std::pow(populationXValues[i] + SE * Z, 3.0);
+                double transformed_limit = populationXValues[i] + SE * Z;
+                output[i][static_cast<std::size_t>(j)] =
+                    transformed_limit * transformed_limit * transformed_limit;
             }
         }
         return output;
@@ -445,6 +452,7 @@ class BootstrapAnalysis {
     std::vector<std::array<double, 2>> bca_quantile_ci(const std::vector<double>& sampleData,
                                                        const std::vector<double>& probabilities,
                                                        double alpha = 0.1) {
+        require_estimation("BCa confidence intervals");
         std::array<double, 2> CIs = {alpha / 2.0, 1.0 - alpha / 2.0};
         std::vector<std::array<double, 2>> output(probabilities.size());
 
@@ -476,9 +484,9 @@ class BootstrapAnalysis {
                 finite_values_or_throw(XValues, "BCa confidence intervals");
             const double P0 = static_cast<double>(count_leq) /
                               (static_cast<double>(validValues.size()) + 1.0);
+            const double Z0 = distributions::Normal::standard_z(P0);
             std::sort(validValues.begin(), validValues.end());
             for (int j = 0; j < 2; ++j) {
-                double Z0 = distributions::Normal::standard_z(P0);
                 double Z = distributions::Normal::standard_z(CIs[static_cast<std::size_t>(j)]);
                 double num = Z0 + Z;
                 double den = 1.0 - a[i] * (Z0 + Z);
@@ -492,6 +500,7 @@ class BootstrapAnalysis {
     // Bootstrap-t (Student-t) method with cube-root transform + inner bootstrap standard error.
     std::vector<std::array<double, 2>> bootstrap_t_quantile_ci(
         const std::vector<double>& probabilities, double alpha = 0.1) {
+        require_estimation("Bootstrap-t confidence intervals");
         std::size_t p = probabilities.size();
         std::vector<double> populationXValues(p);
         for (std::size_t i = 0; i < p; ++i)
@@ -553,7 +562,9 @@ class BootstrapAnalysis {
             std::sort(TValues.begin(), TValues.end());
             for (int j = 0; j < 2; ++j) {
                 double T = data::percentile(TValues, CIs[static_cast<std::size_t>(j)], true);
-                output[i][static_cast<std::size_t>(j)] = std::pow(populationXValues[i] + SE * T, 3.0);
+                double transformed_limit = populationXValues[i] + SE * T;
+                output[i][static_cast<std::size_t>(j)] =
+                    transformed_limit * transformed_limit * transformed_limit;
             }
         }
         return output;
@@ -732,6 +743,15 @@ class BootstrapAnalysis {
     static double cube_root(double value) {
         if (value == 0.0) return value;
         return value < 0.0 ? -std::pow(-value, 1.0 / 3.0) : std::pow(value, 1.0 / 3.0);
+    }
+
+    // Requires the analyzed distribution to implement IEstimation (mirrors C#
+    // RequireEstimation throwing NotSupportedException).
+    void require_estimation(const char* operation) const {
+        if (estimation_ == nullptr) {
+            throw std::logic_error(std::string(operation) +
+                                   " requires a distribution that implements IEstimation.");
+        }
     }
 
     DistPtr distribution_;

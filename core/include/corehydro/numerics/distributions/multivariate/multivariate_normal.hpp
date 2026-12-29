@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Multivariate/MultivariateNormal.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Multivariate/MultivariateNormal.cs @ f97fb00
 //
 // The Multivariate Normal (Gaussian) distribution, dimensions >= 1, mean vector mu and
 // covariance matrix Sigma: the deterministic core (ctors, PDF/LogPDF/CDF for dim 1-2,
@@ -61,6 +61,7 @@
 //     vectors cannot be null) and are omitted from `validate_parameters`.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -75,12 +76,16 @@
 #include "corehydro/numerics/distributions/multivariate/base/multivariate_distribution.hpp"
 #include "corehydro/numerics/distributions/multivariate/base/multivariate_distribution_type.hpp"
 #include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/distributions/student_t.hpp"
+#include "corehydro/numerics/math/integration/adaptive_gauss_kronrod.hpp"
 #include "corehydro/numerics/math/linalg/cholesky_decomposition.hpp"
 #include "corehydro/numerics/math/linalg/decomposition_method.hpp"
 #include "corehydro/numerics/math/linalg/matrix.hpp"
 #include "corehydro/numerics/math/linalg/singular_value_decomposition.hpp"
 #include "corehydro/numerics/math/linalg/vector.hpp"
 #include "corehydro/numerics/math/special/erf.hpp"
+#include "corehydro/numerics/math/special/evaluate.hpp"
+#include "corehydro/numerics/math/special/gamma.hpp"
 #include "corehydro/numerics/sampling/latin_hypercube.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
 #include "corehydro/numerics/sampling/stratification_bin.hpp"
@@ -90,6 +95,18 @@ namespace corehydro::numerics::distributions {
 
 namespace la = corehydro::numerics::math::linalg;
 namespace sf = corehydro::numerics::math::special;
+
+namespace detail {
+
+// Shared radial factor r = sqrt(W / nu) of the multivariate t integrand, where W ~ chi^2(nu)
+// quantile of u (W / 2 ~ Gamma(nu / 2, 1)). Placed here so MultivariateNormal::mvtdst and
+// MultivariateStudentT::radial_factor share one implementation without a circular include.
+inline double student_t_radial_factor(double half_nu, double log_gamma_half_nu, double u) {
+    return std::sqrt(
+        sf::inverse_incomplete_ratio(half_nu, u, false, log_gamma_half_nu) / half_nu);
+}
+
+}  // namespace detail
 
 class MultivariateNormal : public MultivariateDistribution {
    public:
@@ -133,6 +150,8 @@ class MultivariateNormal : public MultivariateDistribution {
         : decomposition_(decomposition) {
         set_parameters(std::move(mean), std::move(covariance));
     }
+
+    static constexpr int kDefaultMvnuniSeed = 12345;
 
     // --- MVNUNI: the uniform(0,1) generator required to compute the multivariate CDF for
     // dimensions greater than 2 (C# `public Random MVNUNI { get; set; }`). This port has
@@ -205,9 +224,11 @@ class MultivariateNormal : public MultivariateDistribution {
     // Set the distribution parameters.
     void set_parameters(std::vector<double> mean, std::vector<std::vector<double>> covariance) {
         std::optional<la::SingularValueDecomposition> singular_values;
-        validate_parameters_impl(mean, covariance, true, singular_values);
+        std::optional<la::CholeskyDecomposition> cholesky;
+        validate_parameters_impl(mean, covariance, true, singular_values, cholesky);
 
-        set_parameters_core(std::move(mean), std::move(covariance), std::move(singular_values));
+        set_parameters_core(std::move(mean), std::move(covariance), std::move(singular_values),
+                            std::move(cholesky));
     }
 
     void set_mean(std::vector<double> mean) {
@@ -220,13 +241,18 @@ class MultivariateNormal : public MultivariateDistribution {
 
    private:
     void set_parameters_core(std::vector<double> mean, std::vector<std::vector<double>> covariance,
-                             std::optional<la::SingularValueDecomposition> singular_values) {
+                             std::optional<la::SingularValueDecomposition> singular_values,
+                             std::optional<la::CholeskyDecomposition> cholesky) {
 
         dimension_ = static_cast<int>(mean.size());
         mean_ = std::move(mean);
         covariance_ = la::Matrix(std::move(covariance));
         if (decomposition_ == la::DecompositionMethod::Cholesky) {
-            cholesky_.emplace(covariance_);
+            if (cholesky.has_value()) {
+                cholesky_.emplace(std::move(*cholesky));
+            } else {
+                cholesky_.emplace(covariance_);
+            }
             double lndet = cholesky_->log_determinant();
             lnconstant_ = -(std::log(2.0 * kPi) * static_cast<double>(mean_.size()) + lndet) * 0.5;
             factor_ = cholesky_->l();
@@ -243,12 +269,9 @@ class MultivariateNormal : public MultivariateDistribution {
         lower_.assign(static_cast<std::size_t>(dimension_), -kInf);
         upper_.assign(static_cast<std::size_t>(dimension_), 0.0);
         infin_.assign(static_cast<std::size_t>(dimension_), 0);
-        // NL reassignment quirk (MultivariateNormal.cs:254): NL defaults to 500 (see the
-        // field declaration below, sized to match the C# Fortran-derived MVNDFN_A/B/INFI
-        // working-storage arrays added in the second commit) but is REASSIGNED here, per
-        // instance, to the number of below-diagonal correlation pairs. Only `_correl`'s
-        // allocation and (in the second commit) `MVNDFN`'s local `Y` scratch array use
-        // the reassigned value -- the fixed-500-sized working arrays are untouched by it.
+        // NL reassignment quirk (MultivariateNormal.cs): NL defaults to 500 (sized to match the
+        // fixed 500-dim MVNDFN_A/B/INFI working-storage arrays) and is reassigned here per
+        // instance to the number of below-diagonal correlation pairs.
         nl_ = static_cast<int>(dimension_ * (dimension_ - 1) / 2.0);
         // Create empty arrays
         correl_.assign(static_cast<std::size_t>(nl_), 0.0);
@@ -258,22 +281,22 @@ class MultivariateNormal : public MultivariateDistribution {
    public:
 
     // Validate the parameters. Returns nullopt if valid; if `throw_exception` is false and
-    // invalid, returns the error message instead of throwing. v2.1.4: the mean/covariance
-    // finiteness checks (below) respect `throw_exception` faithfully -- unlike the
-    // Cholesky-based check further down, which always throws regardless (see that check's
-    // own comment).
+    // invalid, returns the error message instead of throwing.
     std::optional<std::string> validate_parameters(const std::vector<double>& mean,
                                                      const std::vector<std::vector<double>>& covariance,
                                                      bool throw_exception) const {
         std::optional<la::SingularValueDecomposition> singular_values;
-        return validate_parameters_impl(mean, covariance, throw_exception, singular_values);
+        std::optional<la::CholeskyDecomposition> cholesky;
+        return validate_parameters_impl(mean, covariance, throw_exception, singular_values,
+                                        cholesky);
     }
 
    private:
     std::optional<std::string> validate_parameters_impl(
         const std::vector<double>& mean, const std::vector<std::vector<double>>& covariance,
         bool throw_exception,
-        std::optional<la::SingularValueDecomposition>& singular_values) const {
+        std::optional<la::SingularValueDecomposition>& singular_values,
+        std::optional<la::CholeskyDecomposition>& cholesky) const {
         for (double v : mean) {
             if (!std::isfinite(v)) {
                 if (throw_exception) throw std::out_of_range("Mean values must be finite.");
@@ -297,20 +320,9 @@ class MultivariateNormal : public MultivariateDistribution {
                 }
             }
         }
-        // Cholesky try/propagate quirk: the C# source constructs `new
-        // CholeskyDecomposition(m)` directly here, with no try/catch. This port's
-        // CholeskyDecomposition ctor (like the C# one) unconditionally THROWS on a
-        // non-positive-definite or NaN-diagonal input rather than returning a status (see
-        // cholesky_decomposition.hpp) -- so that exception always propagates out of
-        // validate_parameters regardless of `throw_exception`, and the
-        // `!chol.is_positive_definite()` check below never actually fires (construction
-        // already succeeded by the time it runs). Ported verbatim anyway for structural
-        // fidelity with the C# source. `try_set_parameters` below absorbs this always-throw
-        // behavior in its own try/catch, exactly mirroring C#'s `TrySetParameters`.
         if (decomposition_ == la::DecompositionMethod::Cholesky) {
             try {
-                la::CholeskyDecomposition chol(m);
-                (void)chol;
+                cholesky.emplace(m);
             } catch (...) {
                 if (throw_exception)
                     throw std::out_of_range("Covariance matrix is not positive-definite.");
@@ -342,20 +354,15 @@ class MultivariateNormal : public MultivariateDistribution {
     // Attempts to set mean+covariance without throwing: the covariance is factorized
     // eagerly, and when it is not positive-definite (or otherwise invalid) the density is
     // marked invalid -- `log_pdf()` returns -inf and `pdf()` returns 0 until a valid
-    // covariance is set. Mirrors C# `TrySetParameters` (the non-throwing mutable path for
-    // samplers/likelihood loops that swap covariances per evaluation, e.g. MCMC proposals
-    // of correlation parameters: an infeasible proposal scores -inf and is rejected instead
-    // of raising an exception). `set_parameters()` keeps its throwing contract.
+    // covariance is set. Mirrors C# `TrySetParameters`.
     bool try_set_parameters(std::vector<double> mean, std::vector<std::vector<double>> covariance) {
         try {
-            // validate_parameters(..., false) still THROWS on a non-positive-definite
-            // covariance (the Cholesky-unconditional-throw quirk noted above) -- this
-            // try/catch absorbs that, mirroring C#'s own `try { if (ValidateParameters(...)
-            // is null) {...} } catch (Exception) {...}`.
             std::optional<la::SingularValueDecomposition> singular_values;
-            if (!validate_parameters_impl(mean, covariance, false, singular_values).has_value()) {
+            std::optional<la::CholeskyDecomposition> cholesky;
+            if (!validate_parameters_impl(mean, covariance, false, singular_values, cholesky)
+                     .has_value()) {
                 set_parameters_core(std::move(mean), std::move(covariance),
-                                    std::move(singular_values));
+                                    std::move(singular_values), std::move(cholesky));
                 density_valid_ = true;
                 return true;
             }
@@ -381,8 +388,7 @@ class MultivariateNormal : public MultivariateDistribution {
 
     // Returns the marginal distribution over a subset of the dimensions -- the sub-mean
     // and sub-covariance at the given indices (the marginal of a joint Gaussian is the
-    // corresponding sub-Gaussian). `indices` must be non-empty, in range, and without
-    // repeats (see validate_indices()). Mirrors C# `Marginal(params int[] indices)`.
+    // corresponding sub-Gaussian). Inherits this distribution's Decomposition and MVNUNI.
     MultivariateNormal marginal(const std::vector<int>& indices) const {
         validate_indices(indices, dimension_);
         std::vector<double> sub_mean(indices.size());
@@ -393,18 +399,16 @@ class MultivariateNormal : public MultivariateDistribution {
             for (std::size_t j = 0; j < indices.size(); ++j)
                 sub_covariance[i][j] = covariance_(indices[i], indices[j]);
         }
-        return MultivariateNormal(std::move(sub_mean), std::move(sub_covariance));
+        MultivariateNormal result(std::move(sub_mean), std::move(sub_covariance), decomposition_);
+        result.mvnuni_ = mvnuni_;
+        return result;
     }
 
     // Returns the conditional distribution of the remaining dimensions given observed
     // values at a subset of the dimensions: mu_c = mu1 + Sigma12*Sigma22^-1*(x2 - mu2) and
     // Sigma_c = Sigma11 - Sigma12*Sigma22^-1*Sigma21 (the Schur complement), with Sigma22
-    // solved through its Cholesky factorization. `observed_indices` must be non-empty, in
-    // range, without repeats, and leave at least one dimension unobserved;
-    // `observed_values` must parallel `observed_indices`. Mirrors C#
-    // `Conditional(int[] observedIndices, double[] observedValues)`.
-    // Reference: Eaton, M.L. (1983). Multivariate Statistics: A Vector Space Approach.
-    // Wiley. (The Gaussian conditioning identities.)
+    // solved through its Cholesky factorization. Inherits this distribution's Decomposition
+    // and MVNUNI. Mirrors C# `Conditional(int[] observedIndices, double[] observedValues)`.
     MultivariateNormal conditional(const std::vector<int>& observed_indices,
                                     const std::vector<double>& observed_values) const {
         validate_indices(observed_indices, dimension_);
@@ -430,21 +434,19 @@ class MultivariateNormal : public MultivariateDistribution {
             for (int j = 0; j < n_observed; ++j)
                 sigma22(i, j) = covariance_(observed_indices[static_cast<std::size_t>(i)],
                                             observed_indices[static_cast<std::size_t>(j)]);
-        // Cholesky-throws-unconditionally quirk (see validate_parameters' comment above):
-        // a non-positive-definite Sigma22 throws out of the CholeskyDecomposition ctor
-        // itself, so `!cholesky22.is_positive_definite()` below is dead code (construction
-        // would already have thrown) -- ported verbatim for structural fidelity with C#,
-        // whose own `!cholesky22.IsPositiveDefinite` check is equally unreachable there.
-        la::CholeskyDecomposition cholesky22(sigma22);
-        if (!cholesky22.is_positive_definite())
+        std::optional<la::CholeskyDecomposition> cholesky22;
+        try {
+            cholesky22.emplace(sigma22);
+        } catch (...) {
             throw std::out_of_range("The observed sub-covariance is not positive-definite.");
+        }
 
         std::vector<double> z(static_cast<std::size_t>(n_observed));
         for (int i = 0; i < n_observed; ++i)
             z[static_cast<std::size_t>(i)] =
                 observed_values[static_cast<std::size_t>(i)] -
                 mean_[static_cast<std::size_t>(observed_indices[static_cast<std::size_t>(i)])];
-        la::Vector solved_z = cholesky22.solve(la::Vector(z));
+        la::Vector solved_z = cholesky22->solve(la::Vector(z));
 
         // Solve Sigma22^-1*Sigma21 column-by-column (Sigma21 columns are the free rows of
         // Sigma12^T).
@@ -455,7 +457,7 @@ class MultivariateNormal : public MultivariateDistribution {
             for (int j = 0; j < n_observed; ++j)
                 column[static_cast<std::size_t>(j)] =
                     covariance_(observed_indices[static_cast<std::size_t>(j)], free[static_cast<std::size_t>(i)]);
-            solved_columns.push_back(cholesky22.solve(la::Vector(column)));
+            solved_columns.push_back(cholesky22->solve(la::Vector(column)));
         }
 
         std::vector<double> conditional_mean(static_cast<std::size_t>(n_free));
@@ -479,7 +481,10 @@ class MultivariateNormal : public MultivariateDistribution {
                     covariance_(free[static_cast<std::size_t>(i)], free[static_cast<std::size_t>(k)]) - schur;
             }
         }
-        return MultivariateNormal(std::move(conditional_mean), std::move(conditional_covariance));
+        MultivariateNormal result(std::move(conditional_mean), std::move(conditional_covariance),
+                                  decomposition_);
+        result.mvnuni_ = mvnuni_;
+        return result;
     }
 
     // --- Distribution functions ---
@@ -608,17 +613,24 @@ class MultivariateNormal : public MultivariateDistribution {
     // Generate random values of a distribution given a sample size. seed<=0 seeds from a
     // clock (no reproducible draw; see make_master()).
     std::vector<std::vector<double>> generate_random_values(int sample_size, int seed = -1) const {
+        sampling::MersenneTwister rng = make_master(seed);
+        return generate_random_values(sample_size, rng);
+    }
+
+    // Generate random values drawing from a supplied generator (C# overload @ f97fb00).
+    // Advances `rng` by `sample_size * dimension()` draws with no clock fallback.
+    std::vector<std::vector<double>> generate_random_values(int sample_size,
+                                                            sampling::MersenneTwister& rng) const {
         if (sample_size < 0)
             throw std::out_of_range("Sample size must be non-negative.");
-        sampling::MersenneTwister rng = make_master(seed);
-        std::vector<std::vector<double>> sample(static_cast<std::size_t>(sample_size),
-                                                  std::vector<double>(static_cast<std::size_t>(dimension_)));
+        std::vector<std::vector<double>> sample(
+            static_cast<std::size_t>(sample_size),
+            std::vector<double>(static_cast<std::size_t>(dimension_)));
+        std::vector<double> z(static_cast<std::size_t>(dimension_));
         for (int i = 0; i < sample_size; ++i) {
-            std::vector<double> z(static_cast<std::size_t>(dimension_));
-            for (int j = 0; j < dimension_; ++j) z[static_cast<std::size_t>(j)] = Normal::standard_z(rng.next_double());
-            la::Vector Az = factor_ * la::Vector(z);
             for (int j = 0; j < dimension_; ++j)
-                sample[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] = Az[j] + mean_[static_cast<std::size_t>(j)];
+                z[static_cast<std::size_t>(j)] = Normal::standard_z(rng.next_double());
+            correlate(z, sample, i);
         }
         return sample;
     }
@@ -626,18 +638,13 @@ class MultivariateNormal : public MultivariateDistribution {
     // Use Latin hypercube method to generate random values of a distribution given a
     // sample size and a user-defined seed.
     std::vector<std::vector<double>> latin_hypercube_random_values(int sample_size, int seed) const {
-        la::Matrix2D r = sampling::LatinHypercube::random(sample_size, dimension_, seed);
-        std::vector<std::vector<double>> sample(static_cast<std::size_t>(sample_size),
-                                                  std::vector<double>(static_cast<std::size_t>(dimension_)));
-        for (int i = 0; i < sample_size; ++i) {
-            std::vector<double> z(static_cast<std::size_t>(dimension_));
-            for (int j = 0; j < dimension_; ++j)
-                z[static_cast<std::size_t>(j)] = Normal::standard_z(r[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)]);
-            la::Vector Az = factor_ * la::Vector(z);
-            for (int j = 0; j < dimension_; ++j)
-                sample[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] = Az[j] + mean_[static_cast<std::size_t>(j)];
-        }
-        return sample;
+        return correlate_uniforms(sampling::LatinHypercube::random(sample_size, dimension_, seed));
+    }
+
+    // Use Latin hypercube method drawing from a supplied master generator (C# overload @ f97fb00).
+    std::vector<std::vector<double>> latin_hypercube_random_values(
+        int sample_size, sampling::MersenneTwister& rng) const {
+        return correlate_uniforms(sampling::LatinHypercube::random(sample_size, dimension_, rng));
     }
 
     // Returns a 2D array of stratified z-variates. The first dimension is stratified, and
@@ -650,10 +657,11 @@ class MultivariateNormal : public MultivariateDistribution {
         if (sample_size < 0)
             throw std::out_of_range("Sample size must be non-negative.");
         sampling::MersenneTwister r(static_cast<std::uint32_t>(seed));
-        std::vector<std::vector<double>> sample(static_cast<std::size_t>(sample_size),
-                                                  std::vector<double>(static_cast<std::size_t>(dimension_)));
+        std::vector<std::vector<double>> sample(
+            static_cast<std::size_t>(sample_size),
+            std::vector<double>(static_cast<std::size_t>(dimension_)));
+        std::vector<double> z(static_cast<std::size_t>(dimension_));
         for (int i = 0; i < sample_size; ++i) {
-            std::vector<double> z(static_cast<std::size_t>(dimension_));
             for (int j = 0; j < dimension_; ++j) {
                 if (j == 0) {
                     z[0] = Normal::standard_z(stratification_bins[static_cast<std::size_t>(i)].midpoint());
@@ -661,9 +669,7 @@ class MultivariateNormal : public MultivariateDistribution {
                     z[static_cast<std::size_t>(j)] = Normal::standard_z(r.next_double());
                 }
             }
-            la::Vector Az = factor_ * la::Vector(z);
-            for (int j = 0; j < dimension_; ++j)
-                sample[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] = Az[j] + mean_[static_cast<std::size_t>(j)];
+            correlate(z, sample, i);
         }
         return sample;
     }
@@ -952,55 +958,19 @@ class MultivariateNormal : public MultivariateDistribution {
 
     // Computes the standard normal CDF, accurate to 1E-15.
     // Reference: J.L. Schonfelder, Math Comp 32(1978), pp 1232-1240.
+    // Shares Erf's Schonfelder Chebyshev coefficients via Evaluate::chebyshev (@ f97fb00).
     static double mvnphi(double Z) {
-        static constexpr double kMvnphiA[44] = {
-            6.10143081923200417926465815756E-1,   -4.34841272712577471828182820888E-1,
-            1.76351193643605501125840298123E-1,   -6.0710795609249414860051215825E-2,
-            1.7712068995694114486147141191E-2,    -4.321119385567293818599864968E-3,
-            8.54216676887098678819832055E-4,      -1.27155090609162742628893940E-4,
-            1.1248167243671189468847072E-5,       3.13063885421820972630152E-7,
-            -2.70988068537762022009086E-7,        3.0737622701407688440959E-8,
-            2.515620384817622937314E-9,           -1.028929921320319127590E-9,
-            2.9944052119949939363E-11,            2.6051789687266936290E-11,
-            -2.634839924171969386E-12,            -6.43404509890636443E-13,
-            1.12457401801663447E-13,              1.7281533389986098E-14,
-            -4.264101694942375E-15,               -5.45371977880191E-16,
-            1.58697607761671E-16,                 2.0899837844334E-17,
-            -5.900526869409E-18,                  -9.41893387554E-19,
-            2.14977356470E-19,                    4.6660985008E-20,
-            -7.243011862E-21,                     -2.387966824E-21,
-            1.91177535E-22,                       1.20482568E-22,
-            -6.72377E-25,                         -5.747997E-24,
-            -4.28493E-25,                         2.44856E-25,
-            4.3793E-26,                            -8.151E-27,
-            -3.089E-27,                            9.3E-29,
-            1.74E-28,                              1.6E-29,
-            -8.0E-30,                              -2.0E-30,
-        };
-
-        double RTWO = 1.414213562373095048801688724209;
-        int IM = 24;
-        double BM, B, BP = 0, P, T, XA;
-
-        XA = std::fabs(Z) / RTWO;
-        if (XA > 100) {
-            P = 0;
-        } else {
-            T = (8 * XA - 30) / (4 * XA + 15);
-            BM = 0;
-            B = 0;
-            for (int i = IM; i >= 0; i--) {
-                BP = B;
-                B = BM;
-                BM = T * B - BP + kMvnphiA[i];
-            }
-
-            P = std::exp(-XA * XA) * (BM - BP) / 4;
+        constexpr double RTWO = 1.414213562373095048801688724209;
+        constexpr int kTerms = 25;
+        double XA = std::fabs(Z) / RTWO;
+        double D = 0.0;
+        if (!(XA > 100.0)) {
+            double T = (8.0 * XA - 30.0) / (4.0 * XA + 15.0);
+            // Twice the Clenshaw sum (b_0 - b_2)/2 is b_0 - b_2 exactly.
+            D = 2.0 * sf::chebyshev(sf::erf::kScaledErfcCoefficients,
+                                    sf::erf::kScaledErfcCoefficientsSize, T, kTerms);
         }
-
-        if (Z > 0) P = 1 - P;
-
-        return P;
+        return phi_from_recurrence(Z, XA, D);
     }
 
     // ALGORITHM AS241  APPL.STATIST. (1988) VOL. 37, NO. 3
@@ -1213,14 +1183,6 @@ class MultivariateNormal : public MultivariateDistribution {
     // A subroutine for computing multivariate normal probabilities, using the algorithm
     // in Alan Genz, "Numerical Computation of Multivariate Normal Probabilities", J. of
     // Computational and Graphical Stat., 1(1992), pp. 141-149.
-    //
-    // v2.1.4 shape note: `MVNDNT` is `void` (no return value at all -- see the comment on
-    // `mvndnt` itself); `INFORM` is set to 0 explicitly here immediately before calling it,
-    // mirroring the C# source exactly (`INFORM = 0; MVNDNT(...);` in place of the old
-    // `INFORM = (int)MVNDNT(...)`). `INFORM` is only reassigned afterward by `dkbvrc` in
-    // the N-INFIS>=2 branch below -- purely a shape mirror, no behavior change (the old
-    // cast always evaluated to 0 too, since `MVNDNT`'s local `result` was never
-    // reassigned).
     void mvndst(int N, const std::vector<double>& LOWER, const std::vector<double>& UPPER,
                 const std::vector<int>& INFIN, const std::vector<double>& CORREL, int MAXPTS,
                 double ABSEPS, double RELEPS, double& ERROR, double& VALUE, int& INFORM) const {
@@ -1234,6 +1196,7 @@ class MultivariateNormal : public MultivariateDistribution {
             ERROR = 1;
         } else {
             INFORM = 0;
+            ensure_integration_workspace();
             mvndnt(N, CORREL, LOWER, UPPER, INFIN, INFIS, D, E, Y);
             if (N - INFIS == 0) {
                 VALUE = 1;
@@ -1246,12 +1209,89 @@ class MultivariateNormal : public MultivariateDistribution {
             } else {
                 // Call the lattice rule integration subroutine.
                 IVLS = 0;
-                dkbvrc(
-                    N - INFIS - 1, IVLS, MAXPTS,
-                    [this](int n, const std::vector<double>& w) { return mvndfn(n, w); }, ABSEPS,
-                    RELEPS, ERROR, VALUE, INFORM);
+                dkbvrc(N - INFIS - 1, IVLS, MAXPTS, ABSEPS, RELEPS, ERROR, VALUE, INFORM);
             }
         }
+    }
+
+    // Computes a multivariate Student's t probability over a rectangle with the Genz-Bretz
+    // method (translation of Alan Genz's Fortran MVTDST). Mirrors MultivariateNormal.MVTDST
+    // @ f97fb00.
+    void mvtdst(int N, double NU, const std::vector<double>& LOWER,
+                const std::vector<double>& UPPER, const std::vector<int>& INFIN,
+                const std::vector<double>& CORREL, int MAXPTS, double ABSEPS, double RELEPS,
+                double& ERROR, double& VALUE, int& INFORM) const {
+        if (N > 500 || N < 1) {
+            INFORM = 2;
+            VALUE = 0.0;
+            ERROR = 1.0;
+            return;
+        }
+        INFORM = 0;
+        int INFIS = 0;
+        std::vector<double> Y(500, 0.0);
+        std::vector<double> local_a;
+        std::vector<double> local_b;
+        std::vector<double> local_cov;
+        std::vector<int> local_infi;
+        std::vector<double>* A = nullptr;
+        std::vector<double>* B = nullptr;
+        std::vector<double>* COV = nullptr;
+        std::vector<int>* INFI = nullptr;
+        if (N <= 2) {
+            local_a.assign(2, 0.0);
+            local_b.assign(2, 0.0);
+            local_infi.assign(2, 0);
+            local_cov.assign(3, 0.0);
+            A = &local_a;
+            B = &local_b;
+            INFI = &local_infi;
+            COV = &local_cov;
+        } else {
+            ensure_integration_workspace();
+            A = &mvndfn_a_;
+            B = &mvndfn_b_;
+            INFI = &mvndfn_infi_;
+            COV = &mvndfn_cov_;
+        }
+        covsrt(N, LOWER, UPPER, CORREL, INFIN, Y, INFIS, *A, *B, *COV, *INFI);
+        int ND = N - INFIS;
+        if (ND == 0) {
+            VALUE = 1.0;
+            ERROR = 0.0;
+        } else if (ND == 1) {
+            VALUE = student_t_interval(NU, (*A)[0], (*B)[0], (*INFI)[0]);
+            ERROR = 2E-16;
+        } else if (ND == 2 && std::fabs((*COV)[2]) > 0.0) {
+            double D = std::sqrt(1.0 + (*COV)[1] * (*COV)[1]);
+            if ((*INFI)[1] != 0) (*A)[1] /= D;
+            if ((*INFI)[1] != 1) (*B)[1] /= D;
+            VALUE = bivariate_student_t(NU, *A, *B, *INFI, (*COV)[1] / D);
+            ERROR = 1E-14;
+        } else if (ND == 2) {
+            // The second variable is a multiple of the first: merge limits, as MVNDNT does.
+            if ((*INFI)[0] != 0) {
+                if ((*INFI)[1] != 0) (*A)[0] = std::max((*A)[0], (*A)[1]);
+            } else {
+                if ((*INFI)[1] != 0) (*A)[0] = (*A)[1];
+            }
+            if ((*INFI)[0] != 1) {
+                if ((*INFI)[1] != 1) (*B)[0] = std::min((*B)[0], (*B)[1]);
+            } else {
+                if ((*INFI)[1] != 1) (*B)[0] = (*B)[1];
+            }
+            if ((*INFI)[0] != (*INFI)[1]) (*INFI)[0] = 2;
+            VALUE = student_t_interval(NU, (*A)[0], (*B)[0], (*INFI)[0]);
+            ERROR = 2E-16;
+        } else {
+            struct ResetDegreesOfFreedom {
+                double& dof;
+                ~ResetDegreesOfFreedom() { dof = 0.0; }
+            } reset{student_t_degrees_of_freedom_};
+            student_t_degrees_of_freedom_ = NU;
+            dkbvrc(ND, 0, MAXPTS, ABSEPS, RELEPS, ERROR, VALUE, INFORM);
+        }
+        VALUE = clamp(VALUE, 0.0, 1.0);
     }
 
     // Creates a copy of the distribution.
@@ -1280,6 +1320,7 @@ class MultivariateNormal : public MultivariateDistribution {
         mvn->infin_ = infin_;
         mvn->correlation_matrix_created_ = correlation_matrix_created_;
         mvn->cov_srted_ = cov_srted_;
+        mvn->density_valid_ = density_valid_;
         mvn->nl_ = nl_;
         return mvn;
     }
@@ -1287,6 +1328,36 @@ class MultivariateNormal : public MultivariateDistribution {
    private:
     // Private parameterless ctor for clone() (matches the C# `private MultivariateNormal()`).
     MultivariateNormal() = default;
+
+    // Writes x = A*z + mu into one row of sample, summing columns in ascending order.
+    void correlate(const std::vector<double>& z, std::vector<std::vector<double>>& sample,
+                   int row) const {
+        const std::size_t n = z.size();
+        auto& out = sample[static_cast<std::size_t>(row)];
+        for (std::size_t j = 0; j < n; ++j) {
+            double sum = 0.0;
+            for (std::size_t k = 0; k < n; ++k) {
+                sum += factor_(static_cast<int>(j), static_cast<int>(k)) * z[k];
+            }
+            out[j] = sum + mean_[j];
+        }
+    }
+
+    std::vector<std::vector<double>> correlate_uniforms(const la::Matrix2D& uniforms) const {
+        int sample_size = static_cast<int>(uniforms.size());
+        std::vector<std::vector<double>> sample(
+            static_cast<std::size_t>(sample_size),
+            std::vector<double>(static_cast<std::size_t>(dimension_)));
+        std::vector<double> z(static_cast<std::size_t>(dimension_));
+        for (int i = 0; i < sample_size; ++i) {
+            for (int j = 0; j < dimension_; ++j) {
+                z[static_cast<std::size_t>(j)] = Normal::standard_z(
+                    uniforms[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)]);
+            }
+            correlate(z, sample, i);
+        }
+        return sample;
+    }
 
     // Validates a dimension-index subset: non-null, non-empty, in range, and without
     // repeats. Mirrors C# `ValidateIndices` (a private static helper on this class).
@@ -1310,7 +1381,8 @@ class MultivariateNormal : public MultivariateDistribution {
 
     static constexpr double kZeroToleranceFactor = 1E6;
     static constexpr double kRelativeMachineEpsilon = 2.220446049250313E-16;
-    static constexpr int kDefaultMvnuniSeed = 12345;
+    static constexpr int kIntegrandLanes = 4;
+    static constexpr double kStudentTMaximumUniform = 1.0 - 1.1102230246251565E-16;
 
     static double singular_value_threshold(const la::SingularValueDecomposition& singular_values) {
         return kZeroToleranceFactor * kRelativeMachineEpsilon * singular_values.w()[0];
@@ -1399,82 +1471,288 @@ class MultivariateNormal : public MultivariateDistribution {
         correlation_matrix_created_ = true;
     }
 
-    // ==== Genz-Bretz MVNDST machinery (MVNDFN/MVNDNT/MVNLMS/COVSRT/RCSWP/DKBVRC/DKSMRC) ====
+    // ==== Genz-Bretz MVNDST / MVTDST machinery ====
     //
-    // Ported from Alan Genz's MVNDST (Numerical Computation of Multivariate Normal
-    // Probabilities, J. Comp. Graph. Stat. 1(1992)), via the C# translation in
-    // MultivariateNormal.cs. C# `goto`s are kept as C++ `goto` (legal; minimizes
-    // transcription risk on this densely-indexed lattice-rule code) and every
-    // integer/double modulo/index expression is preserved exactly, including several
-    // upstream oddities noted at their call sites below. `mvnlms`/`covsrt`/`rcswp`/
-    // `bvnmvn` don't reference instance state (the C# versions don't either -- they only
-    // read/write the arrays passed to them by reference) but are kept as ordinary member
-    // functions rather than hoisted to `static`, matching the C# access-modifier
-    // structure as closely as C++ allows.
+    // Ported from Alan Genz's MVNDST / MVTDST via MultivariateNormal.cs @ f97fb00.
 
-    // Integrand subroutine: evaluates the transformed integrand at one quasi-random point
-    // W, using and advancing the COVSRT-sorted instance working arrays.
-    //
-    // Note: this method's local `Y` (sized `nl_`) is UNRELATED to `mvndst`'s own local
-    // `Y` (sized 500) or `covsrt`'s `Y` OUT-parameter -- the C# source reuses the name
-    // `Y` for three distinct local/parameter variables across MVNDST/MVNDFN/COVSRT; kept
-    // as `Y` in each to mirror the source, since they're in disjoint C++ scopes.
-    double mvndfn(int N, const std::vector<double>& W) const {
-        double SUM, AI = 0, BI = 0, DI = 0, EI = 0;
+    void ensure_integration_workspace() const {
+        if (!mvndfn_cov_.empty()) return;
+        mvndfn_a_.assign(500, 0.0);
+        mvndfn_b_.assign(500, 0.0);
+        mvndfn_infi_.assign(500, 0);
+        mvndfn_cov_.assign(125250, 0.0);
+    }
 
-        std::vector<double> Y(static_cast<std::size_t>(nl_), 0.0);
+    // Returns the standard univariate Student's t probability of an interval.
+    static double student_t_interval(double nu, double a, double b, int infin) {
+        if (infin < 0) return 1.0;
+        StudentT t(nu);
+        if (infin == 0) return t.cdf(b);
+        if (infin == 1) return t.ccdf(a);
+        return std::max(0.0, t.cdf(b) - t.cdf(a));
+    }
 
-        double result = 1;
+    // Returns the standard bivariate Student's t probability of a rectangle (Genz's MVBVT).
+    // Integer nu <= 10000 uses Dunnett-Sobel closed form; non-integer or larger nu integrates
+    // the exact bivariate normal rectangle probability over the radial factor by AGK.
+    double bivariate_student_t(double nu, const std::vector<double>& LOWER,
+                               const std::vector<double>& UPPER, const std::vector<int>& INFIN,
+                               double CORREL) const {
+        if (nu == std::floor(nu) && nu <= 10000.0) {
+            int n = static_cast<int>(nu);
+            double result = 0.0;
+            if (INFIN[0] == 2 && INFIN[1] == 2) {
+                result = bivariate_student_t_lower(n, UPPER[0], UPPER[1], CORREL) -
+                         bivariate_student_t_lower(n, UPPER[0], LOWER[1], CORREL) -
+                         bivariate_student_t_lower(n, LOWER[0], UPPER[1], CORREL) +
+                         bivariate_student_t_lower(n, LOWER[0], LOWER[1], CORREL);
+            } else if (INFIN[0] == 2 && INFIN[1] == 1) {
+                result = bivariate_student_t_lower(n, -LOWER[0], -LOWER[1], CORREL) -
+                         bivariate_student_t_lower(n, -UPPER[0], -LOWER[1], CORREL);
+            } else if (INFIN[0] == 1 && INFIN[1] == 2) {
+                result = bivariate_student_t_lower(n, -LOWER[0], -LOWER[1], CORREL) -
+                         bivariate_student_t_lower(n, -LOWER[0], -UPPER[1], CORREL);
+            } else if (INFIN[0] == 2 && INFIN[1] == 0) {
+                result = bivariate_student_t_lower(n, UPPER[0], UPPER[1], CORREL) -
+                         bivariate_student_t_lower(n, LOWER[0], UPPER[1], CORREL);
+            } else if (INFIN[0] == 0 && INFIN[1] == 2) {
+                result = bivariate_student_t_lower(n, UPPER[0], UPPER[1], CORREL) -
+                         bivariate_student_t_lower(n, UPPER[0], LOWER[1], CORREL);
+            } else if (INFIN[0] == 1 && INFIN[1] == 0) {
+                result = bivariate_student_t_lower(n, -LOWER[0], UPPER[1], -CORREL);
+            } else if (INFIN[0] == 0 && INFIN[1] == 1) {
+                result = bivariate_student_t_lower(n, UPPER[0], -LOWER[1], -CORREL);
+            } else if (INFIN[0] == 1 && INFIN[1] == 1) {
+                result = bivariate_student_t_lower(n, -LOWER[0], -LOWER[1], CORREL);
+            } else if (INFIN[0] == 0 && INFIN[1] == 0) {
+                result = bivariate_student_t_lower(n, UPPER[0], UPPER[1], CORREL);
+            }
+            return clamp(result, 0.0, 1.0);
+        }
+
+        double half_nu = nu / 2.0;
+        double log_gamma_half_nu = sf::log_gamma(half_nu);
+        std::vector<double> lower(2, 0.0);
+        std::vector<double> upper(2, 0.0);
+        auto integrand = [&](double u) {
+            double r = detail::student_t_radial_factor(half_nu, log_gamma_half_nu, u);
+            for (int i = 0; i < 2; ++i) {
+                lower[static_cast<std::size_t>(i)] = r * LOWER[static_cast<std::size_t>(i)];
+                upper[static_cast<std::size_t>(i)] = r * UPPER[static_cast<std::size_t>(i)];
+            }
+            return bvnmvn(lower, upper, INFIN, CORREL);
+        };
+        math::integration::AdaptiveGaussKronrod integrator(integrand, 0.0, 1.0);
+        integrator.absolute_tolerance = 1E-13;
+        integrator.relative_tolerance = 1E-11;
+        integrator.report_failure = false;
+        integrator.integrate();
+        return clamp(integrator.result(), 0.0, 1.0);
+    }
+
+    // Standard bivariate Student's t lower orthant probability P(X < dh, Y < dk) for integer nu >= 1
+    // (Alan Genz's MVBVTL / Dunnett and Sobel 1954 finite recurrence).
+    static double bivariate_student_t_lower(int nu, double dh, double dk, double r) {
+        constexpr double EPS = 1E-15;
+        double nu_d = static_cast<double>(nu);
+        double snu = std::sqrt(nu_d);
+        double ors = 1.0 - r * r;
+        double hrk = dh - r * dk;
+        double krh = dk - r * dh;
+        double xnhk, xnkh;
+        if (std::fabs(hrk) + ors > 0.0) {
+            xnhk = hrk * hrk / (hrk * hrk + ors * (nu_d + dk * dk));
+            xnkh = krh * krh / (krh * krh + ors * (nu_d + dh * dh));
+        } else {
+            xnhk = 0.0;
+            xnkh = 0.0;
+        }
+        double hs = hrk < 0.0 ? -1.0 : 1.0;
+        double ks = krh < 0.0 ? -1.0 : 1.0;
+        double bvt;
+        if (nu % 2 == 0) {
+            bvt = std::atan2(std::sqrt(ors), -r) / (2.0 * kPi);
+            double gmph = dh / std::sqrt(16.0 * (nu_d + dh * dh));
+            double gmpk = dk / std::sqrt(16.0 * (nu_d + dk * dk));
+            double btnckh = 2.0 * std::atan2(std::sqrt(xnkh), std::sqrt(1.0 - xnkh)) / kPi;
+            double btpdkh = 2.0 * std::sqrt(xnkh * (1.0 - xnkh)) / kPi;
+            double btnchk = 2.0 * std::atan2(std::sqrt(xnhk), std::sqrt(1.0 - xnhk)) / kPi;
+            double btpdhk = 2.0 * std::sqrt(xnhk * (1.0 - xnhk)) / kPi;
+            for (int j = 1; j <= nu / 2; ++j) {
+                double jd = static_cast<double>(j);
+                bvt += gmph * (1.0 + ks * btnckh);
+                bvt += gmpk * (1.0 + hs * btnchk);
+                btnckh += btpdkh;
+                btpdkh = 2.0 * jd * btpdkh * (1.0 - xnkh) / (2.0 * jd + 1.0);
+                btnchk += btpdhk;
+                btpdhk = 2.0 * jd * btpdhk * (1.0 - xnhk) / (2.0 * jd + 1.0);
+                gmph = gmph * (2.0 * jd - 1.0) / (2.0 * jd * (1.0 + dh * dh / nu_d));
+                gmpk = gmpk * (2.0 * jd - 1.0) / (2.0 * jd * (1.0 + dk * dk / nu_d));
+            }
+        } else {
+            double qhrk = std::sqrt(dh * dh + dk * dk - 2.0 * r * dh * dk + nu_d * ors);
+            double hkrn = dh * dk + r * nu_d;
+            double hkn = dh * dk - nu_d;
+            double hpk = dh + dk;
+            bvt = std::atan2(-snu * (hkn * qhrk + hpk * hkrn), hkn * hkrn - nu_d * hpk * qhrk) /
+                  (2.0 * kPi);
+            if (bvt < -EPS) bvt += 1.0;
+            double gmph = dh / (2.0 * kPi * snu * (1.0 + dh * dh / nu_d));
+            double gmpk = dk / (2.0 * kPi * snu * (1.0 + dk * dk / nu_d));
+            double btnckh = std::sqrt(xnkh);
+            double btpdkh = btnckh;
+            double btnchk = std::sqrt(xnhk);
+            double btpdhk = btnchk;
+            for (int j = 1; j <= (nu - 1) / 2; ++j) {
+                double jd = static_cast<double>(j);
+                bvt += gmph * (1.0 + ks * btnckh);
+                bvt += gmpk * (1.0 + hs * btnchk);
+                btpdkh = (2.0 * jd - 1.0) * btpdkh * (1.0 - xnkh) / (2.0 * jd);
+                btnckh += btpdkh;
+                btpdhk = (2.0 * jd - 1.0) * btpdhk * (1.0 - xnhk) / (2.0 * jd);
+                btnchk += btpdhk;
+                gmph = 2.0 * jd * gmph / ((2.0 * jd + 1.0) * (1.0 + dh * dh / nu_d));
+                gmpk = 2.0 * jd * gmpk / ((2.0 * jd + 1.0) * (1.0 + dk * dk / nu_d));
+            }
+        }
+        return bvt;
+    }
+
+    // 4-lane lockstep integrand evaluation (Genz MVNDFN / MVVLSB), matching MVNDFN4 @ f97fb00.
+    void mvndfn4(int N, int stride, const std::vector<double>& W,
+                 std::array<double, kIntegrandLanes>& values, const double* scale) const {
+        std::size_t y_len = static_cast<std::size_t>(std::max(nl_, N + 1));
+        if (mvndfn_y_[0].size() < y_len) {
+            for (int l = 0; l < kIntegrandLanes; ++l) {
+                mvndfn_y_[static_cast<std::size_t>(l)].assign(y_len, 0.0);
+            }
+        }
+        std::array<double, kIntegrandLanes> AI{};
+        std::array<double, kIntegrandLanes> BI{};
+        std::array<double, kIntegrandLanes> DI{};
+        std::array<double, kIntegrandLanes> EI{};
+        std::array<bool, kIntegrandLanes> active{};
+        for (int l = 0; l < kIntegrandLanes; ++l) {
+            values[static_cast<std::size_t>(l)] = 1.0;
+            AI[static_cast<std::size_t>(l)] = 0.0;
+            BI[static_cast<std::size_t>(l)] = 0.0;
+            active[static_cast<std::size_t>(l)] = true;
+        }
+        int remaining = kIntegrandLanes;
+
         int INFA = 0;
         int INFB = 0;
         int IK = 0;
         int IJ = 0;
-        for (int i = 0; i < N + 1; i++) {
-            SUM = 0;
-            for (int j = 0; j <= i - 1; j++) {
-                if (j < IK) {
-                    SUM += mvndfn_cov_[static_cast<std::size_t>(IJ)] * Y[static_cast<std::size_t>(j)];
+        for (int i = 0; i < N + 1; ++i) {
+            int start = IJ;
+            int terms = std::min(i, IK);
+            for (int l = 0; l < kIntegrandLanes; ++l) {
+                std::size_t ul = static_cast<std::size_t>(l);
+                if (!active[ul]) continue;
+                const auto& y = mvndfn_y_[ul];
+                double SUM = 0.0;
+                for (int j = 0; j < terms; ++j) {
+                    SUM += mvndfn_cov_[static_cast<std::size_t>(start + j)] *
+                           y[static_cast<std::size_t>(j)];
                 }
-                IJ++;
-            }
 
-            if (mvndfn_infi_[static_cast<std::size_t>(i)] != 0) {
-                if (INFA == 1) {
-                    AI = std::max(AI, mvndfn_a_[static_cast<std::size_t>(i)] - SUM);
-                } else {
-                    AI = mvndfn_a_[static_cast<std::size_t>(i)] - SUM;
-                    INFA = 1;
-                }
-            }
-            if (mvndfn_infi_[static_cast<std::size_t>(i)] != 1) {
-                if (INFB == 1) {
-                    BI = std::min(BI, mvndfn_b_[static_cast<std::size_t>(i)] - SUM);
-                } else {
-                    BI = mvndfn_b_[static_cast<std::size_t>(i)] - SUM;
-                    INFB = 1;
-                }
-            }
-            IJ++;
-
-            if (i == (N) || mvndfn_cov_[static_cast<std::size_t>(IJ + IK + 1)] > 0) {
-                mvnlms(AI, BI, 2 * INFA + INFB - 1, DI, EI);
-
-                if (DI >= EI) {
-                    result = 0;
-                    break;
-                } else {
-                    result = result * (EI - DI);
-                    if (i <= N) {
-                        Y[static_cast<std::size_t>(IK)] =
-                            phinvs(DI + W[static_cast<std::size_t>(IK)] * (EI - DI));
+                if (mvndfn_infi_[static_cast<std::size_t>(i)] != 0) {
+                    double limit = scale == nullptr
+                                       ? mvndfn_a_[static_cast<std::size_t>(i)]
+                                       : scale[l] * mvndfn_a_[static_cast<std::size_t>(i)];
+                    if (INFA == 1) {
+                        AI[ul] = std::max(AI[ul], limit - SUM);
+                    } else {
+                        AI[ul] = limit - SUM;
                     }
-                    IK = IK + 1;
-                    INFA = 0;
-                    INFB = 0;
                 }
+                if (mvndfn_infi_[static_cast<std::size_t>(i)] != 1) {
+                    double limit = scale == nullptr
+                                       ? mvndfn_b_[static_cast<std::size_t>(i)]
+                                       : scale[l] * mvndfn_b_[static_cast<std::size_t>(i)];
+                    if (INFB == 1) {
+                        BI[ul] = std::min(BI[ul], limit - SUM);
+                    } else {
+                        BI[ul] = limit - SUM;
+                    }
+                }
+            }
+            if (mvndfn_infi_[static_cast<std::size_t>(i)] != 0) INFA = 1;
+            if (mvndfn_infi_[static_cast<std::size_t>(i)] != 1) INFB = 1;
+            IJ = start + i + 1;
+
+            if (i == N || mvndfn_cov_[static_cast<std::size_t>(IJ + IK + 1)] > 0.0) {
+                int INFIN = 2 * INFA + INFB - 1;
+                for (int l = 0; l < kIntegrandLanes; ++l) {
+                    DI[static_cast<std::size_t>(l)] = 0.0;
+                    EI[static_cast<std::size_t>(l)] = 1.0;
+                }
+                if (INFIN >= 0) {
+                    if (INFIN != 0) mvnphi4(AI, active, DI);
+                    if (INFIN != 1) mvnphi4(BI, active, EI);
+                }
+                for (int l = 0; l < kIntegrandLanes; ++l) {
+                    std::size_t ul = static_cast<std::size_t>(l);
+                    if (!active[ul]) continue;
+                    EI[ul] = std::max(EI[ul], DI[ul]);
+                    if (DI[ul] >= EI[ul]) {
+                        values[ul] = 0.0;
+                        active[ul] = false;
+                        --remaining;
+                    } else {
+                        values[ul] = values[ul] * (EI[ul] - DI[ul]);
+                        if (i <= N) {
+                            mvndfn_y_[ul][static_cast<std::size_t>(IK)] = phinvs(
+                                DI[ul] +
+                                W[static_cast<std::size_t>(l * stride + IK)] * (EI[ul] - DI[ul]));
+                        }
+                    }
+                }
+                if (remaining == 0) break;
+                IK = IK + 1;
+                INFA = 0;
+                INFB = 0;
             }
         }
-        return result;
+    }
+
+    static void mvnphi4(const std::array<double, kIntegrandLanes>& z,
+                        const std::array<bool, kIntegrandLanes>& active,
+                        std::array<double, kIntegrandLanes>& p) {
+        constexpr double RTWO = 1.414213562373095048801688724209;
+        double z0 = active[0] ? z[0] : 0.0;
+        double z1 = active[1] ? z[1] : 0.0;
+        double z2 = active[2] ? z[2] : 0.0;
+        double z3 = active[3] ? z[3] : 0.0;
+        double xa0 = std::fabs(z0) / RTWO, xa1 = std::fabs(z1) / RTWO;
+        double xa2 = std::fabs(z2) / RTWO, xa3 = std::fabs(z3) / RTWO;
+        double t0 = (8.0 * xa0 - 30.0) / (4.0 * xa0 + 15.0);
+        double t1 = (8.0 * xa1 - 30.0) / (4.0 * xa1 + 15.0);
+        double t2 = (8.0 * xa2 - 30.0) / (4.0 * xa2 + 15.0);
+        double t3 = (8.0 * xa3 - 30.0) / (4.0 * xa3 + 15.0);
+        double bm0 = 0.0, b0 = 0.0, bp0 = 0.0;
+        double bm1 = 0.0, b1 = 0.0, bp1 = 0.0;
+        double bm2 = 0.0, b2 = 0.0, bp2 = 0.0;
+        double bm3 = 0.0, b3 = 0.0, bp3 = 0.0;
+        const double* a = sf::erf::kScaledErfcCoefficients;
+        for (int i = 24; i >= 0; --i) {
+            double ai = a[i];
+            bp0 = b0; b0 = bm0; bm0 = t0 * b0 - bp0 + ai;
+            bp1 = b1; b1 = bm1; bm1 = t1 * b1 - bp1 + ai;
+            bp2 = b2; b2 = bm2; bm2 = t2 * b2 - bp2 + ai;
+            bp3 = b3; b3 = bm3; bm3 = t3 * b3 - bp3 + ai;
+        }
+        if (active[0]) p[0] = phi_from_recurrence(z0, xa0, bm0 - bp0);
+        if (active[1]) p[1] = phi_from_recurrence(z1, xa1, bm1 - bp1);
+        if (active[2]) p[2] = phi_from_recurrence(z2, xa2, bm2 - bp2);
+        if (active[3]) p[3] = phi_from_recurrence(z3, xa3, bm3 - bp3);
+    }
+
+    static double phi_from_recurrence(double z, double xa, double difference) {
+        double P = xa > 100.0 ? 0.0 : std::exp(-xa * xa) * difference / 4.0;
+        if (z > 0.0) P = 1.0 - P;
+        return P;
     }
 
     // v2.1.4 shape note: changed from `private double MVNDNT(...)` (a local `result`
@@ -1599,18 +1877,18 @@ class MultivariateNormal : public MultivariateDistribution {
 
         // First move any doubly infinite limits to innermost positions.
         if (INFIS < N) {
+            // Each of the last INFIS positions that holds a finite variable swaps it with the
+            // first doubly infinite variable before it, so the finite variables fill [0, N - INFIS).
             for (int i = N - 1; i >= N - INFIS; i--) {
                 if (INFI[static_cast<std::size_t>(i)] >= 0) {
-                    for (int j = 0; j < i - 1; j++) {
+                    for (int j = 0; j < i; j++) {
                         if (INFI[static_cast<std::size_t>(j)] < 0) {
                             rcswp(j, i, A, B, INFI, N, COV);
-                            goto ten;
+                            break;
                         }
                     }
                 }
             }
-
-        ten:
 
             // Sort remaining limits and determine Cholesky factor.
             II = 0;
@@ -1780,32 +2058,18 @@ class MultivariateNormal : public MultivariateDistribution {
         }
     }
 
-    // Automatic Multidimensional Integration Subroutine (Alan Genz). DKBVRC computes an
-    // approximation to the NDIM-dimensional integral of FUNCTN over the unit hypercube
-    // using randomized Korobov rules for the first 100 variables (Cranley & Patterson;
-    // Keast's optimal lattice parameters), falling back to Niederreiter's method beyond
-    // that. RNG draw order is sacred: `dksmrc` below draws (NK-1) shuffle values then
-    // NDIM shift values from `mvnuni_`, per sample.
-    //
-    // Divergence note: the C# `MINVLS` parameter is NOT `ref`/`out` (unlike the
-    // corresponding Fortran INOUT argument), so the `MINVLS = INTVLS;` reassignment at
-    // the very end of the C# method (and here) only mutates the local copy and is
-    // discarded on return -- the "continue a previous calculation" (negative MINVLS)
-    // re-entry protocol this exists to support is therefore unreachable through this
-    // class's only call site (`mvndst` always passes `IVLS = 0`). Ported verbatim
-    // (`MINVLS` taken by value, final reassignment kept as dead code).
-    void dkbvrc(int NDIM, int MINVLS, int MAXVLS,
-                const std::function<double(int, const std::vector<double>&)>& FUNCTN, double ABSEPS,
-                double RELEPS, double& ABSERR, double& FINEST, int& INFORM) const {
+    void dkbvrc(int NDIM, int MINVLS, int MAXVLS, double ABSEPS, double RELEPS, double& ABSERR,
+                double& FINEST, int& INFORM) const {
         int PLIM = 28, NLIM = 1000, KLIM = 100, KLIMI, K, INTVLS, MINSMP = 8;
 
         double DIFINT, FINVAL, VARSQR, VARPRD, VALUE = 0;
-        std::vector<double> X(static_cast<std::size_t>(2 * NLIM), 0.0);
-        std::vector<double> VK(static_cast<std::size_t>(NLIM), 0.0);
+        if (dkbvrc_x_.empty()) {
+            dkbvrc_x_.assign(static_cast<std::size_t>(2 * NLIM), 0.0);
+            dkbvrc_vk_.assign(static_cast<std::size_t>(NLIM), 0.0);
+        }
+        auto& X = dkbvrc_x_;
+        auto& VK = dkbvrc_vk_;
 
-        // DKBVRC SAVE P, C, SAMPLS, NP, VAREST (P/C are the static kDkbvrcP/kDkbvrcC
-        // tables below; SAMPLS/NP/VAREST are the mutable dkbvrc_sampls_/np_/varest_
-        // instance fields).
         INFORM = 1;
         INTVLS = 0;
         KLIMI = KLIM;
@@ -1828,7 +2092,6 @@ class MultivariateNormal : public MultivariateDistribution {
         K = 1;
         for (int i = 1; i < NDIM; i++) {
             if (i < KLIM) {
-                // Preserve C#'s double `%` (== std::fmod) exactly, per the task brief.
                 K = static_cast<int>(std::fmod(
                     kDkbvrcC[dkbvrc_np_][std::min(NDIM - 1, KLIM - 1) - 1] * static_cast<double>(K),
                     static_cast<double>(kDkbvrcP[dkbvrc_np_])));
@@ -1837,7 +2100,8 @@ class MultivariateNormal : public MultivariateDistribution {
                 VK[static_cast<std::size_t>(i)] =
                     static_cast<int>(std::pow(kDkbvrcP[dkbvrc_np_] * 2,
                                                (static_cast<double>(i - KLIM) / (NDIM - KLIM + 1))));
-                VK[static_cast<std::size_t>(i)] = std::fmod(VK[static_cast<std::size_t>(i)] / kDkbvrcP[dkbvrc_np_], 1.0);
+                VK[static_cast<std::size_t>(i)] =
+                    std::fmod(VK[static_cast<std::size_t>(i)] / kDkbvrcP[dkbvrc_np_], 1.0);
             }
         }
 
@@ -1846,7 +2110,7 @@ class MultivariateNormal : public MultivariateDistribution {
 
         for (int i = 1; i <= dkbvrc_sampls_; i++) {
             VALUE = 0;
-            dksmrc(NDIM, KLIMI, VALUE, kDkbvrcP[dkbvrc_np_], VK, FUNCTN, X);
+            dksmrc(NDIM, KLIMI, VALUE, kDkbvrcP[dkbvrc_np_], VK, X);
             DIFINT = (VALUE - FINVAL) / i;
             FINVAL += DIFINT;
             VARSQR = (i - 2) * VARSQR / i + DIFINT * DIFINT;
@@ -1862,7 +2126,8 @@ class MultivariateNormal : public MultivariateDistribution {
             if (dkbvrc_np_ < PLIM - 1) {
                 dkbvrc_np_ = dkbvrc_np_ + 1;
             } else {
-                dkbvrc_sampls_ = std::min(3 * dkbvrc_sampls_ / 2, (MAXVLS - INTVLS) / (2 * kDkbvrcP[dkbvrc_np_]));
+                dkbvrc_sampls_ = std::min(3 * dkbvrc_sampls_ / 2,
+                                          (MAXVLS - INTVLS) / (2 * kDkbvrcP[dkbvrc_np_]));
                 dkbvrc_sampls_ = std::max(MINSMP, dkbvrc_sampls_);
             }
             if (INTVLS + 2 * dkbvrc_sampls_ * kDkbvrcP[dkbvrc_np_] <= MAXVLS) {
@@ -1872,23 +2137,21 @@ class MultivariateNormal : public MultivariateDistribution {
             INFORM = 0;
         }
 
-        MINVLS = INTVLS;  // dead store -- see the divergence note above (MINVLS is by-value)
+        MINVLS = INTVLS;
         (void)MINVLS;
     }
 
     // RNG draw order is sacred: (NK-1) shuffle draws then NDIM shift draws, both from
-    // `mvnuni_`, per sample -- any reordering here silently diverges the MersenneTwister
-    // stream from the C# reference and fails the seeded fixtures (that's the point of
-    // those fixtures: catching exactly this class of transcription slip).
+    // `mvnuni_`, per sample. Evaluates four points at a time through `mvndfn4`, supporting
+    // both MVN (`student_t_degrees_of_freedom_ == 0`) and MVT (`> 0`).
     void dksmrc(int NDIM, int KLIM, double& SUMKRO, int PRIME, std::vector<double>& VK,
-                const std::function<double(int, const std::vector<double>&)>& FUNCTN,
                 std::vector<double>& X) const {
         double sampleValue;
         double XT;
         int JP;
-        SUMKRO = 0;
+        SUMKRO = 0.0;
         int NK = std::min(NDIM, KLIM);
-        for (int i = 0; i < NK - 1; i++) {
+        for (int i = 0; i < NK - 1; ++i) {
             sampleValue = mvnuni_.next_double();
             JP = static_cast<int>(i + sampleValue * (NK - i));
             XT = VK[static_cast<std::size_t>(i)];
@@ -1896,22 +2159,56 @@ class MultivariateNormal : public MultivariateDistribution {
             VK[static_cast<std::size_t>(JP)] = XT;
         }
 
-        for (int i = 0; i < NDIM; i++) {
+        for (int i = 0; i < NDIM; ++i) {
             X[static_cast<std::size_t>(NDIM + i)] = mvnuni_.next_double();
         }
 
-        for (int i = 1; i <= PRIME; i++) {
-            for (int j = 0; j < NDIM; j++) {
-                X[static_cast<std::size_t>(j)] =
-                    std::fabs(2.0 * std::fmod(i * VK[static_cast<std::size_t>(j)] + X[static_cast<std::size_t>(NDIM + j)], 1.0) - 1);
+        int stride = NDIM + 1;
+        std::size_t needed = static_cast<std::size_t>(kIntegrandLanes * stride);
+        if (dksmrc_w_.size() < needed) dksmrc_w_.assign(needed, 0.0);
+        auto& W = dksmrc_w_;
+        std::array<double, kIntegrandLanes> values{};
+        double half_nu = 0.0;
+        double log_gamma_half_nu = 0.0;
+        if (student_t_degrees_of_freedom_ > 0.0) {
+            half_nu = student_t_degrees_of_freedom_ / 2.0;
+            log_gamma_half_nu = sf::log_gamma(half_nu);
+        }
+
+        for (int i = 1; i <= PRIME; i += 2) {
+            int pairs = i < PRIME ? 2 : 1;
+            for (int pair = 0; pair < 2; ++pair) {
+                int index = pair < pairs ? i + pair : i;
+                int point = 2 * pair * stride;
+                int image = point + stride;
+                for (int j = 0; j < NDIM; ++j) {
+                    double t = index * VK[static_cast<std::size_t>(j)] +
+                               X[static_cast<std::size_t>(NDIM + j)];
+                    double x = std::fabs(2.0 * (t - std::floor(t)) - 1.0);
+                    W[static_cast<std::size_t>(point + j)] = x;
+                    W[static_cast<std::size_t>(image + j)] = 1.0 - x;
+                }
+                W[static_cast<std::size_t>(point + NDIM)] = X[static_cast<std::size_t>(NDIM)];
+                W[static_cast<std::size_t>(image + NDIM)] = X[static_cast<std::size_t>(NDIM)];
             }
 
-            SUMKRO += (FUNCTN(NDIM, X) - SUMKRO) / (2 * i - 1);
-
-            for (int j = 0; j < NDIM; j++) {
-                X[static_cast<std::size_t>(j)] = 1 - X[static_cast<std::size_t>(j)];
+            if (student_t_degrees_of_freedom_ > 0.0) {
+                for (int l = 0; l < kIntegrandLanes; ++l) {
+                    double u = std::min(W[static_cast<std::size_t>(l * stride + NDIM - 1)],
+                                        kStudentTMaximumUniform);
+                    dksmrc_scale_[static_cast<std::size_t>(l)] =
+                        detail::student_t_radial_factor(half_nu, log_gamma_half_nu, u);
+                }
+                mvndfn4(NDIM - 1, stride, W, values, dksmrc_scale_.data());
+            } else {
+                mvndfn4(NDIM, stride, W, values, nullptr);
             }
-            SUMKRO += (FUNCTN(NDIM, X) - SUMKRO) / (2 * i);
+
+            for (int pair = 0; pair < pairs; ++pair) {
+                int index = i + pair;
+                SUMKRO += (values[static_cast<std::size_t>(2 * pair)] - SUMKRO) / (2 * index - 1);
+                SUMKRO += (values[static_cast<std::size_t>(2 * pair + 1)] - SUMKRO) / (2 * index);
+            }
         }
     }
 
@@ -2030,16 +2327,13 @@ class MultivariateNormal : public MultivariateDistribution {
     double lnconstant_ = 0.0;
     // (`_variance`/`_standardDeviation` lazy-cache fields omitted -- see file header note)
 
-    // Tracks the non-throwing mutable-covariance state (v2.1.4). NOT copied by clone() --
-    // matches C#'s Clone(), which likewise omits `_densityValid` (a fresh clone always
-    // starts density-valid, regardless of the original's state).
+    // Tracks the non-throwing mutable-covariance state (v2.1.4; copied by clone() @ f97fb00).
     bool density_valid_ = true;
 
     // Variables required for the multivariate CDF. `mutable`: MultivariateDistribution's
     // `cdf()` is `const`, but MVNDST-backed evaluation genuinely mutates the correlation
     // cache, the per-call `upper_` scratch, and the MVNUNI RNG stream -- mirroring the C#
-    // source's mutable instance state (this port's documented relaxed-mutation rule for
-    // stateful binding/model objects; see corehydro/CLAUDE.md).
+    // source's mutable instance state.
     mutable la::Matrix correlation_ = la::Matrix(0, 0);
     mutable std::vector<double> correl_;
     mutable sampling::MersenneTwister mvnuni_ =
@@ -2053,20 +2347,21 @@ class MultivariateNormal : public MultivariateDistribution {
     mutable bool correlation_matrix_created_ = false;
     bool cov_srted_ = false;  // dead field -- see file header divergence note
 
-    // SAVE A, B, INFI, COV / NL = 500 default, reassigned per-instance in set_parameters
-    // (see the NL-quirk comment there).
+    // SAVE A, B, INFI, COV / NL = 500 default, reassigned per-instance in set_parameters.
     int nl_ = 500;
 
-    // MVNDST working storage (C# `//SAVE A, B, INFI, COV`; NL = 500 default). Sized fixed
-    // at 500 / 500*501/2 = 125250 regardless of `dimension_`/`nl_` -- `mvndfn` only reads
-    // the first N+1 / NL entries actually populated by `covsrt` for the current call, so
-    // the surplus capacity is simply unused headroom (matches the C# fixed-size arrays).
-    // Not copied by clone() -- matches the C# `Clone()`, which also omits them (they are
-    // reentrant scratch space, rebuilt by `covsrt` on every `mvndst` call).
-    mutable std::vector<double> mvndfn_a_ = std::vector<double>(500, 0.0);
-    mutable std::vector<double> mvndfn_b_ = std::vector<double>(500, 0.0);
-    mutable std::vector<int> mvndfn_infi_ = std::vector<int>(500, 0);
-    mutable std::vector<double> mvndfn_cov_ = std::vector<double>(125250, 0.0);  // NL*(NL+1)/2 at NL=500
+    // Lazily allocated MVNDST / MVTDST working storage (allocated on first use via
+    // ensure_integration_workspace() @ f97fb00). Not copied by clone().
+    mutable std::vector<double> mvndfn_a_;
+    mutable std::vector<double> mvndfn_b_;
+    mutable std::vector<int> mvndfn_infi_;
+    mutable std::vector<double> mvndfn_cov_;
+    mutable std::array<std::vector<double>, kIntegrandLanes> mvndfn_y_;
+    mutable std::vector<double> dksmrc_w_;
+    mutable std::vector<double> dkbvrc_x_;
+    mutable std::vector<double> dkbvrc_vk_;
+    mutable std::array<double, kIntegrandLanes> dksmrc_scale_{};
+    mutable double student_t_degrees_of_freedom_ = 0.0;
 
     mutable int dkbvrc_sampls_ = 0;
     mutable int dkbvrc_np_ = 0;

@@ -1,4 +1,7 @@
-// ported from: Numerics/Distributions/Bivariate Copulas/Base/BivariateCopula.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Bivariate Copulas/Base/BivariateCopula.cs @ f97fb00
+//
+// Severance note (@ f97fb00): C# XML serialization (`ToXElement()`, `ToXElement(bool)`,
+// `AppendMarginal`) is intentionally omitted; corehydro uses JSON specs (`dist_spec.hpp`).
 //
 // Abstract base for every bivariate copula. Folds IBivariateCopula's members directly into
 // the base -- the Phase 1/2 pattern (interfaces fold into the abstract base rather than
@@ -48,6 +51,7 @@
 #include "corehydro/numerics/distributions/copulas/base/copula_type.hpp"
 #include "corehydro/numerics/math/linalg/matrix.hpp"
 #include "corehydro/numerics/sampling/latin_hypercube.hpp"
+#include "corehydro/numerics/sampling/mersenne_twister.hpp"
 
 namespace corehydro::numerics::distributions::copulas {
 
@@ -102,7 +106,7 @@ class BivariateCopula {
     // --- Distribution functions ---
     virtual double pdf(double u, double v) const = 0;
 
-    double log_pdf(double u, double v) const {
+    virtual double log_pdf(double u, double v) const {
         double f = pdf(u, v);
         if (std::isnan(f) || std::isinf(f) || f <= 0.0) return -kInf;
         return std::log(f);
@@ -117,6 +121,39 @@ class BivariateCopula {
     virtual double inverse_conditional_cdf(double u, double t) const {
         return inverse_cdf(u, t)[1];
     }
+
+    // Paired-vector overloads (mirroring BivariateCopula.cs list overloads @ f97fb00).
+    std::vector<double> pdf(const std::vector<double>& u, const std::vector<double>& v) const {
+        validate_pairs(u, v);
+        std::vector<double> result(u.size());
+        for (std::size_t i = 0; i < u.size(); ++i) result[i] = pdf(u[i], v[i]);
+        return result;
+    }
+
+    std::vector<double> cdf(const std::vector<double>& u, const std::vector<double>& v) const {
+        validate_pairs(u, v);
+        std::vector<double> result(u.size());
+        for (std::size_t i = 0; i < u.size(); ++i) result[i] = cdf(u[i], v[i]);
+        return result;
+    }
+
+    std::vector<double> conditional_cdf(const std::vector<double>& u,
+                                        const std::vector<double>& v) const {
+        validate_pairs(u, v);
+        std::vector<double> result(u.size());
+        for (std::size_t i = 0; i < u.size(); ++i) result[i] = conditional_cdf(u[i], v[i]);
+        return result;
+    }
+
+    std::vector<double> inverse_conditional_cdf(const std::vector<double>& u,
+                                                const std::vector<double>& t) const {
+        validate_pairs(u, t);
+        std::vector<double> result(u.size());
+        for (std::size_t i = 0; i < u.size(); ++i)
+            result[i] = inverse_conditional_cdf(u[i], t[i]);
+        return result;
+    }
+
     virtual std::array<double, 2> inverse_cdf(double u, double v) const = 0;
 
     virtual double upper_tail_dependence() const = 0;
@@ -140,21 +177,18 @@ class BivariateCopula {
     math::linalg::Matrix2D generate_random_values(int sample_size, int seed = -1) const {
         if (sample_size < 0)
             throw std::out_of_range("Sample size must be non-negative.");
-        auto rand = corehydro::numerics::sampling::LatinHypercube::random(sample_size, 2, seed);
-        math::linalg::Matrix2D sample(static_cast<std::size_t>(sample_size),
-                                       std::vector<double>(2));
-        for (int i = 0; i < sample_size; ++i) {
-            auto vals = inverse_cdf(rand[static_cast<std::size_t>(i)][0],
-                                     rand[static_cast<std::size_t>(i)][1]);
-            if (marginal_distribution_x && marginal_distribution_y) {
-                sample[static_cast<std::size_t>(i)][0] = marginal_distribution_x->inverse_cdf(vals[0]);
-                sample[static_cast<std::size_t>(i)][1] = marginal_distribution_y->inverse_cdf(vals[1]);
-            } else {
-                sample[static_cast<std::size_t>(i)][0] = vals[0];
-                sample[static_cast<std::size_t>(i)][1] = vals[1];
-            }
-        }
-        return sample;
+        return transform_design(
+            corehydro::numerics::sampling::LatinHypercube::random(sample_size, 2, seed));
+    }
+
+    // Generate random values drawing the Latin Hypercube design from a supplied master
+    // generator (C# overload @ f97fb00). Deterministic with no clock fallback.
+    math::linalg::Matrix2D generate_random_values(
+        int sample_size, corehydro::numerics::sampling::MersenneTwister& rng) const {
+        if (sample_size < 0)
+            throw std::out_of_range("Sample size must be non-negative.");
+        return transform_design(
+            corehydro::numerics::sampling::LatinHypercube::random(sample_size, 2, rng));
     }
 
     // The pseudo log-likelihood function. sample_data_x/y should be the plotting positions
@@ -223,6 +257,27 @@ class BivariateCopula {
     }
 
    private:
+    static void validate_pairs(const std::vector<double>& u, const std::vector<double>& v) {
+        if (u.size() != v.size())
+            throw std::invalid_argument("The lists of variates must have the same length.");
+    }
+
+    math::linalg::Matrix2D transform_design(const math::linalg::Matrix2D& rand) const {
+        std::size_t sample_size = rand.size();
+        math::linalg::Matrix2D sample(sample_size, std::vector<double>(2));
+        for (std::size_t i = 0; i < sample_size; ++i) {
+            auto vals = inverse_cdf(rand[i][0], rand[i][1]);
+            if (marginal_distribution_x && marginal_distribution_y) {
+                sample[i][0] = marginal_distribution_x->inverse_cdf(vals[0]);
+                sample[i][1] = marginal_distribution_y->inverse_cdf(vals[1]);
+            } else {
+                sample[i][0] = vals[0];
+                sample[i][1] = vals[1];
+            }
+        }
+        return sample;
+    }
+
     static void check_sample_lengths(const std::vector<double>& x, const std::vector<double>& y) {
         if (x.size() < 2 || y.size() < 2)
             throw std::out_of_range("There must be at least two items in each sample.");

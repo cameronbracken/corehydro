@@ -1,16 +1,22 @@
-// ported from: Numerics/Distributions/Univariate/Base/UnivariateDistributionBase.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Base/UnivariateDistributionBase.cs @ f97fb00
 //
 // Abstract base for every univariate distribution. Declares the distribution-core
 // surface as pure virtuals (moments, support, PDF/CDF/InverseCDF, parameters) and
-// promotes the shared concrete helpers (Variance, LogPDF, LogLikelihood).
+// promotes the shared concrete helpers (Variance, LogPDF, LogLikelihood, InverseCCDF,
+// vector overloads, ParameterSetQuantiles).
 //
 // The desktop-app boilerplate of the C# base (XElement serialization, PDF/CDF graph
-// builders, equality operators, the AdaptiveGaussKronrod CentralMoments(tolerance)
-// overload, ConditionalMean/ConditionalExpectedValue) is intentionally not ported --
-// those are WPF/analysis concerns, not the math core. B4 adds the ConditionalMoments
-// virtual (line 374): the Bulletin 17C GMM track consumes it. B9 adds the trapezoidal
-// CentralMoments(int steps = 300) virtual (line 321): DataFrame's nonparametric-moments
-// methods call it with 1000 steps through an EmpiricalDistribution.
+// builders including the v2.3.0 CreatePDFGraph/CreateCDFGraph binCounter fix, equality
+// operators, the AdaptiveGaussKronrod CentralMoments(tolerance) overload,
+// ConditionalMean/ConditionalExpectedValue) is intentionally not ported -- those are
+// WPF/analysis concerns, not the math core. B4 adds the ConditionalMoments virtual; B9
+// adds the stratified-bin CentralMoments(int steps = 300) virtual.
+//
+// v2.3.0 sync (@ f97fb00): adds virtual `inverse_ccdf(double)`, vector overloads for
+// `pdf`/`cdf`/`ccdf`/`log_pdf`/`log_cdf`/`log_ccdf`/`inverse_cdf`/`inverse_ccdf`,
+// virtual `parameter_set_quantiles(parameter_sets, probabilities, valid_flags)` with a
+// non-mutating `validate_parameter_set` hook, and SameBits CDF edge reuse in
+// `central_moments`/`conditional_moments`.
 //
 // P3.10 adds `generate_random_values` (C# `GenerateRandomValues(int sampleSize, int seed =
 // -1)`): inverse-CDF sampling off a fresh MersenneTwister, `seed`-constructed when positive
@@ -21,8 +27,10 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -51,7 +59,7 @@ class UnivariateDistributionBase {
     // form. Only these two name lists are ported here (the full 2-D ParametersToString value
     // table is a WPF display concern, not the math core). Each concrete distribution overrides
     // both with its per-parameter name strings (transcribed byte-for-byte from the C#, so the
-    // UTF-8 glyphs µ/σ/α/... match the oracle and the name-keyed prior dedup). The base returns
+    // UTF-8 glyphs mu/sigma/alpha/... match the oracle and the name-keyed prior dedup). The base returns
     // an empty list; the composite/dynamic distributions (Mixture, CompetingRisks,
     // TruncatedDistribution) build their lists dynamically like the C#.
     virtual std::vector<std::string> parameter_names() const { return {}; }
@@ -94,6 +102,110 @@ class UnivariateDistributionBase {
         double cF = ccdf(x);
         if (std::isnan(cF) || std::isinf(cF) || cF <= 0.0) return -kInf;
         return std::log(cF);
+    }
+
+    // Survival (exceedance) quantile: x at which CCDF(x) = probability.
+    // Distributions with a closed-form survival quantile override this to avoid 1 - q cancellation.
+    virtual double inverse_ccdf(double probability) const {
+        if (!(probability >= 0.0 && probability <= 1.0))
+            throw std::out_of_range("Probability must be between 0 and 1.");
+        return inverse_cdf(1.0 - probability);
+    }
+
+    // --- Vector overloads (mirroring UnivariateDistributionBase.cs @ f97fb00) ---
+    std::vector<double> pdf(const std::vector<double>& x_values) const {
+        std::vector<double> result(x_values.size());
+        for (std::size_t i = 0; i < x_values.size(); ++i) result[i] = pdf(x_values[i]);
+        return result;
+    }
+
+    std::vector<double> cdf(const std::vector<double>& x_values) const {
+        std::vector<double> result(x_values.size());
+        for (std::size_t i = 0; i < x_values.size(); ++i) result[i] = cdf(x_values[i]);
+        return result;
+    }
+
+    std::vector<double> ccdf(const std::vector<double>& x_values) const {
+        std::vector<double> result(x_values.size());
+        for (std::size_t i = 0; i < x_values.size(); ++i) result[i] = ccdf(x_values[i]);
+        return result;
+    }
+
+    std::vector<double> log_pdf(const std::vector<double>& x_values) const {
+        std::vector<double> result(x_values.size());
+        for (std::size_t i = 0; i < x_values.size(); ++i) result[i] = log_pdf(x_values[i]);
+        return result;
+    }
+
+    std::vector<double> log_cdf(const std::vector<double>& x_values) const {
+        std::vector<double> result(x_values.size());
+        for (std::size_t i = 0; i < x_values.size(); ++i) result[i] = log_cdf(x_values[i]);
+        return result;
+    }
+
+    std::vector<double> log_ccdf(const std::vector<double>& x_values) const {
+        std::vector<double> result(x_values.size());
+        for (std::size_t i = 0; i < x_values.size(); ++i) result[i] = log_ccdf(x_values[i]);
+        return result;
+    }
+
+    std::vector<double> inverse_cdf(const std::vector<double>& probabilities) const {
+        std::vector<double> result(probabilities.size());
+        for (std::size_t i = 0; i < probabilities.size(); ++i)
+            result[i] = inverse_cdf(probabilities[i]);
+        return result;
+    }
+
+    std::vector<double> inverse_ccdf(const std::vector<double>& probabilities) const {
+        std::vector<double> result(probabilities.size());
+        for (std::size_t i = 0; i < probabilities.size(); ++i)
+            result[i] = inverse_ccdf(probabilities[i]);
+        return result;
+    }
+
+    // Non-mutating parameter-set validation hook used by `parameter_set_quantiles`.
+    // Default probes a clone via set_parameters + parameters_valid(); families whose
+    // set_parameters clamps out-of-range inputs (e.g. Normal) override this directly.
+    virtual bool validate_parameter_set(const std::vector<double>& parameters) const {
+        if (static_cast<int>(parameters.size()) != number_of_parameters()) return false;
+        auto probe = clone();
+        try {
+            probe->set_parameters(parameters);
+        } catch (const std::logic_error&) {
+            throw;  // NotImplemented (e.g. EmpiricalDistribution, KernelDensity)
+        } catch (const std::exception&) {
+            return false;
+        }
+        return probe->parameters_valid();
+    }
+
+    // Evaluates InverseCDF over `probabilities` for each row of `parameter_sets` without
+    // mutating this instance. Invalid rows leave `valid_flags[i] == false` and NaN entries.
+    // Mirrors UnivariateDistributionBase.ParameterSetQuantiles @ f97fb00.
+    virtual std::vector<std::vector<double>> parameter_set_quantiles(
+        const std::vector<std::vector<double>>& parameter_sets,
+        const std::vector<double>& probabilities, std::vector<bool>& valid_flags) const {
+        const std::size_t count = parameter_sets.size();
+        const int arity = number_of_parameters();
+        for (std::size_t i = 0; i < count; ++i) {
+            if (static_cast<int>(parameter_sets[i].size()) != arity) {
+                throw std::invalid_argument("Each parameter set must have exactly " +
+                                            std::to_string(arity) + " parameters.");
+            }
+        }
+        std::vector<std::vector<double>> result(count,
+                                                std::vector<double>(probabilities.size(), kNaN));
+        valid_flags.assign(count, false);
+        auto probe = clone();
+        for (std::size_t i = 0; i < count; ++i) {
+            const bool ok = probe->validate_parameter_set(parameter_sets[i]);
+            valid_flags[i] = ok;
+            if (!ok) continue;
+            probe->set_parameters(parameter_sets[i]);
+            for (std::size_t k = 0; k < probabilities.size(); ++k)
+                result[i][k] = probe->inverse_cdf(probabilities[k]);
+        }
+        return result;
     }
 
     double log_likelihood(const std::vector<double>& sample) const {
@@ -158,20 +270,32 @@ class UnivariateDistributionBase {
         const double reference = a / 2.0 + b / 2.0;
         const double scale = std::max(std::fabs(a - reference), std::fabs(b - reference));
 
-        // First compute the mean and standard deviation
-        d_fx[0] = cdf(bins[0].upper_bound());
+        // Preserve the existing bins and probability masses, including endpoint tail
+        // representatives. A bin whose lower bound is bitwise the previous upper bound reuses
+        // that CDF value.
+        double previous_upper = bins[0].upper_bound();
+        double previous_cdf = cdf(previous_upper);
+        d_fx[0] = previous_cdf;
         coordinates[0] =
             distribution_numerics::standardize(bins[0].upper_bound(), reference, scale);
         for (int i = 1; i < steps - 1; i++) {
             const auto& bin = bins[static_cast<std::size_t>(i)];
-            d_fx[static_cast<std::size_t>(i)] = cdf(bin.upper_bound()) - cdf(bin.lower_bound());
+            const double upper_cdf = cdf(bin.upper_bound());
+            d_fx[static_cast<std::size_t>(i)] =
+                upper_cdf -
+                (same_bits(bin.lower_bound(), previous_upper) ? previous_cdf : cdf(bin.lower_bound()));
+            previous_upper = bin.upper_bound();
+            previous_cdf = upper_cdf;
             coordinates[static_cast<std::size_t>(i)] =
                 distribution_numerics::standardize(bin.midpoint(), reference, scale);
         }
         const auto& last = bins.back();
-        d_fx[static_cast<std::size_t>(steps - 1)] = 1 - cdf(last.lower_bound());
+        const double last_lower = last.lower_bound();
+        d_fx[static_cast<std::size_t>(steps - 1)] =
+            1.0 - (steps > 1 && same_bits(last_lower, previous_upper) ? previous_cdf
+                                                                       : cdf(last_lower));
         coordinates[static_cast<std::size_t>(steps - 1)] =
-            distribution_numerics::standardize(last.lower_bound(), reference, scale);
+            distribution_numerics::standardize(last_lower, reference, scale);
         double offset = 0.0;
         for (int i = 0; i < steps; ++i)
             offset += coordinates[static_cast<std::size_t>(i)] * d_fx[static_cast<std::size_t>(i)];
@@ -206,10 +330,17 @@ class UnivariateDistributionBase {
 
         // Midpoint integration
         double sum1 = 0.0, sum2 = 0.0, sum3 = 0.0, sum4 = 0.0;
+        double previous_upper = kNaN;
+        double previous_cdf = kNaN;
 
         for (int i = 0; i < steps; i++) {
             const auto& bin = bins[static_cast<std::size_t>(i)];
-            double dF = cdf(bin.upper_bound()) - cdf(bin.lower_bound());
+            const double upper_cdf = cdf(bin.upper_bound());
+            const double dF = upper_cdf - (i > 0 && same_bits(bin.lower_bound(), previous_upper)
+                                               ? previous_cdf
+                                               : cdf(bin.lower_bound()));
+            previous_upper = bin.upper_bound();
+            previous_cdf = upper_cdf;
             double x_mid = bin.midpoint();
 
             double delta = x_mid - mean_val;
@@ -253,6 +384,13 @@ class UnivariateDistributionBase {
             throw std::invalid_argument(
                 "Parameter vector length is smaller than the number of distribution parameters.");
         }
+    }
+
+    static bool same_bits(double a, double b) {
+        std::uint64_t ba = 0, bb = 0;
+        std::memcpy(&ba, &a, sizeof(ba));
+        std::memcpy(&bb, &b, sizeof(bb));
+        return ba == bb;
     }
 
     static constexpr double kNearZero = 1E-4;  // assessing if a parameter is near zero

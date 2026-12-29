@@ -1,67 +1,27 @@
-// ported from: Numerics/Distributions/Univariate/KernelDensity.cs @ 7e8e8d1
-//
-// Re-audited against v2.1.4's "Harden distribution parameter validation" wave: the private
-// Bandwidth ValidateParameters(double, bool) now rejects NaN/Infinity explicitly (previously
-// only `value <= 0d`, which is false for +Infinity, so an infinite bandwidth could silently
-// read as valid). The three constructors below previously computed
-// `parameters_valid_ = bandwidth_ > 0.0 && !sample_data_.empty();` inline, which has the same
-// gap (`Infinity > 0.0` is true); all three now route through the shared validate_bandwidth()
-// helper, which adds the missing isnan/isinf rejection. (KernelDensity has no public
-// Bandwidth setter in this port -- see the constructor-only note below -- so this is
-// exercised via the explicit-bandwidth constructor's `construct.bandwidth` fixture field,
-// not a post-construction mutation.)
+// ported from: Numerics/Distributions/Univariate/KernelDensity.cs @ f97fb00
 //
 // Kernel density estimation distribution. Mirrors the C# source method-for-method.
-// IBootstrappable is not ported (desktop/uncertainty concern). The weighted (per-point
-// weights) constructor and weighted PDF/moments are NOT ported (out of scope for the
-// current port); only the three unweighted C# constructors are mirrored.
-// C# uses Parallel.For for the PDF sum; the C++ port uses a sequential loop (no
-// external threading dependency; CRAN/PyPI packages are single-threaded).
-// Moments are the sample product-moments (mean/sd/skewness/kurtosis of the sample
-// data), exactly as in the C# source (Statistics.ProductMoments).
-// CDF/InverseCDF are built via a 1000-bin midpoint-rule integration over
-// [Minimum, Maximum], normalized, and interpolated in NormalZ probability space using
-// EmpiricalDistribution's RAW/trusted construction path (create_raw_table(), not the normal
-// checked public constructor -- see create_cdf()'s own comment and empirical_distribution.hpp's
-// friend declaration), mirroring C# CreateCDF, which builds a raw OrderedPairedData directly
-// and never goes through EmpiricalDistribution/ValidateData at all.
-// XTransform=None and ProbabilityTransform=NormalZ are the C# defaults, which are
-// the defaults of EmpiricalDistribution (EmpiricalTransform::NormalZ).
-// The Triangular kernel uses Triangular(-1,0,1).pdf(u) and the Uniform kernel uses
-// Uniform(-1,1).pdf(u), mirroring the C# private nested classes exactly.
-// No IEstimation / ILinearMomentEstimation: KernelDensity is non-parametric.
-//
-// T7 (factory completeness, v2.1.4): the C# parameterless `KernelDensity()` constructor
-// (30 random Normal(0,1) draws via the shared/clock-seeded RNG, Gaussian kernel, auto
-// bandwidth) is now ported too, so `UnivariateDistributionFactory::create_distribution`
-// can add a `KernelDensity` case -- previously this class had no default constructor, and
-// the factory had no case for it, matching the pre-2a0357a C# factory's own gap.
-//
-// T7 review fix (v2.1.4 ValidateData parity): the same task's EmpiricalDistribution
-// ValidateData wave initially made `cdf_table_`'s construction go through the normal, checked
-// EmpiricalDistribution constructor -- a corehydro-introduced regression, since real C#
-// KernelDensity never touches EmpiricalDistribution/ValidateData at all (see create_cdf()'s
-// comment). Fixed by routing through create_raw_table() instead; see
-// test_kernel_density.cpp for the regression test (compact kernel + tiny bandwidth, cdf() must
-// not throw).
+// v2.3.0 sync (@ f97fb00): mode() via linearly binned grid density (65..4097 points,
+// spacing <= 0.25*h, re-ranking top 8 peaks by exact pdf when 4097-pt cap binds) +
+// distribution_numerics::grid_mode, plus base vector overloads.
 #pragma once
-#include <string>
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <numeric>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "corehydro/numerics/data/statistics.hpp"
+#include "corehydro/numerics/distributions/base/distribution_mode_search.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
 #include "corehydro/numerics/distributions/empirical_distribution.hpp"
 #include "corehydro/numerics/distributions/normal.hpp"
 #include "corehydro/numerics/distributions/triangular.hpp"
 #include "corehydro/numerics/distributions/uniform.hpp"
-#include "corehydro/numerics/math/optimization/brent_search.hpp"
 #include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::distributions {
@@ -79,6 +39,15 @@ enum class KernelType {
 /// When bandwidth is omitted, Silverman's rule of thumb is applied.
 class KernelDensity : public UnivariateDistributionBase {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     // --- Construction ------------------------------------------------------------------
 
     /// Constructs a Gaussian kernel density distribution from 30 random samples of a
@@ -145,7 +114,7 @@ class KernelDensity : public UnivariateDistributionBase {
     /// Mirrors C# NumberOfParameters = 3 (data, kernel, bandwidth).
     int number_of_parameters() const override { return 3; }
 
-    /// Returns empty: mirrors C# GetParameters → [].
+    /// Returns empty: mirrors C# GetParameters -> [].
     std::vector<double> get_parameters() const override { return {}; }
 
     /// Throws: KernelDensity cannot be set from a flat parameter vector.
@@ -188,16 +157,38 @@ class KernelDensity : public UnivariateDistributionBase {
     /// Median via InverseCDF(0.5).
     double median() const override { return inverse_cdf(0.5); }
 
-    /// Mode: BrentSearch maximizing the PDF over [InverseCDF(0.001), InverseCDF(0.999)],
-    /// mirroring C# Mode (KernelDensity.cs line 320). This used to scan a 1000-point uniform
-    /// grid, which landed one grid step away from the C# value.
+    /// Global mode on [InverseCDF(0.001), InverseCDF(0.999)] via linearly binned grid density
+    /// + distribution_numerics::grid_mode (v2.3.0 @ f97fb00).
     double mode() const override {
-        double lo = inverse_cdf(0.001);
-        double hi = inverse_cdf(0.999);
-        if (lo >= hi) return 0.5 * (lo + hi);
-        math::optimization::BrentSearch brent([this](double x) { return pdf(x); }, lo, hi);
-        brent.maximize();
-        return brent.best_parameter();
+        double lower = inverse_cdf(0.001), upper = inverse_cdf(0.999);
+        if (!(upper > lower)) return lower;
+        std::vector<double> grid = binned_grid_density(lower, upper);
+        if ((upper - lower) / static_cast<double>(grid.size() - 1) > 0.25 * bandwidth_) {
+            double step = (upper - lower) / static_cast<double>(grid.size() - 1);
+            std::vector<int> peaks;
+            double highest = 0.0;
+            for (std::size_t i = 0; i < grid.size(); ++i) {
+                bool left = i == 0 || grid[i] >= grid[i - 1];
+                bool right = i == grid.size() - 1 || grid[i] > grid[i + 1];
+                if (left && right) peaks.push_back(static_cast<int>(i));
+                if (grid[i] > highest) highest = grid[i];
+            }
+            std::sort(peaks.begin(), peaks.end(), [&](int a, int b) {
+                return grid[static_cast<std::size_t>(a)] > grid[static_cast<std::size_t>(b)];
+            });
+            std::vector<double> exact = grid;
+            for (std::size_t k = 0;
+                 k < peaks.size() && k < 8 &&
+                 grid[static_cast<std::size_t>(peaks[k])] >= 0.5 * highest;
+                 ++k) {
+                int idx = peaks[k];
+                exact[static_cast<std::size_t>(idx)] =
+                    pdf(lower + static_cast<double>(idx) * step);
+            }
+            grid = std::move(exact);
+        }
+        return distribution_numerics::grid_mode(
+            [this](double x) { return pdf(x); }, lower, upper, grid);
     }
 
     // --- Silverman bandwidth rule ------------------------------------------------------
@@ -216,7 +207,7 @@ class KernelDensity : public UnivariateDistributionBase {
     // --- Distribution functions --------------------------------------------------------
 
     /// PDF: (1/(n*h)) * sum_i K((x-xi)/h).
-    /// Mirrors C# PDF(double x) — no bounds check; the sum is always computed.
+    /// Mirrors C# PDF(double x) -- no bounds check; the sum is always computed.
     double pdf(double x) const override {
         if (sample_data_.empty()) return kNaN;
         double total = 0.0;
@@ -228,7 +219,7 @@ class KernelDensity : public UnivariateDistributionBase {
     }
 
     /// CDF: boundary clamp then interpolation in the internal NormalZ table.
-    /// Mirrors C# CDF(double x): x<Minimum→0, x>Maximum→1, else table lookup.
+    /// Mirrors C# CDF(double x): x<Minimum->0, x>Maximum->1, else table lookup.
     double cdf(double x) const override {
         double lo = minimum(), hi = maximum();
         if (lo == hi) return kNaN;
@@ -330,7 +321,7 @@ class KernelDensity : public UnivariateDistributionBase {
         cdf_created_ = false;
     }
 
-    // Kernel function K(u) — mirrors the C# private nested kernel classes.
+    // Kernel function K(u) -- mirrors the C# private nested kernel classes.
     double kernel_function(double u) const {
         switch (kernel_type_) {
             case KernelType::Epanechnikov:
@@ -348,6 +339,42 @@ class KernelDensity : public UnivariateDistributionBase {
             default:
                 return 0.0;
         }
+    }
+
+    // Linearly binned KDE on an equally spaced grid over [lower, upper] (Wand & Jones 1995).
+    std::vector<double> binned_grid_density(double lower, double upper) const {
+        double h = bandwidth_;
+        int points = static_cast<int>(
+            std::min(4097.0, std::max(65.0, std::ceil((upper - lower) / (0.25 * h)) + 1.0)));
+        double step = (upper - lower) / static_cast<double>(points - 1);
+        double reach = kernel_type_ == KernelType::Gaussian ? 8.0 : 1.0;
+        int offset = static_cast<int>(std::ceil(reach * h / step));
+        int bins = points + 2 * offset;
+        double bin_lower = lower - static_cast<double>(offset) * step;
+        std::vector<double> counts(static_cast<std::size_t>(bins + 1), 0.0);
+        for (double xi : sample_data_) {
+            double position = (xi - bin_lower) / step;
+            if (!(position >= 0.0 && position <= static_cast<double>(bins - 1))) continue;
+            int k = static_cast<int>(position);
+            double fraction = position - static_cast<double>(k);
+            counts[static_cast<std::size_t>(k)] += (1.0 - fraction);
+            counts[static_cast<std::size_t>(k + 1)] += fraction;
+        }
+        std::vector<double> kernel(static_cast<std::size_t>(2 * offset + 1));
+        for (int d = -offset; d <= offset; ++d)
+            kernel[static_cast<std::size_t>(d + offset)] =
+                kernel_function(static_cast<double>(d) * step / h);
+        std::vector<double> density(static_cast<std::size_t>(points), 0.0);
+        double scale = 1.0 / (static_cast<double>(sample_data_.size()) * h);
+        for (int j = 0; j < points; ++j) {
+            double sum = 0.0;
+            int center = j + offset;
+            for (int d = -offset; d <= offset; ++d)
+                sum += kernel[static_cast<std::size_t>(d + offset)] *
+                       counts[static_cast<std::size_t>(center + d)];
+            density[static_cast<std::size_t>(j)] = sum * scale;
+        }
+        return density;
     }
 
     // Build the internal CDF table. Mirrors C# CreateCDF():

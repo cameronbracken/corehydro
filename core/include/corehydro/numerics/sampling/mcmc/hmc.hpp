@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/MCMC/HMC.cs @ 7e8e8d1
+// ported from: Numerics/Sampling/MCMC/HMC.cs @ f97fb00
 //
 // Hamiltonian Monte Carlo (HMC): a gradient-based sampler. Each ChainIteration jitters the
 // leapfrog step size/step count, draws a momentum vector phi ~ N(0, Mass), simulates
@@ -170,7 +170,8 @@ class HMC : public MCMCSampler {
             linalg::Vector phi(number_of_parameters());
             for (int i = 0; i < number_of_parameters(); ++i)
                 phi[i] = std::sqrt(mass_[i]) *
-                         distributions::Normal::standard_z(chain_prngs_[static_cast<std::size_t>(index)].next_double());
+                         distributions::Normal::standard_z(
+                             next_positive_uniform(chain_prngs_[static_cast<std::size_t>(index)]));
 
             // Get kinetic energy of the current state.
             double log_ki = -0.5 * quadratic_form(phi, inverse_mass_);
@@ -217,7 +218,7 @@ class HMC : public MCMCSampler {
             double log_ratio = log_lh_p - log_lh_i + log_kp - log_ki;
 
             // Accept the proposal with probability min(1, r); otherwise leave xi unchanged.
-            double log_u = std::log(chain_prngs_[static_cast<std::size_t>(index)].next_double());
+            double log_u = std::log(next_positive_uniform(chain_prngs_[static_cast<std::size_t>(index)]));
             if (log_u <= log_ratio) {
                 // The proposal is accepted.
                 accept_count_[static_cast<std::size_t>(index)] += 1;

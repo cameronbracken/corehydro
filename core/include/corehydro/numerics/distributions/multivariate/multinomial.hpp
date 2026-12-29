@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Multivariate/Multinomial.cs @ 2a0357a
+// ported from: Numerics/Distributions/Multivariate/Multinomial.cs @ f97fb00
 //
 // The Multinomial distribution: outcome counts across K categories over N trials with
 // fixed per-category probabilities p_1..p_K (sum p_i = 1).
@@ -24,6 +24,7 @@
 #include "corehydro/numerics/distributions/multivariate/base/multivariate_distribution_type.hpp"
 #include "corehydro/numerics/math/special/factorial.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::distributions {
 
@@ -206,6 +207,59 @@ class Multinomial : public MultivariateDistribution {
         }
         // Should not reach here, but return last index as a safeguard
         return static_cast<int>(weights.size()) - 1;
+    }
+
+    // Maps uniform variates to 0-based category indices through a cumulative weight table:
+    // min{k : c[k] > u} when inclusive is false (numpy searchsorted side="right"), or
+    // min{k : c[k] >= u} when inclusive is true (side="left"), clipped to [0, n - 1].
+    // Mirrors both C# Multinomial.CategoricalIndices overloads @ f97fb00.
+    static std::vector<int> categorical_indices(const std::vector<double>& cumulative_weights,
+                                                const std::vector<double>& uniforms,
+                                                bool inclusive = false) {
+        std::size_t n = cumulative_weights.size();
+        if (n == 0) {
+            throw std::invalid_argument("The cumulative weights must not be empty.");
+        }
+        for (std::size_t k = 0; k < n; ++k) {
+            if (!is_finite(cumulative_weights[k])) {
+                throw std::out_of_range("The cumulative weights must be finite.");
+            }
+            if (k > 0 && cumulative_weights[k] < cumulative_weights[k - 1]) {
+                throw std::invalid_argument("The cumulative weights must be non-decreasing.");
+            }
+        }
+
+        std::vector<int> indices(uniforms.size());
+        std::size_t last = n - 1;
+        for (std::size_t i = 0; i < uniforms.size(); ++i) {
+            double u = uniforms[i];
+            if (std::isnan(u)) {
+                throw std::out_of_range("The uniform variates must not be NaN.");
+            }
+            std::size_t low = 0;
+            std::size_t high = last;
+            if (inclusive) {
+                while (low < high) {
+                    std::size_t middle = low + ((high - low) >> 1);
+                    if (cumulative_weights[middle] >= u) {
+                        high = middle;
+                    } else {
+                        low = middle + 1;
+                    }
+                }
+            } else {
+                while (low < high) {
+                    std::size_t middle = low + ((high - low) >> 1);
+                    if (cumulative_weights[middle] > u) {
+                        high = middle;
+                    } else {
+                        low = middle + 1;
+                    }
+                }
+            }
+            indices[i] = static_cast<int>(low);
+        }
+        return indices;
     }
 
    private:

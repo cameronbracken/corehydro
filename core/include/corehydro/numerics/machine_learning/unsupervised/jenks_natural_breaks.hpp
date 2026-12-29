@@ -1,4 +1,4 @@
-// ported from: Numerics/Machine Learning/Unsupervised/JenksNaturalBreaks.cs @ 7e8e8d1
+// ported from: Numerics/Machine Learning/Unsupervised/JenksNaturalBreaks.cs @ f97fb00
 //
 // The Jenks optimization method (natural-breaks classification): partition a one-dimensional
 // sample into k classes minimizing the within-class sum of squared deviations. Upstream follows

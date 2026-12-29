@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Univariate/LnNormal.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/LnNormal.cs @ f97fb00
 //
 // The Ln-Normal (Galton) distribution. Parameters are the real-space mean and standard deviation;
 // internally the distribution stores the natural-log-space parameters mu_ and sigma_.
@@ -30,6 +30,15 @@ class LnNormal : public UnivariateDistributionBase,
                  public ILinearMomentEstimation,
                  public IMaximumLikelihoodEstimation {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     // Default constructor: real-space mean=10, sd=10 (mirrors C# default)
     LnNormal() { set_parameters(10.0, 10.0); }
     LnNormal(double mean, double standard_deviation) { set_parameters(mean, standard_deviation); }
@@ -47,7 +56,7 @@ class LnNormal : public UnivariateDistributionBase,
         return {mean(), standard_deviation()};
     }
 
-    // SetParameters(mean, sd) — real-space inputs, converted to log-space via DirectMethodOfMoments.
+    // SetParameters(mean, sd) -- real-space inputs, converted to log-space via DirectMethodOfMoments.
     // Physical inputs are retained only when valid and sigma was not clamped (LnNormal.cs:316-327).
     void set_parameters(double mean_val, double sd_val) {
         auto parms = direct_mom(mean_val, sd_val);
@@ -200,7 +209,7 @@ class LnNormal : public UnivariateDistributionBase,
         return data::linear_moments(log_sample);
     }
 
-    // DirectMethodOfMoments: real-space mean, sd → log-space mu, sigma
+    // DirectMethodOfMoments: real-space mean, sd -> log-space mu, sigma
     static std::vector<double> direct_mom(double mean_val, double sd_val) {
         if (!(mean_val > 0.0) || !(sd_val > 0.0) || !std::isfinite(mean_val) ||
             !std::isfinite(sd_val))

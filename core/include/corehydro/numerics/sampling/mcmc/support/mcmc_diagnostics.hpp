@@ -1,4 +1,4 @@
-// ported from: Numerics/Sampling/MCMC/Support/MCMCDiagnostics.cs @ 7e8e8d1
+// ported from: Numerics/Sampling/MCMC/Support/MCMCDiagnostics.cs @ f97fb00
 #pragma once
 
 #include <algorithm>
@@ -241,6 +241,8 @@ inline EffectiveSampleSizeResult effective_sample_size(
     result.ess.resize(parameters);
     result.average_acf.assign(parameters, std::vector<std::array<double, 2>>(51, {0.0, 0.0}));
     for (std::size_t parameter = 0; parameter < parameters; ++parameter) {
+        for (std::size_t lag = 0; lag < 51; ++lag)
+            result.average_acf[parameter][lag][0] = static_cast<double>(lag);
         std::vector<std::vector<double>> values(chains.size(), std::vector<double>(common_length));
         for (std::size_t chain = 0; chain < chains.size(); ++chain) {
             for (std::size_t iteration = 0; iteration < common_length; ++iteration)

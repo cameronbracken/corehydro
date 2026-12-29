@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Bivariate Copulas/JoeCopula.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Bivariate Copulas/JoeCopula.cs @ f97fb00
 //
 // The Joe copula. theta in [1, +inf). No PDF/CDF override -- both resolve through
 // ArchimedeanCopula's generic Genest-1986 forms built from the generator functions below.
@@ -21,12 +21,14 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "corehydro/numerics/data/correlation.hpp"
 #include "corehydro/numerics/distributions/copulas/base/archimedean_copula.hpp"
 #include "corehydro/numerics/distributions/copulas/base/copula_type.hpp"
 #include "corehydro/numerics/math/rootfinding/brent.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::distributions::copulas {
 
@@ -51,51 +53,119 @@ class JoeCopula : public ArchimedeanCopula {
     double theta_minimum() const override { return 1.0; }
     double theta_maximum() const override { return std::numeric_limits<double>::infinity(); }
 
+    using BivariateCopula::pdf;
+    using BivariateCopula::cdf;
+    using BivariateCopula::conditional_cdf;
+    using BivariateCopula::inverse_conditional_cdf;
+
     double generator(double t) const override {
-        double a = 1.0 - t;
-        return -std::log(1.0 - sign(a) * std::pow(std::fabs(a), theta()));
+        return -corehydro::numerics::log1mexp(theta() * corehydro::numerics::log1p(-t));
     }
 
     double generator_inverse(double t) const override {
-        double a = 1.0 - std::exp(-t);
-        return 1.0 - sign(a) * std::pow(std::fabs(a), 1.0 / theta());
+        double log_w = t < kLn2 ? std::log(2.0 * std::sinh(0.5 * t)) - 0.5 * t
+                                : corehydro::numerics::log1p(-std::exp(-t));
+        double y = log_w / theta();
+        if (y < -0.5) return 1.0 - std::exp(y);
+        if (y > -1E-300) return -y;
+        double tau = std::tanh(0.5 * y);
+        return -2.0 * tau / (1.0 - tau);
     }
 
     double generator_prime(double t) const override {
-        double a = 1.0 - t;
-        return -(theta() * sign(a) * std::pow(std::fabs(a), theta() - 1.0)) /
-               (1.0 - sign(a) * std::pow(std::fabs(a), theta()));
+        double th = theta();
+        double log_bar = corehydro::numerics::log1p(-t);
+        double x = th * log_bar;
+        double power = std::exp((th - 1.0) * log_bar);
+        double denominator;
+        if (x < -0.5) {
+            denominator = 1.0 - power * (1.0 - t);
+        } else {
+            double tau = std::tanh(0.5 * x);
+            denominator = -2.0 * tau / (1.0 - tau);
+        }
+        return -th * power / denominator;
     }
 
     double generator_prime2(double t) const override {
-        double a = 1.0 - t;
-        double num = theta() * (theta() + sign(a) * std::pow(std::fabs(a), theta()) - 1.0) *
-                     sign(a) * std::pow(std::fabs(a), theta() - 2.0);
-        double aa = 1.0 - sign(a) * std::pow(std::fabs(a), theta());
-        double den = sign(aa) * std::pow(std::fabs(aa), 2.0);
-        return num / den;
+        double th = theta();
+        double log_bar = corehydro::numerics::log1p(-t);
+        double denominator = -corehydro::numerics::expm1(th * log_bar);
+        return th * std::exp((th - 2.0) * log_bar) * ((th - 1.0) + std::exp(th * log_bar)) /
+               (denominator * denominator);
     }
 
     double generator_prime_inverse(double t) const override {
-        return corehydro::numerics::math::rootfinding::solve(
-            [this, t](double x) { return generator_prime(x) - t; }, 0.0, 1.0);
+        double th = theta();
+        if (!(t < 0.0)) return t >= 0.0 ? 1.0 : std::numeric_limits<double>::quiet_NaN();
+        if (th == 1.0) return std::min(1.0, -1.0 / t);
+        double c = std::log(th) - std::log(-t);
+        double small = -1.0 / t, large = c / (th - 1.0);
+        double start = std::log(large > 0.0 ? std::min(small, large) : small);
+        double z = solve_increasing(
+            [th, c](double w) -> std::pair<double, double> {
+                double x = std::exp(w), a = th * x;
+                double q, one_minus_q, log_one_minus_q;
+                if (a > kLn2) {
+                    q = std::exp(-a);
+                    one_minus_q = 1.0 - q;
+                    log_one_minus_q = corehydro::numerics::log1p(-q);
+                } else if (a < 1E-300) {
+                    q = 1.0;
+                    one_minus_q = a;
+                    log_one_minus_q = std::log(a);
+                } else {
+                    double tau = std::tanh(0.5 * a), scale = 1.0 / (1.0 + tau);
+                    q = (1.0 - tau) * scale;
+                    one_minus_q = 2.0 * tau * scale;
+                    log_one_minus_q = std::log(one_minus_q);
+                }
+                return {(th - 1.0) * x + log_one_minus_q - c,
+                        (th - 1.0) * x + a * q / one_minus_q};
+            },
+            start);
+        return -corehydro::numerics::expm1(-std::exp(z));
     }
 
-    // Solves the conditional distribution C(v|u) = p for v via Brent root-find (no closed
-    // form for Joe).
+    double pdf(double u, double v) const override {
+        if (!(u > 0.0 && u < 1.0 && v > 0.0 && v < 1.0)) return ArchimedeanCopula::pdf(u, v);
+        return std::exp(log_pdf(u, v));
+    }
+
+    double log_pdf(double u, double v) const override {
+        if (!parameters_valid()) validate_parameter(theta(), true);
+        if (!(u > 0.0 && u < 1.0 && v > 0.0 && v < 1.0)) return ArchimedeanCopula::log_pdf(u, v);
+        double th = theta();
+        double log_u_bar = corehydro::numerics::log1p(-u);
+        double log_v_bar = corehydro::numerics::log1p(-v);
+        double la_val = log_a(th, log_u_bar, log_v_bar);
+        return (1.0 / th - 2.0) * la_val + (th - 1.0) * (log_u_bar + log_v_bar) +
+               std::log(th - 1.0 + std::exp(la_val));
+    }
+
+    double conditional_cdf(double u, double v) const override {
+        if (!parameters_valid()) validate_parameter(theta(), true);
+        if (v == 0.0) return 0.0;
+        if (v == 1.0) return 1.0;
+        if (!(u > 0.0 && u < 1.0 && v > 0.0 && v < 1.0))
+            return ArchimedeanCopula::conditional_cdf(u, v);
+        return std::exp(log_conditional_cdf(u, v));
+    }
+
+    // Safeguarded Newton inversion on the closed-form conditional CDF, plus exact u in {0, 1}
+    // limits (@ f97fb00).
     double inverse_conditional_cdf(double u, double t) const override {
         if (!parameters_valid()) validate_parameter(theta(), true);
-        double p = t;
-        double th = theta();
-        auto f = [u, p, th](double x) {
-                double a = std::pow(1.0 - u, th);
-                double b = std::pow(1.0 - x, th);
-                double vu = -(b - 1.0) * std::pow(a - a * b + b, (-th + 1.0) / th) *
-                            std::pow(1.0 - u, th - 1.0);
-                return vu - p;
-            };
-        if (f(1.0) <= 0.0) return 1.0;
-        return corehydro::numerics::math::rootfinding::solve(f, 0.0, 1.0);
+        if (u == 0.0)
+            return -corehydro::numerics::expm1(corehydro::numerics::log1p(-t) / theta());
+        if (u == 1.0) {
+            if (theta() == 1.0 || !(t > 0.0 && t < 1.0)) return t;
+            return 1.0;
+        }
+        if (!(t > 0.0 && t < 1.0))
+            return t >= 1.0 ? 1.0 : (t <= 0.0 ? 0.0 : std::numeric_limits<double>::quiet_NaN());
+        if (theta() == 1.0) return t;
+        return invert_conditional_cdf(u, t, t);
     }
 
     std::array<double, 2> inverse_cdf(double u, double v) const override {
@@ -148,9 +218,45 @@ class JoeCopula : public ArchimedeanCopula {
         return {{1.0, 100.0}};
     }
 
+   protected:
+    double log_conditional_and_density(double u, double v, double& density) const override {
+        if (!(u > 0.0 && u < 1.0 && v > 0.0 && v < 1.0))
+            return ArchimedeanCopula::log_conditional_and_density(u, v, density);
+        double th = theta();
+        double log_u_bar = corehydro::numerics::log1p(-u);
+        double log_v_bar = corehydro::numerics::log1p(-v);
+        double la = th * log_u_bar, lb = th * log_v_bar;
+        double log_r = lb - la + corehydro::numerics::log1mexp(la);
+        double log1p_r = log_r > 30.0 ? log_r + corehydro::numerics::log1p(std::exp(-log_r))
+                                      : corehydro::numerics::log1p(std::exp(log_r));
+        double log_big_a = la + log1p_r;
+        density = std::exp((1.0 / th - 2.0) * log_big_a + (th - 1.0) * (log_u_bar + log_v_bar) +
+                           std::log(th - 1.0 + std::exp(log_big_a)));
+        return corehydro::numerics::log1mexp(lb) - (1.0 - 1.0 / th) * log1p_r;
+    }
+
+    double log_conditional_cdf(double u, double v) const override {
+        if (!(u > 0.0 && u < 1.0 && v > 0.0 && v < 1.0)) return std::log(conditional_cdf(u, v));
+        double th = theta();
+        double la = th * corehydro::numerics::log1p(-u);
+        double lb = th * corehydro::numerics::log1p(-v);
+        double log_r = lb - la + corehydro::numerics::log1mexp(la);
+        double log1p_r = log_r > 30.0 ? log_r + corehydro::numerics::log1p(std::exp(-log_r))
+                                      : corehydro::numerics::log1p(std::exp(log_r));
+        return corehydro::numerics::log1mexp(lb) - (1.0 - 1.0 / th) * log1p_r;
+    }
+
    private:
+    static constexpr double kLn2 = 0.69314718055994530942;
     static constexpr int kTauSeriesTerms = 1000;
     static constexpr int kTauSeriesTailOrder = 6;
+
+    static double log_a(double th, double log_u_bar, double log_v_bar) {
+        double high = std::max(th * log_u_bar, th * log_v_bar);
+        double low = std::min(th * log_u_bar, th * log_v_bar);
+        return high +
+               corehydro::numerics::log1p(std::exp(low - high) * -corehydro::numerics::expm1(high));
+    }
 
     static double tau_series_tail(double theta_value) {
         double a = kTauSeriesTerms + 1.0;
@@ -176,10 +282,6 @@ class JoeCopula : public ArchimedeanCopula {
         }
         return tail / (theta_value * theta_value);
     }
-
-    // Math.Sign(a): -1, 0, or 1 (distinct from Tools.Sign's Fortran-style 2-arg transfer
-    // used by brent_search.hpp).
-    static double sign(double a) { return a > 0.0 ? 1.0 : (a < 0.0 ? -1.0 : 0.0); }
 };
 
 }  // namespace corehydro::numerics::distributions::copulas

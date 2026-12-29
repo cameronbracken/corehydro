@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Univariate/Base/UnivariateDistributionFactory.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Base/UnivariateDistributionFactory.cs @ f97fb00
 //
 // Constructs a default-parameterized distribution from its type. The C# if/else chain
 // becomes a switch; the XElement overload is dropped (serialization is a desktop concern).
@@ -18,8 +18,10 @@
 // `default:` throw doesn't distinguish "legitimately unsupported" from "not yet ported,"
 // unlike C#'s two distinct exception types, since the header comment above already treats
 // every unhandled case identically (gaps surface immediately, by design).
-// v2.2.0 only changes the C# XML construction path. Corehydro's JSON factory contract is
-// unchanged and was rechecked against the complete v2.2.0 type switch.
+// v2.2.0 and v2.3.0 (@ f97fb00) only change the C# XML construction path
+// (CreateDistribution(XElement): restoring non-default configuration attributes and
+// TruncationMin/TruncationMax attributes). XML serialization is intentionally severed in this
+// port; corehydro's JSON factory contract is unchanged and matches the v2.3.0 type switch.
 //
 // `try_create_distribution` adapts C#'s new `bool TryCreateDistribution(type, out dist)` to
 // this factory's existing return-a-unique_ptr idiom: nullptr on any failure (unsupported,

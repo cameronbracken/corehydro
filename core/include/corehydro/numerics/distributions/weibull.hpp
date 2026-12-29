@@ -1,6 +1,6 @@
-// ported from: Numerics/Distributions/Univariate/Weibull.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Weibull.cs @ f97fb00
 //
-// Weibull distribution with scale λ (lambda) and shape κ (kappa). Logic mirrors the C#
+// Weibull distribution with scale lambda (lambda) and shape kappa (kappa). Logic mirrors the C#
 // source method-for-method. The WPF helpers, IBootstrappable, and IStandardError
 // interfaces are not ported (desktop / uncertainty-analysis concerns).
 #pragma once
@@ -28,10 +28,19 @@ class Weibull : public UnivariateDistributionBase,
                 public IEstimation,
                 public IMaximumLikelihoodEstimation {
    public:
+    using UnivariateDistributionBase::pdf;
+    using UnivariateDistributionBase::cdf;
+    using UnivariateDistributionBase::ccdf;
+    using UnivariateDistributionBase::log_pdf;
+    using UnivariateDistributionBase::log_cdf;
+    using UnivariateDistributionBase::log_ccdf;
+    using UnivariateDistributionBase::inverse_cdf;
+    using UnivariateDistributionBase::inverse_ccdf;
+
     // Constructs a Weibull distribution with scale = 10 and shape = 2.
     Weibull() { set_parameters(10.0, 2.0); }
 
-    // Constructs a Weibull distribution with given scale λ and shape κ.
+    // Constructs a Weibull distribution with given scale lambda and shape kappa.
     Weibull(double scale, double shape) { set_parameters(scale, shape); }
 
     double lambda() const { return lambda_; }
@@ -123,7 +132,7 @@ class Weibull : public UnivariateDistributionBase,
         if (x <= 0.0) return -kInf;
         const double logarithm = kappa_ * log_standardized_value(x);
         const double power = std::exp(logarithm);
-        return power == 0.0 ? logarithm : distribution_numerics::log1m_exp(-power);
+        return power == 0.0 ? logarithm : corehydro::numerics::log1mexp(-power);
     }
 
     double ccdf(double x) const override { return std::exp(log_ccdf(x)); }

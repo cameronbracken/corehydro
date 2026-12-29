@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Bivariate Copulas/NormalCopula.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Bivariate Copulas/NormalCopula.cs @ f97fb00
 //
 // The Gaussian (Normal) elliptical copula. theta = rho in [-1, +1]; extends BivariateCopula
 // DIRECTLY (not ArchimedeanCopula -- the Normal copula has no Archimedean generator).
@@ -95,6 +95,11 @@ class NormalCopula : public BivariateCopula {
                  1.0 - corehydro::numerics::kDoubleMachineEpsilon}};
     }
 
+    using BivariateCopula::pdf;
+    using BivariateCopula::cdf;
+    using BivariateCopula::conditional_cdf;
+    using BivariateCopula::inverse_conditional_cdf;
+
     double pdf(double u, double v) const override {
         if (!parameters_valid()) validate_parameter(theta(), true);
         double r = theta();
@@ -122,6 +127,10 @@ class NormalCopula : public BivariateCopula {
 
     double inverse_conditional_cdf(double u, double t) const override {
         if (!parameters_valid()) validate_parameter(theta(), true);
+        if (u == 0.0 || u == 1.0) {
+            if (theta() == 0.0 || !(t > 0.0 && t < 1.0)) return t;
+            return (u == 0.0) == (theta() > 0.0) ? 0.0 : 1.0;
+        }
         double z1 = Normal::standard_z(u);
         double z2 = Normal::standard_z(t);
         double r = theta();

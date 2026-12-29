@@ -1,12 +1,18 @@
-// ported from: Numerics/Distributions/Univariate/Uncertainty Analysis/UncertaintyAnalysisResults.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Univariate/Uncertainty Analysis/UncertaintyAnalysisResults.cs @ f97fb00
 //
 // Result container every univariate uncertainty analysis assembles: the mode/point-estimate
 // curve, the mean (predictive) curve, the confidence-interval band, the recorded parameter sets,
-// and the fit scalars (AIC/BIC/DIC/RMSE/ERL). A HYBRID -- both a plain result DTO (empty ctor) and
-// a "compute ctor" that derives its own curves from a parent distribution plus a fixed array of
-// sampled distributions. The four Process* methods are transcribed formula-for-formula and
-// op-order-for-op-order from the C# so downstream analyses (A5 UnivariateAnalysis,
-// A7 Bulletin17CAnalysis) reproduce identical numbers.
+// and the fit scalars (AIC/BIC/DIC/RMSE/ERL). A HYBRID -- both a plain result DTO (empty ctor,
+// initializing AIC/BIC/DIC/RMSE/ERL to NaN) and a "compute ctor" that derives its own curves
+// from a parent distribution plus a fixed array of sampled distributions. The Process* methods
+// are transcribed formula-for-formula and chunk-order-for-chunk-order (ReductionChunks = 64)
+// from the C# so downstream analyses reproduce identical numbers.
+//
+// v2.3.0 sync (@ f97fb00):
+//  * Default ctor initializes AIC/BIC/DIC/RMSE/ERL to NaN (matching the ensemble ctor).
+//  * Fixed 64-chunk reduction order in compute_mean_curve (matching C# ReductionChunks = 64).
+//  * Fixed log-transform minY/maxY initialization to include knot 0 (quantiles[0]).
+//  * Added weighted process_mean_curve(sampled, probabilities, weights, min_prob, max_prob).
 //
 // DEVIATIONS from the C# source, all deliberate:
 //  * Persistence DROPPED (~270 lines): ToByteArray / FromByteArray / FromByteArrayLegacy
@@ -39,13 +45,21 @@
 #include "corehydro/numerics/data/statistics.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::distributions {
 
 class UncertaintyAnalysisResults {
    public:
-    // Construct an empty instance (plain result DTO).
-    UncertaintyAnalysisResults() = default;
+    static constexpr std::size_t kReductionChunks = 64;
+
+    // Construct an empty instance (plain result DTO; AIC/BIC/DIC/RMSE/ERL start as NaN).
+    UncertaintyAnalysisResults()
+        : aic(std::numeric_limits<double>::quiet_NaN()),
+          bic(std::numeric_limits<double>::quiet_NaN()),
+          dic(std::numeric_limits<double>::quiet_NaN()),
+          rmse(std::numeric_limits<double>::quiet_NaN()),
+          erl(std::numeric_limits<double>::quiet_NaN()) {}
 
     // Constructs a new instance with computed uncertainty metrics.
     //   parentDistribution  -- the parent (mode/point estimate) distribution.
@@ -123,11 +137,7 @@ class UncertaintyAnalysisResults {
             throw std::invalid_argument("Probabilities cannot be null or empty.");
 
         parent_distribution = &parentDistribution;
-        // C# ParentDistribution.InverseCDF(probabilities) returns an array; there is no vector
-        // overload on the base, so loop the scalar inverse_cdf.
-        mode_curve.assign(probabilities.size(), 0.0);
-        for (std::size_t i = 0; i < probabilities.size(); ++i)
-            mode_curve[i] = parent_distribution->inverse_cdf(probabilities[i]);
+        mode_curve = parent_distribution->inverse_cdf(probabilities);
     }
 
     // Process and set the confidence intervals from a list of sampled distributions. alpha default
@@ -181,72 +191,51 @@ class UncertaintyAnalysisResults {
         if (probabilities.empty())
             throw std::invalid_argument("Probabilities cannot be null or empty.");
 
-        std::size_t B = sampledDistributions.size();
-        std::size_t valid_distributions = 0;
+        mean_curve = compute_mean_curve(sampledDistributions, nullptr, probabilities,
+                                        minProbability, maxProbability);
+    }
 
-        // Compute min and max X values across all distributions (C# Parallel.For -> serial).
-        double minX = std::numeric_limits<double>::max();
-        double maxX = std::numeric_limits<double>::lowest();
-        for (std::size_t j = 0; j < B; ++j) {
-            if (sampledDistributions[j] != nullptr) {
-                ++valid_distributions;
-                double innerMin = sampledDistributions[j]->inverse_cdf(minProbability);
-                double innerMax = sampledDistributions[j]->inverse_cdf(maxProbability);
-                if (innerMin < minX) minX = innerMin;
-                if (innerMax > maxX) maxX = innerMax;
+    // Computes the weighted mean (predictive) curve by averaging the CDFs of the sampled
+    // distributions with the given non-negative finite weights (which need not sum to 1).
+    // When every non-null distribution carries the same weight, delegates to the unweighted path
+    // for bitwise identity. Zero-weight distributions are excluded from both the range and sums.
+    void process_mean_curve(
+        const std::vector<const UnivariateDistributionBase*>& sampledDistributions,
+        const std::vector<double>& probabilities, const std::vector<double>& weights,
+        double minProbability = 0.001, double maxProbability = 1.0 - 1e-9) {
+        validate_sampled_distributions(sampledDistributions);
+        if (probabilities.empty())
+            throw std::invalid_argument("Probabilities cannot be null or empty.");
+        if (weights.size() != sampledDistributions.size())
+            throw std::invalid_argument(
+                "There must be exactly one weight per sampled distribution.");
+
+        bool uniform = true;
+        bool any_positive = false;
+        bool seen = false;
+        double common = 0.0;
+        double sum = 0.0;
+        for (std::size_t j = 0; j < weights.size(); ++j) {
+            if (!is_finite(weights[j]) || weights[j] < 0.0)
+                throw std::out_of_range("Each weight must be finite and non-negative.");
+            if (sampledDistributions[j] == nullptr) continue;
+            if (weights[j] > 0.0) any_positive = true;
+            sum += weights[j];
+            if (!seen) {
+                common = weights[j];
+                seen = true;
+            } else if (weights[j] != common) {
+                uniform = false;
             }
         }
+        if (!any_positive)
+            throw std::invalid_argument(
+                "At least one non-null sampled distribution must have a positive weight.");
+        if (std::isinf(sum))
+            throw std::out_of_range("The total weight must be finite.");
 
-        // Create log-spaced quantiles for efficient coverage.
-        double shift = minX <= 0.0 ? std::abs(minX) + 1.0 : 0.0;
-        double min = minX + shift;
-        double max = maxX + shift;
-        int order = static_cast<int>(std::floor(std::log10(max) - std::log10(min)));
-        int bins = std::max(200, std::min(1000, 100 * order));
-
-        std::vector<double> quantiles(static_cast<std::size_t>(bins));
-        double delta = (std::log10(max) - std::log10(min)) / (bins - 1);
-        for (int i = 0; i < bins; ++i) {
-            double logX = std::log10(min) + i * delta;
-            quantiles[static_cast<std::size_t>(i)] = std::pow(10.0, logX) - shift;
-        }
-
-        // Compute expected probability for each quantile (C# Parallel.For reduction -> serial sum).
-        std::vector<double> expected(static_cast<std::size_t>(bins));
-        for (int i = 0; i < bins; ++i) {
-            double total = 0.0;
-            for (std::size_t j = 0; j < B; ++j) {
-                if (sampledDistributions[j] != nullptr)
-                    total += sampledDistributions[j]->cdf(quantiles[static_cast<std::size_t>(i)]);
-            }
-            expected[static_cast<std::size_t>(i)] =
-                total / static_cast<double>(valid_distributions);
-        }
-
-        // Build monotonic interpolation points.
-        std::vector<double> y_vals{quantiles[0]};
-        std::vector<double> x_vals{expected[0]};
-        double minY = std::numeric_limits<double>::max();
-        double maxY = std::numeric_limits<double>::lowest();
-
-        for (int i = 1; i < bins; ++i) {
-            std::size_t ui = static_cast<std::size_t>(i);
-            if (expected[ui] > x_vals.back()) {
-                minY = std::min(minY, quantiles[ui]);
-                maxY = std::max(maxY, quantiles[ui]);
-                y_vals.push_back(quantiles[ui]);
-                x_vals.push_back(expected[ui]);
-            }
-        }
-
-        // Determine if a log transform on y is appropriate.
-        bool useLogTransform = minY > 0.0 && (std::log10(maxY) - std::log10(minY)) > 1.0;
-
-        // Interpolate mean curve at the requested probabilities.
-        data::Linear linint(x_vals, y_vals);
-        linint.x_transform = data::Transform::NormalZ;
-        linint.y_transform = useLogTransform ? data::Transform::Logarithmic : data::Transform::None;
-        mean_curve = linint.interpolate(probabilities);
+        mean_curve = compute_mean_curve(sampledDistributions, uniform ? nullptr : &weights,
+                                        probabilities, minProbability, maxProbability);
     }
 
     // Processes and stores the parameter sets from all sampled distributions.
@@ -289,6 +278,118 @@ class UncertaintyAnalysisResults {
 
    private:
     std::shared_ptr<const UnivariateDistributionBase> owned_parent_;
+
+    static std::vector<double> compute_mean_curve(
+        const std::vector<const UnivariateDistributionBase*>& sampledDistributions,
+        const std::vector<double>* weights, const std::vector<double>& probabilities,
+        double minProbability, double maxProbability) {
+        const std::size_t B = sampledDistributions.size();
+
+        double minX = std::numeric_limits<double>::max();
+        double maxX = std::numeric_limits<double>::lowest();
+        for (std::size_t j = 0; j < B; ++j) {
+            if (sampledDistributions[j] == nullptr) continue;
+            if (weights != nullptr && (*weights)[j] == 0.0) continue;
+            const double innerMin = sampledDistributions[j]->inverse_cdf(minProbability);
+            const double innerMax = sampledDistributions[j]->inverse_cdf(maxProbability);
+            if (innerMin < minX) minX = innerMin;
+            if (innerMax > maxX) maxX = innerMax;
+        }
+
+        const double shift = minX <= 0.0 ? std::fabs(minX) + 1.0 : 0.0;
+        const double min_val = minX + shift;
+        const double max_val = maxX + shift;
+        const int order = static_cast<int>(std::floor(std::log10(max_val) - std::log10(min_val)));
+        const int bins = std::max(200, std::min(1000, 100 * order));
+
+        std::vector<double> quantiles(static_cast<std::size_t>(bins));
+        const double delta = (std::log10(max_val) - std::log10(min_val)) / (bins - 1);
+        for (int i = 0; i < bins; ++i) {
+            const double logX = std::log10(min_val) + i * delta;
+            quantiles[static_cast<std::size_t>(i)] = std::pow(10.0, logX) - shift;
+        }
+
+        const std::size_t chunk_count = std::min(kReductionChunks, B);
+        std::vector<std::vector<double>> chunk_sums(
+            chunk_count, std::vector<double>(static_cast<std::size_t>(bins), 0.0));
+        std::vector<std::size_t> chunk_valid(chunk_count, 0);
+        std::vector<double> chunk_weights(chunk_count, 0.0);
+
+        for (std::size_t c = 0; c < chunk_count; ++c) {
+            auto& accumulator = chunk_sums[c];
+            const std::size_t start = c * B / chunk_count;
+            const std::size_t end = (c + 1) * B / chunk_count;
+            std::size_t valid = 0;
+            double weight_sum = 0.0;
+            for (std::size_t j = start; j < end; ++j) {
+                const auto* dist = sampledDistributions[j];
+                if (dist == nullptr) continue;
+                if (weights == nullptr) {
+                    ++valid;
+                    for (int i = 0; i < bins; ++i) {
+                        accumulator[static_cast<std::size_t>(i)] +=
+                            dist->cdf(quantiles[static_cast<std::size_t>(i)]);
+                    }
+                } else {
+                    const double weight = (*weights)[j];
+                    if (weight == 0.0) continue;
+                    ++valid;
+                    weight_sum += weight;
+                    for (int i = 0; i < bins; ++i) {
+                        accumulator[static_cast<std::size_t>(i)] +=
+                            weight * dist->cdf(quantiles[static_cast<std::size_t>(i)]);
+                    }
+                }
+            }
+            chunk_valid[c] = valid;
+            chunk_weights[c] = weight_sum;
+        }
+
+        std::size_t valid_distributions = 0;
+        for (std::size_t c = 0; c < chunk_count; ++c) valid_distributions += chunk_valid[c];
+        if (valid_distributions == 0)
+            throw std::runtime_error("At least one sampled distribution must be non-null.");
+
+        double total_weight = 0.0;
+        if (weights != nullptr) {
+            for (std::size_t c = 0; c < chunk_count; ++c) total_weight += chunk_weights[c];
+        }
+
+        std::vector<double> expected(static_cast<std::size_t>(bins));
+        for (int i = 0; i < bins; ++i) {
+            const std::size_t ui = static_cast<std::size_t>(i);
+            double total = 0.0;
+            for (std::size_t c = 0; c < chunk_count; ++c) total += chunk_sums[c][ui];
+            expected[ui] = weights == nullptr
+                               ? total / static_cast<double>(valid_distributions)
+                               : total / total_weight;
+        }
+
+        // Build monotonic interpolation points; minY/maxY include knot 0.
+        std::vector<double> y_vals{quantiles[0]};
+        std::vector<double> x_vals{expected[0]};
+        double minY = quantiles[0];
+        double maxY = quantiles[0];
+
+        for (int i = 1; i < bins; ++i) {
+            const std::size_t ui = static_cast<std::size_t>(i);
+            if (expected[ui] > x_vals.back()) {
+                minY = std::min(minY, quantiles[ui]);
+                maxY = std::max(maxY, quantiles[ui]);
+                y_vals.push_back(quantiles[ui]);
+                x_vals.push_back(expected[ui]);
+            }
+        }
+
+        const bool useLogTransform =
+            minY > 0.0 && (std::log10(maxY) - std::log10(minY)) > 1.0;
+
+        data::Linear linint(x_vals, y_vals);
+        linint.x_transform = data::Transform::NormalZ;
+        linint.y_transform =
+            useLogTransform ? data::Transform::Logarithmic : data::Transform::None;
+        return linint.interpolate(probabilities);
+    }
 
     static void validate_sampled_distributions(
         const std::vector<const UnivariateDistributionBase*>& sampledDistributions) {

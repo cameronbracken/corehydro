@@ -1,4 +1,4 @@
-// ported from: Numerics/Distributions/Bivariate Copulas/Base/ArchimedeanCopula.cs @ 7e8e8d1
+// ported from: Numerics/Distributions/Bivariate Copulas/Base/ArchimedeanCopula.cs @ f97fb00
 //
 // Abstract base for every Archimedean copula (Clayton, AMH, Frank, Gumbel, Joe). Folds
 // IArchimedeanCopula's members directly into the base, matching the IBivariateCopula/
@@ -9,14 +9,20 @@
 // (e.g. Clayton's CDF/InverseCDF) override just those methods; PDF still resolves through
 // the generic formula here via virtual dispatch on the (possibly overridden) CDF.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "corehydro/numerics/distributions/copulas/base/bivariate_copula.hpp"
+#include "corehydro/numerics/math/rootfinding/brent.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::distributions::copulas {
 
@@ -82,6 +88,11 @@ class ArchimedeanCopula : public BivariateCopula {
         return std::nullopt;
     }
 
+    using BivariateCopula::pdf;
+    using BivariateCopula::cdf;
+    using BivariateCopula::conditional_cdf;
+    using BivariateCopula::inverse_conditional_cdf;
+
     // The Genest et al. (1986) copula density: c(u,v) = -psi''(C(u,v)) psi'(u) psi'(v) /
     // psi'(C(u,v))^3, where psi is the generator. C(u,v) resolves through the (possibly
     // overridden) virtual cdf(), so a concrete class with a closed-form CDF (e.g. Clayton)
@@ -118,6 +129,91 @@ class ArchimedeanCopula : public BivariateCopula {
 
     std::array<double, 2> inverse_cdf(double u, double v) const override {
         return {u, inverse_conditional_cdf(u, v)};
+    }
+
+   protected:
+    // Solves g(z) = 0 for an increasing function g with a safeguarded Newton iteration.
+    // g(z) returns std::pair<double, double>{value, slope}. Mirrors SolveIncreasing @ f97fb00.
+    template <typename Func>
+    static double solve_increasing(Func&& g, double start) {
+        double lower = -kInf, upper = kInf;
+        double z = start;
+        for (int i = 0; i < 200; ++i) {
+            auto [value, slope] = g(z);
+            if (value == 0.0) return z;
+            if (value < 0.0)
+                lower = z;
+            else
+                upper = z;
+            double next = z - value / slope;
+            if (std::fabs(next - z) <= 4.4E-16 * std::max(1.0, std::fabs(next))) return next;
+            if (!(next > lower && next < upper)) {
+                if (std::isinf(lower))
+                    next = std::max(z - 8.0, upper - 8.0);
+                else if (std::isinf(upper))
+                    next = std::min(z + 8.0, lower + 8.0);
+                else
+                    next = 0.5 * (lower + upper);
+            }
+            double tolerance = 4.4E-16 * std::max(1.0, std::fabs(next));
+            if (std::fabs(next - z) <= tolerance || upper - lower <= tolerance) return next;
+            z = next;
+        }
+        return z;
+    }
+
+    // Returns ln h(v|u), the log of conditional_cdf(u, v).
+    virtual double log_conditional_cdf(double u, double v) const {
+        return std::log(conditional_cdf(u, v));
+    }
+
+    // Returns ln h(v|u) and the density c(u, v) together for safeguarded Newton inversion.
+    virtual double log_conditional_and_density(double u, double v, double& density) const {
+        density = pdf(u, v);
+        return log_conditional_cdf(u, v);
+    }
+
+    // Solves h(v|u) = t for v in (0, 1) with safeguarded Newton (derivative = density) and
+    // full-precision Brent fallback. Mirrors InvertConditionalCDF @ f97fb00.
+    double invert_conditional_cdf(double u, double t, double start) const {
+        double lower = 0.0, upper = 1.0, v = start;
+        bool upper_tail = t > 0.5;
+        double complement = 1.0 - t;
+        for (int i = 0; i < 100; ++i) {
+            double density = 0.0;
+            double log_h = log_conditional_and_density(u, v, density);
+            double residual =
+                upper_tail ? complement + corehydro::numerics::expm1(log_h) : std::exp(log_h) - t;
+            if (residual == 0.0) return v;
+            if (std::isnan(residual)) return std::numeric_limits<double>::quiet_NaN();
+            if (residual < 0.0)
+                lower = v;
+            else
+                upper = v;
+            double next = v - residual / density;
+            if (next > lower && next < upper) {
+                if (std::fabs(next - v) <= 1E-9 * std::min(next, 1.0 - next)) return next;
+            } else {
+                next = lower > 0.0 && upper > 4.0 * lower
+                           ? std::sqrt(lower * upper)
+                           : (lower == 0.0 ? 0.25 * upper : 0.5 * (lower + upper));
+            }
+            if (upper - lower <= 2.2E-16 * upper) return next;
+            v = next;
+        }
+        std::function<double(double)> residual_at;
+        if (upper_tail) {
+            residual_at = [this, u, complement](double x) {
+                return complement + corehydro::numerics::expm1(log_conditional_cdf(u, x));
+            };
+        } else {
+            residual_at = [this, u, t](double x) {
+                return std::exp(log_conditional_cdf(u, x)) - t;
+            };
+        }
+        return corehydro::numerics::math::rootfinding::solve(
+            residual_at, lower, upper, 0.0,
+            corehydro::numerics::math::rootfinding::kMinimumRelativeTolerance, 1000, false);
     }
 };
 
