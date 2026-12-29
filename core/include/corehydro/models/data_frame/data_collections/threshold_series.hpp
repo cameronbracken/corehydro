@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataCollections/ThresholdSeries.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataCollections/ThresholdSeries.cs @ 0d478ef
 //
 // Threshold data series: historical perception-threshold periods. MinimumIndex /
 // MaximumIndex reflect the period span (StartIndex / EndIndex) rather than a single

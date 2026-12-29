@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataTypes/Data.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataTypes/Data.cs @ 0d478ef
 //
 // Abstract base class for censored data ordinates: adds the plotting position and the
 // log10 / standardized transforms to SeriesOrdinate<int, double>. Like the C# original

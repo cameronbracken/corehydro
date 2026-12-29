@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/Support/ModelParameter.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/Support/ModelParameter.cs @ 0d478ef
 //
 // A model parameter: a named value with bounds, positivity/fixed flags, and a prior
 // distribution. Unlike DataComponent/PriorComponent, the C# `ModelParameter` is a mutable

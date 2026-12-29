@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/Support/IUnivariateModel.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/Support/IUnivariateModel.cs @ 0d478ef
 //
 // The minimal contract a univariate model must satisfy to serve as a marginal in a bivariate
 // composite model. In C# this is implemented by UnivariateDistribution, Bulletin17CDistribution,

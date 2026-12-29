@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/ThresholdDiagnostics.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/ThresholdDiagnostics.cs @ 0d478ef
 //
 // Threshold selection diagnostics for Peaks-Over-Threshold (POT) analysis:
 //   1. Mean Residual Life plot (MRL) -- the sample mean of excesses above each candidate

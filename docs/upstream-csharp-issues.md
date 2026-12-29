@@ -1,16 +1,14 @@
 # Upstream C# issues: open log
 
 Running log of **open** bugs, edge-case gaps, and consistency issues in the upstream USACE-RMC
-C# libraries (`Numerics` @ `7e8e8d1` = v2.2.0, `RMC.BestFit` @ `c2e6192` = v2.0.0) found while
+C# libraries (`Numerics` @ `7e8e8d1` = v2.2.0, `RMC.BestFit` @ `0d478ef` = v2.0.1) found while
 porting them to the C++ core, plus the port-side items still tracked as follow-ups. Entries whose
 resolution is confirmed -- fixed upstream and ported, or fixed on the port side -- are moved to
 `docs/upstream-csharp-issues-resolved.md`; a code comment that points here for a resolved finding
 is one hop away. The July 2026 upstream sync re-checked every entry against the shipped source at
-the pins above, and an August 2026 pass re-verified each entry below directly against the vendored
-source and the current packages (now v0.14.0): every upstream claim in this file was re-confirmed
-present at the pins (a handful of scope refinements from that pass are recorded inline in the
-affected entries), and at that date upstream `main` carried no code commits beyond the pins
-(Numerics v2.2.0 was reconciled on 2026-09-22; RMC-BestFit remains at the v2.0.0 pin).
+the pins above, an August 2026 pass re-verified each entry directly against the vendored source,
+Numerics v2.2.0 was reconciled on 2026-09-22, and RMC-BestFit v2.0.1 (`0d478ef`) was reconciled
+in corehydro v0.15.0 (moving five newly resolved BestFit entries to the resolved log).
 
 The port's governing rule is bit-for-bit fidelity with the C# (so the oracle values hold), so in
 almost every case below the C++ **faithfully mirrors the C# behaviour** -- including its bugs --
@@ -275,59 +273,21 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
   fault, document the intentional divergence). Until then, seeded DEMCz/DEMCzs runs with
   `thinning_interval > 1` are not oracle-guaranteed C#-vs-C++.
 
-## ROBUSTNESS — DIC / WAIC parallel-reduction non-reproducibility (related to the resolved BCa reduction finding)
-
-- **Where:** `RMC.BestFit`'s `BayesianAnalysis.ComputeDIC` (and the population sampler's pooled
-  `Output` accumulation), following the same `Parallel.For`/`Tools.ParallelAdd` pattern as the
-  `Bootstrap.ComputeAccelerationConstants` finding above.
-- **What:** like the BCa acceleration constant, DIC's parallel reduction over posterior draws is
-  not bit-reproducible C#-to-C# run-to-run (~1e-13 relative), for the same reason:
-  `ParallelAdd`'s CAS-retry loop is race-free but not order-fixed, and floating-point addition is
-  not associative.
-- **Evidence:** measured during Task T12's oracle verification of the `bayes_normal` fixture; the
-  fixture's DIC tolerance (`rel: 1e-6`) is sized to this reduction-order noise, not to any
-  C++-vs-C# divergence.
-- **Port handling:** this port computes DIC/WAIC/LOOIC with a plain serial reduction
-  (deterministic within C++, consistent with the same choice made for BCa's acceleration
-  constant), documented at the relevant `bayesian_analysis.hpp` diagnostics code and in
-  `fixtures/README.md`'s tolerance-policy notes.
-- **Suggested C# fix:** none required for correctness; if bit-reproducible DIC/WAIC across runs
-  is a design goal, replace the `Parallel.For`/`ParallelAdd` reduction with a deterministic-order
-  accumulation, matching the suggested fix for the BCa finding above.
-- **Scope correction (2026-08-28 re-check):** the finding covers `ComputeDIC` (the
-  `Tools.ParallelAdd(ref dicHat, z)` combiner at `BayesianAnalysis.cs:1405`) and `ComputeWAIC`
-  (`ParallelAdd` on `totalLppd`/`totalPWaic` at `:1523-1524`) only. `ComputePSISLOO`'s
-  `Parallel.For` loops write into per-index slots rather than a shared accumulator, so its
-  reduction is order-independent; earlier statements (including the July 2026 reconciliation
-  summary) that lumped PSIS-LOO in with DIC/WAIC overstated the scope.
-
 ## DESIGN NOTE (not a bug) — Bulletin17CDistribution GMM is always just-identified, so the J-stat specification test is unreachable
 
-- **Where:** `Models/UnivariateDistribution/Bulletin17CDistribution.cs` @ fc28c0c, lines 434 and 437.
+- **Where:** `Models/UnivariateDistribution/Bulletin17CDistribution.cs` @ 0d478ef.
 - **What:** `NumberOfParameters => Parameters.Count` and `NumberOfMomentConditions => Parameters.Count`
   are defined identically, so a `Bulletin17CDistribution` GMM fit is ALWAYS just-identified
   (q = p). `GeneralizedMethodOfMoments.DegreeOfFreedom = max(0, q - p)` is therefore always 0,
-  `JStatPval` is always `NaN`, and the over-identified J-statistic specification test (`GetGamma`
-  chi-square path) can never fire through this model. Confirmed against the real library by the
-  B12 emitter: the LP3 exact-data fit dumps `JStat ≈ 2.13e-6` (pure catastrophic-cancellation noise
-  in `g' V⁻¹ g`, since `g(θ̂) ≈ 0`) and `JStatPval = NaN`.
-- **Consequence for oracles:** the GMM/B17C fixture (`fixtures/estimation/gmm_bulletin17c_smoke.json`)
-  asserts `j_stat` with an ABSOLUTE tolerance against 0 (the exact residual is unreproducible across
-  compilers — the C++ core lands a differently-signed ~-5e-7) and `j_stat_pval` as `nan` via
-  `mode:equal`. No censored/threshold B17C DataFrame can change q relative to p, so there is no
-  reachable over-identified oracle to add. Every other GMM/B17C quantity (params, standard errors,
-  covariance, correlation, quantile variance, the seeded ISimulatable stream) IS deterministic and
-  reproduces to ~1e-12 or better against the real library.
+  and as of RMC-BestFit v2.0.1 (`0d478ef`), both `JStat` and `JStatPval` are structurally `NaN`
+  for just-identified fits (the over-identified J-statistic path is now well-posed and pinned on
+  `fixtures/callback/gmm.json` `over_identified_three_moments`).
+- **Consequence for oracles:** `fixtures/estimation/gmm_bulletin17c_smoke.json` asserts both
+  `j_stat` and `j_stat_pval` as `"nan"` via `mode:equal`. Every other GMM/B17C quantity (params,
+  standard errors, covariance, correlation, quantile variance, the seeded ISimulatable stream)
+  IS deterministic and reproduces against the real library.
 - **Port handling:** the C++ `Bulletin17CDistribution` mirrors both accessors, so the property holds
   identically in the port; no divergence.
-- **B13 follow-up:** the brief's "J-statistic p-value where over-identified" and the extended
-  Normal-family / censored / TwoStep / Link / ConditionalMoments / Penalty / MomentConditions dump
-  coverage were NOT added as fixture cases: the p-value case is structurally impossible for B17C, and
-  the remaining internal accessors (Link/InverseLink/DLink, ConditionalMoments, ParametersFromMoments,
-  Penalty.Function, MomentConditions G/S) are not on the B11-established public GMM dispatch surface
-  (parameter / standard_error / covariance / correlation / j_stat / j_stat_pval / quantile_variance /
-  simulated_value) and would need new dispatch arms in all three runners. They are corroborated by the
-  B4/B8/B10 C++-only ctests and remain a severable follow-up.
 
 ## CONSISTENCY — StudentT bivariate copula degrees-of-freedom clamps to the upper bound 30 (the Gaussian limit) under a strong dependence
 - **v2.2.0 status:** unchanged and deliberate. The revised StudentT copula retains the upper bound of 30.
@@ -375,7 +335,8 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
   internal-support families IF the fixture/harness model is later extended to non-distribution
   support classes.
 
-## FIDELITY (D6) — AR/MA/Mixture seeded DEMCzs analysis oracles diverge C#-vs-C++ by chaotic short-chain sensitivity, not a model bug
+## FIDELITY (D6) — AR/MA/Mixture/CompetingRisk seeded DEMCzs analysis oracles diverge C#-vs-C++ by chaotic short-chain sensitivity, not a model bug
+- **v2.0.1 update:** `CompetingRiskAnalysis.RunAsync` now seeds DEMCzs from a DifferentialEvolution MAP fit + 1.5x-inflated numerical-Hessian covariance (`ConfigureMapInitializationAsync`). Direct verification confirms the MAP optimum itself matches C# to 16 digits under `-ffp-contract=off` (9 digits under shipped FMA), while the `O(1e4)`-scale finite-difference Hessian carries ~`3e-4` libm cancellation noise that flips boundary rejections near Weibull `shape = 100` during population seeding. Accordingly, `fixtures/analyses/competing_risk_analysis_smoke.json` now follows the same structural-oracle convention (`curve_length == 5`) as `mixture_analysis_smoke.json`.
 
 - **Where:** `RMC.BestFit/Analyses/TimeSeries/{ARAnalysis,MAAnalysis}.cs` and
   `RMC.BestFit/Analyses/Univariate/MixtureAnalysis.cs` @ fc28c0c, each driving a seeded DEMCzs
@@ -485,7 +446,7 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
   before pinning it, the same treatment applied to the seeded analysis curves.
 
 ## FIDELITY (T19b) — Interval-censored B17C bootstrap: GMM stopping-rule knife edge, not a BFGS port divergence
-- **v2.2.0 status:** still open as a fidelity limit. The new BFGS parameter-change exit removes the repeated stationary line-search failure, but it does not remove the ill-conditioned GMM pass boundary or add a pinned cross-language ensemble curve for this censored case.
+- **v2.2.0 / BestFit v2.0.1 status:** still open as a fidelity limit for `lp3_bootstrap_warm_start`. Numerics v2.2.0 added the BFGS parameter-change exit and BestFit v2.0.1 added scale-relative parameter convergence to `EstimateIterative` plus ranked bootstrap starts and relaxed acceptance, while `lp3_bootstrap_warm_start` continues to pin only the deterministic parent parameter and bootstrap count invariants.
 
 - **Where:** `RMC.BestFit/Estimation/GeneralizedMethodOfMoments.cs` `EstimateIterative` (@ c2e6192)
   driving `Numerics/Mathematics/Optimization/Local/BFGS.cs` (@ 2a0357a), reached through
@@ -552,46 +513,6 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
   parameter tolerance), and/or restore the `dfpmin` `TOLX` stagnation exit in `BFGS.Optimize` so a
   stationary warm start returns immediately instead of burning the evaluation budget. Either change
   would alter oracle values and must be paired with a re-pin.
-
-## BUG — SetLowOutliersFromMGBT leaves plotting positions stale, so a headless Bulletin 17C fit over a censored record throws
-
-- **Where:** `RMC.BestFit/Models/DataFrame/DataFrame.cs`, `SetLowOutliersFromMGBT()` and
-  `SetLowOutliersFromThreshold()`; consumed by `GetNonparametricMomentsROS()` and
-  `Bulletin17CDistribution.ComputeDefaultInitials()`.
-- **What:** Both public low-outlier setters change the `IsLowOutlier` flags that the
-  Hirsch-Stedinger plotting positions depend on, but neither recomputes those positions. They end
-  with `RaisePropertyChange("LowOutliers")`, so in the WPF application the recomputation happens
-  through the `INotifyPropertyChanged` cascade. A **headless** caller (a script, a test, or any
-  non-GUI consumer) gets a frame whose flags say "censored" while every `PlottingPosition` is
-  still at its `0.0` default. The same gap applies to a frame assembled with a `ThresholdSeries`
-  and no low outliers at all: the ROS branch is taken for `NumberOfLowOutliers > 0 ||
-  ThresholdSeries.Count > 0`, so a perception-threshold record hits it too.
-- **Why it matters:** `GetNonparametricMomentsROS()` is exactly such a consumer. It regresses the
-  uncensored values on `Normal.StandardZ(PlottingPositionComplement)` to impute the censored ones.
-  With every position at 0 the complements are all 1, so the regression runs on `+Inf` quantiles
-  and the imputed empirical distribution has a non-monotonic probability vector. `ComputeDefaultInitials`
-  throws, `SetDefaultParameters` swallows it and leaves `Parameters` **empty**, and the GMM then
-  fails outright.
-- **Evidence (real C#, via `tools/oracle_emitter`):** building a `DataFrame` over a 17-year record
-  containing two low floods, calling `SetLowOutliersFromMGBT()` (which flags 2 and sets the
-  threshold to 8900), and fitting `Bulletin17CDistribution` by GMM throws
-  `ArgumentException: There must be at least 1 parameter to evaluate. (Parameter 'numberOfParameters')`.
-  Inserting a single `dataframe.CalculatePlottingPositions()` after the setter makes the same fit
-  succeed and return `[4.149225763920944, 0.18029214454603246, -0.11697673213754865]`.
-- **Port handling:** the port already replaced the `INotifyPropertyChanged` plumbing with the
-  explicit-call invalidation contract documented in `data_frame.hpp` ("a caller MUST re-run
-  `calculate_plotting_positions()` explicitly after any mutation"). `models/model_spec.hpp`'s
-  `build_data_frame` is that caller, so it now runs `calculate_plotting_positions()`
-  unconditionally: a spec describes a finished frame, so it leaves one fully computed, exactly
-  like the C# construction paths that end in `ProcessThresholdSeries(); CalculatePlottingPositions();`
-  (for example `BootstrapDataFrame`). Running it at the boundary rather than guarding on one
-  branch's precondition states the contract once and covers the threshold-series case as well.
-  The emitter mirrors the same call, and `fixtures/estimation/gmm_bulletin17c_censored.json` pins
-  the resulting fit against the real library — the C++ reproduces C# to ~1.6e-9 or better on all
-  three parameters, confirming the ROS math itself was never in question. This is therefore a
-  divergence in **who calls** the recompute, not in what it computes.
-- **Suggested C# fix:** call `RecalculatePlottingPositionsAfterEdit()` (already present, line
-  ~1157) at the end of both setters, so the headless and GUI paths agree.
 
 ## FIDELITY (Task 9) — `TotalFunctionEvaluations` reproduces C# for BFGS/DE/MLSL but not for NelderMead, Brent or Powell
 - **v2.2.0 status:** the parity classification is unchanged. Re-pinned exact counts are DifferentialEvolution 1000, BFGS 144, and MLSL 277; Nelder-Mead, Brent, and Powell counts remain deliberately unasserted for the causes below.
@@ -707,60 +628,6 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
   cross-check.
 - **Status: open, deliberate.** Recorded here as a known issue for a follow-up branch.
   Re-verified 2026-08-28 at v0.13.0: every `dict(zip(names, ...))` site is still present.
-
-
-## ROBUSTNESS (not a port defect) — the over-identified GMM J-statistic inverts a matrix that is singular by construction, so it does not reproduce C#-vs-C++
-
-- **Where:** `RMC.BestFit/Estimation/GeneralizedMethodOfMoments.cs` @ c2e6192,
-  `GetMomentResidualCovariance` (lines 945-975) and `PostProcess` (the `var Vinv = V.Inverse();`
-  at line 2511); the port at
-  `core/include/corehydro/estimation/generalized_method_of_moments.hpp:1295-1322`.
-- **What:** the moment residual covariance is `V = S - D(D'S^-1 D)^-1 D'`. Multiplying it on both
-  sides by `S^(-1/2)` gives `S^(-1/2) V S^(-1/2) = I - P`, with `P` a projection of rank `p`, so
-  `rank(V) = q - p` EXACTLY. V is singular for any q and p; over-identifying merely moves the rank
-  from 0 to 1, it does not make V invertible. `PostProcess` then forms Hansen's J as `g' V^-1 g` by
-  calling `V.Inverse()` on that matrix. What the inverse amplifies is the optimizer's
-  first-order-condition residual, which is a convergence TOLERANCE of 1e-8, not floating-point
-  rounding, so the reported J describes which optimizer ran rather than how well the model fits.
-- **Not a transcription difference:** the C# method and the ported one are line-identical, and both
-  inverses are LU. The divergence below is not something a closer transcription could remove.
-- **Evidence (measured at the fitted parameters of the over-identified fixture case):** V has
-  singular values `[1.9e-02, 9.8e-19, 2.3e-19]`, numerical rank 1, and condition number 8.1e16.
-  Perturbing S or D by 1e-11 swings J across +892 / -1061 / +668 / -820. The real C# library returns
-  `J = 214.59` with a p-value of 0 where the shared core returns `J = -129.46` with a p-value of 1,
-  from parameters that agree to 2e-11; the core alone spans -129.46, 1.2e+08, 1268.6 and 3.8e+06
-  across its four optimizers, on parameters agreeing to 1e-5.
-- **Decisive evidence that the port's inputs are correct:** replacing the inverse with a
-  Moore-Penrose pseudo-inverse gives `g' V^+ g = 2.3466`, matching the textbook
-  `n * g' S^-1 g = 2.3466` on the same fit. S, D and g are therefore all correct in the port; only
-  the inversion of a rank-deficient V is at fault.
-- **Relation to the just-identified case:** `q == p` is the degenerate end of the same fact,
-  `rank(V) = 0`, and there `j_stat_pval` is correctly NaN because the degrees of freedom are zero.
-  That case, and why Bulletin 17C can never leave it, is the DESIGN NOTE entry above
-  ("Bulletin17CDistribution GMM is always just-identified, so the J-stat specification test is
-  unreachable"); this entry is the over-identified half of it, reachable only through the
-  user-written moment conditions of `fit_gmm_moments()`.
-- **Port handling:** mirrored faithfully, no divergence. `fixtures/callback/gmm.json`'s
-  `over_identified_three_moments` case pins the parameters, standard errors, covariance, degrees of
-  freedom and the iteration bookkeeping (13 assertions, every one EMITTER-READ from the real C#
-  library) and deliberately leaves `j_stat` and `j_stat_pval` UNASSERTED, with no `oracle_skip` and
-  no loosened tolerance, because there is no honest value to loosen towards. Both packages'
-  `print()` / `summary()` decline to display the J statistic at zero degrees of freedom, and also
-  when the statistic is not finite, which is what the ported `post_process()` reports when
-  inverting V raises outright.
-- **Suggested C# fix:** compute J through a pseudo-inverse of V, or equivalently as
-  `n * g' S^-1 g`, in place of the `V.Inverse()` call in `PostProcess`. Either form is stable
-  against the rank deficiency V carries by construction, and both reproduce across compilers and
-  optimizers.
-- **Exposure note (2026-08-28 re-check):** at the pin the J-stat path is opt-in --
-  `PostProcess(bool useSandwich = true, bool computeJstat = false)` returns early unless
-  `computeJstat` is passed true -- so a default GMM fit never reaches the singular inversion; the
-  finding bites only callers who request the specification test.
-- **Status: open upstream, reported.** Found in v0.7.0 by the first over-identified GMM fit either
-  package could run, since `fit_gmm()` reaches only Bulletin 17C. Filed with RMC as
-  https://github.com/USACE-RMC/RMC-BestFit/issues/18; still open with no maintainer response as of
-  2026-08-28.
-
 
 
 ## FIDELITY (not a port defect) — a seeded ParticleSwarm or ShuffledComplexEvolution run takes a different search path under a compiler that emits fused multiply-add
@@ -896,30 +763,8 @@ a numbered transcription note at the call site citing the C# line numbers below.
   `SuppressCollectionChanged` check has a C++ mirror when its siblings do not.
 
 
-## COSMETIC — `DataFrame.LinearTrendTest` computes a dead local and duplicates the expression, and does not call the identical `HypothesisTests.LinearTrendTest`
-
-- **Where:** `RMC.BestFit/src/RMC.BestFit/Models/DataFrame/DataFrame.cs` @ c2e6192,
-  `LinearTrendTest(bool useLog10 = false)` (line 1002).
-- **What:** `Numerics.Data.Statistics.HypothesisTests` already has a `LinearTrendTest` static that
-  performs the identical linear-regression + Student-t computation (this port's own
-  `numerics::data::hypothesis_tests::linear_trend_test`, ported in P4 Task 2).
-  `DataFrame.LinearTrendTest` does not call it -- it inlines the same `LinearRegression`/`StudentT`
-  construction itself. Within that inlined body it also computes
-  `double d = Math.Abs(lm.Parameters[1] / lm.ParameterStandardErrors[1]);` and never uses `d` -- the
-  `return` statement recomputes the identical expression
-  `Math.Abs(lm.Parameters[1] / lm.ParameterStandardErrors[1])` inline instead of reusing `d`.
-- **Evidence:** direct inspection; both oddities (the unused local and the duplicated expression) are
-  textually present in the shipped source.
-- **Port handling:** both mirrored exactly rather than "cleaned up" -- `DataFrame::linear_trend_test()`
-  in `core/include/corehydro/models/data_frame/data_frame.hpp` computes `d` and discards it with
-  `(void)d;`, then recomputes the identical expression in its own `return`, and does not delegate to
-  `numerics::data::hypothesis_tests::linear_trend_test` even though that free function already exists
-  and is identical. Documented as transcription note 1 in the file header.
-- **Suggested C# fix:** delete the dead `d` local, or use it in the return expression; separately,
-  have `DataFrame.LinearTrendTest` simply call `HypothesisTests.LinearTrendTest(indexes, values)`
-  instead of duplicating its body.
-
 ## CONSISTENCY — `DataFrame`'s two summary-statistics methods disagree on `Kurtosis` vs `Kurtosis + 3`
+- **v2.0.1 update:** `SetStandardizedValues` now uses `CentralMoments(1000)` (matching `SummaryStatisticsAllData`), closing the 200-vs-1000 step-count discrepancy; the `Kurtosis` vs `Kurtosis + 3` convention split and three independently sorted parallel arrays remain open at `0d478ef`.
 
 - **Where:** `RMC.BestFit/src/RMC.BestFit/Models/DataFrame/DataFrame.cs` @ c2e6192,
   `SummaryStatisticsExactDataOnly` (line 1786) vs. `SummaryStatisticsAllData` (line 1850).
@@ -988,48 +833,18 @@ a numbered transcription note at the call site citing the C# line numbers below.
 
 
 
-## BUG — `PointProcessModel`'s seasonal day-of-year list is date-sorted while the likelihood pairs it positionally with an unsorted series
+## Audit pass findings (reconciled against `Numerics v2.3.0` and `RMC-BestFit v2.0.1`)
 
-- **Where:** `RMC-BestFit/src/RMC.BestFit/Models/UnivariateDistribution/PointProcessModel.cs` @
-  `c2e6192`, `SetAMSData()` (lines 526-556) against `DataLogLikelihood` (~line 1858) and
-  `PointwisePriorLogLikelihood`.
-- **What:** The seasonal branch builds an irregular `TimeSeries` from the exact series IN THE
-  ORDER THE CALLER SUPPLIED IT, then -- for the water-year convention -- reassigns
-  `ts = ts.ShiftDatesByMonth(shift)`. `ShiftDatesByMonth` opens with `SortByTime()`, so the
-  returned series is in DATE order. `_potDays` is then filled from that sorted series. But the
-  seasonal likelihood consumes it positionally:
-  `for (int i = 0; i < POTDays.Count && i < DataFrame.ExactSeries.Count; i++) { double x =
-  ExactSeries[i].Value; int day = POTDays[i]; ... }` -- and `ExactSeries` was never sorted. Each
-  magnitude is therefore scored against a DIFFERENT event's day of year whenever the input record
-  is not already in date order, which decides which of the two seasonal GEV marginals it is
-  attributed to.
-- **Evidence (measured on the ported path, which transcribes the C# statement for statement):**
-  upstream's own `CreateSeasonalPOTDataFrame` helper supplies ten February events followed by ten
-  July events. `POTDays` comes back interleaved -- 135, 288, 135, 288, ... (May 15 and October 15
-  after the three-month water-year shift) -- while `ExactSeries` is still all-Februaries then
-  all-Julys. So the first ten magnitudes, every one a February event, are scored against
-  alternating May and October days.
-- **Scope:** the calendar-year path (`StartMonth == 1`) is unaffected, because no shift happens
-  and `ts` keeps the caller's order. A record supplied in date order is also unaffected, which is
-  the common case and probably why this has gone unnoticed.
-- **Port handling:** mirrored, with the defect named at the assignment in
-  `point_process_model.hpp` and pinned by `test_point_process_model.cpp`'s
-  `test_set_ams_data_seasonal_creates_pot_days`, which asserts the interleaved order rather than
-  the intuitive one.
-- **Suggested C# fix:** sort the exact series into the same order before pairing (or, better,
-  carry the day of year ON the ordinate rather than in a parallel list, so the two cannot drift).
+A full codebase audit was reconciled line-by-line against `Numerics v2.3.0` (`f97fb00`) and
+`RMC-BestFit v2.0.1` (`0d478ef`). All `RMC-BestFit v2.0.1` upstream fixes landed in corehydro
+`v0.15.0`; the remaining `Numerics v2.3.0` sync candidates below will be picked up in the
+upcoming `Numerics v2.3.0` sync PR.
 
-## Audit pass findings (v0.14.0, reconciled against `Numerics v2.3.0` and `RMC-BestFit v2.0.1`)
+### Already fixed upstream in `Numerics v2.3.0` (sync candidates)
 
-A full codebase audit against the currently pinned upstream submodules (`Numerics v2.2.0` @
-`7e8e8d1`, `RMC-BestFit v2.0.0` @ `c2e6192`) was reconciled line-by-line against the newer upstream
-release tags (`Numerics v2.3.0` @ `f97fb00`, `RMC-BestFit v2.0.1` @ `0d478ef`).
-
-### Already fixed upstream in `Numerics v2.3.0` / `RMC-BestFit v2.0.1` (sync candidates)
-
-The following newly audited upstream bugs present at the pinned `v2.2.0`/`v2.0.0` commits are
-**already resolved** at `Numerics v2.3.0` / `RMC-BestFit v2.0.1` and will be picked up in the next
-upstream sync (not patched ad hoc here):
+The following newly audited upstream bugs present at the pinned `Numerics v2.2.0` (`7e8e8d1`)
+commit are **already resolved** at `Numerics v2.3.0` (`f97fb00`) and will be picked up in the
+upcoming `Numerics v2.3.0` sync (not patched ad hoc here):
 
 - **`Numerics v2.3.0`:** `HypothesisTests.FtestModels` (wrong df & doubled 1-sided p-value) &
   `EqualVarianceTtest` (`N1 == 1` / `N2 == 1`); `SNIS` (unclamped `Search`, `MAP` maximizing
@@ -1047,14 +862,6 @@ upstream sync (not patched ad hoc here):
   fixes across `StudentT`, `NoncentralT`, `Poisson`, `ChiSquared`, `Rayleigh`, `InverseChiSquared`,
   `InverseGamma`, `Binomial`, `Uniform`, `TruncatedNormal`, `VonMises.MLE`, `GEV` L-moments,
   `Geometric`, `UniformDiscrete`, `Clayton(0 / -0.5)`, and `Frank(0)`.
-- **`RMC-BestFit v2.0.1`:** `BayesianAnalysis` PSIS-LOO tail-smoothing order inversion (and DIC/WAIC
-  parallel-reduction non-reproducibility); `SpatialGEVAnalysis` CV wipe & bootstrap resampling/seed
-  bug; `PointProcessAnalysis` seasonal `GetDistribution`; `MixtureAnalysis` `K == 1` & unnormalized
-  weights; `MixtureModel` log-space E-step; `ARIMA`/`ARIMAX` `GenerateRandomValues`/`Predict`
-  bounds & stale `_logJacobian`; `CompositeAnalysis`/`CoincidentFrequencyAnalysis` posterior
-  resampling index bounds; `Bulletin17CAnalysis` Cohn CI non-LP3 guard; and both previously logged
-  `DataFrame` MGBT/threshold plotting-position and `PointProcessModel.SetAMSData` seasonal-sort
-  defects.
 
 ### Still open upstream (verified present even at `Numerics v2.3.0` / `RMC-BestFit v2.0.1`)
 

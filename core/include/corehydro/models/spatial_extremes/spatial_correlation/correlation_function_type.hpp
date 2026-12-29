@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/SpatialExtremes/SpatialCorrelation/CorrelationFunctionType.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/SpatialExtremes/SpatialCorrelation/CorrelationFunctionType.cs @ 0d478ef
 //
 // Enumeration of spatial correlation function types. C# member order preserved, so the
 // default underlying values match (Exponential=0, PoweredExponential=1, Spherical=2).

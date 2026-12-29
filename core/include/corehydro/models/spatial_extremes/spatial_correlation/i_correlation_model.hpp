@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/SpatialExtremes/SpatialCorrelation/ICorrelationModel.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/SpatialExtremes/SpatialCorrelation/ICorrelationModel.cs @ 0d478ef
 //
 // The contract every spatial correlation kernel satisfies (BasicExponential,
 // PoweredExponential, Spherical). Ported as an abstract base class -- the codebase convention

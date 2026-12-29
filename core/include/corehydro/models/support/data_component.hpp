@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/Support/DataComponent.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/Support/DataComponent.cs @ 0d478ef
 //
 // Represents a single data point's contribution to the log-likelihood for influence
 // diagnostics. The C# type is a `readonly struct` (no setters, value semantics, chosen

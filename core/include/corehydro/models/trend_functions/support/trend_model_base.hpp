@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/TrendFunctions/Support/TrendModelBase.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/TrendFunctions/Support/TrendModelBase.cs @ 0d478ef
 //
 // Base class for trend models that provides common storage. Logic mirrors the C# source
 // member-for-member.

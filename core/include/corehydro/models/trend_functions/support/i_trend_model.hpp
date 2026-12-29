@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/TrendFunctions/Support/ITrendModel.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/TrendFunctions/Support/ITrendModel.cs @ 0d478ef
 //
 // Interface for parameter trend models used to describe how a distribution parameter
 // varies with time (index). The nonstationary UnivariateDistribution (M9) consumes these

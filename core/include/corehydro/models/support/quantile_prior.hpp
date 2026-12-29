@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/Support/QuantilePrior.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/Support/QuantilePrior.cs @ 0d478ef
 //
 // A quantile prior: an exceedance probability Alpha paired with a prior distribution on the
 // corresponding quantile (e.g. "the 1% AEP flood is Normal(75000, 15000) cfs"). Like the C#

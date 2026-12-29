@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Estimation/GeneralizedMethodOfMoments.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Estimation/GeneralizedMethodOfMoments.cs @ 0d478ef
 //
 // The four file-scope delegate declarations from the top of GeneralizedMethodOfMoments.cs
 // (C# lines 18-58), split into this small standalone header so B9's IGMMModel can consume

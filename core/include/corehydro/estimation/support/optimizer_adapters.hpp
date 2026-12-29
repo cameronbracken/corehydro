@@ -1,4 +1,4 @@
-// Extracted from: RMC-BestFit/src/RMC.BestFit/Estimation/MaximumLikelihood.cs @ fc28c0c (Phase 4,
+// Extracted from: RMC-BestFit/src/RMC.BestFit/Estimation/MaximumLikelihood.cs @ 0d478ef (Phase 4,
 // Task T7's original `detail::` adapters, moved verbatim to this shared header in Task T8 so both
 // `MaximumLikelihood` and `MaximumAPosteriori` can build their optimizer off the same two classes).
 //

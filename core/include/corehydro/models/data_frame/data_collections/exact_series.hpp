@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataCollections/ExactSeries.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/DataFrame/DataCollections/ExactSeries.cs @ 0d478ef
 //
 // Exact data series: the collection of systematic-record observations.
 //

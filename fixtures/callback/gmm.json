@@ -92,10 +92,17 @@
         },
         {
           "method": "named",
+          "name": "j_stat",
+          "expected": "nan",
+          "mode": "equal",
+          "source": "EMITTER-READ: At BestFit v2.0.1, JStat is NaN for just-identified fits (df = q - p = 0)"
+        },
+        {
+          "method": "named",
           "name": "j_stat_pval",
           "expected": "nan",
           "mode": "equal",
-          "source": "EMITTER-READ: JStatPval is NaN because the degrees of freedom q - p = 0. A just-identified fit has no over-identifying restriction left to test its own specification with -- correct, not a defect. J ITSELF IS DELIBERATELY NOT PINNED HERE, unlike fixtures/estimation/gmm_bulletin17c_smoke.json's |J| < 1e-3 check: on this deliberately clean synthetic problem g(theta-hat) is driven to zero so exactly that the residual covariance V is singular to the last bit, and whether inverting it returns cancellation noise or throws depends on the platform's rounding (measured: the same moment conditions under NelderMead throw from R and Python and do not from the C++ fixture runner, whose compiled callback contracts `a * a - theta` into an FMA). callback/gmm.hpp reports NaN when it throws rather than failing the fit, so the honest oracle is the p-value's structural NaN and the zero degrees of freedom below, not a noise value that a different compiler may not even produce"
+          "source": "EMITTER-READ: JStatPval is NaN because the degrees of freedom q - p = 0."
         },
         {
           "method": "named",
@@ -479,6 +486,22 @@
           "mode": "rel",
           "tol": 1e-07,
           "source": "EMITTER-READ: GetCovarianceMatrix()[1, 1], the other diagonal entry"
+        },
+        {
+          "method": "named",
+          "name": "j_stat",
+          "expected": 2.3466192685767204,
+          "mode": "rel",
+          "tol": 1e-07,
+          "source": "EMITTER-READ: Hansen's J = n * g' W g at BestFit v2.0.1 (0d478ef), now well-posed and reproducible across C#, C++, R, and Python (resolving upstream RMC-BestFit #18)"
+        },
+        {
+          "method": "named",
+          "name": "j_stat_pval",
+          "expected": 0.12555503576936733,
+          "mode": "rel",
+          "tol": 1e-07,
+          "source": "EMITTER-READ: chi-squared(df=1) survival p-value of Hansen's J at BestFit v2.0.1 (0d478ef)"
         },
         {
           "method": "named",
