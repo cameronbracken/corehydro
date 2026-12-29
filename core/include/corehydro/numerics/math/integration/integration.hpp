@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Integration/Integration.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Integration/Integration.cs @ f97fb00
 //
 // Static numerical-integration methods. `GaussLegendre20` was ported first (M8) -- it is what
 // the uncertain-data (measurement-error) branch of the UnivariateDistribution stationary

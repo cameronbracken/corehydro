@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Integration/AdaptiveSimpsonsRule2D.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Integration/AdaptiveSimpsonsRule2D.cs @ f97fb00
 //
 // Adaptive Simpson's rule extended to two dimensions: the rectangular domain is evaluated with
 // the tensor-product 3x3-point Simpson's rule (nine function evaluations: four corners, four
@@ -42,6 +42,7 @@ class AdaptiveSimpsonsRule2D : public Integrator {
    private:
     // 2D bounds
     double ax_ = 0.0, bx_ = 0.0, ay_ = 0.0, by_ = 0.0, squared_error_ = 0.0;
+    int forced_acceptances_ = 0;
     std::function<double(double, double)> function_;
 
    public:
@@ -72,6 +73,7 @@ class AdaptiveSimpsonsRule2D : public Integrator {
     /// Evaluates the integral.
     void integrate() override {
         squared_error_ = 0;
+        forced_acceptances_ = 0;
         standard_error_ = 0;
         clear_results();
         validate();
@@ -117,6 +119,8 @@ class AdaptiveSimpsonsRule2D : public Integrator {
 
             if (function_evaluations_ >= max_function_evaluations) {
                 status_ = IntegrationStatus::MaximumFunctionEvaluationsReached;
+            } else if (forced_acceptances_ > 0) {
+                status_ = IntegrationStatus::MaximumIterationsReached;
             } else {
                 status_ = IntegrationStatus::Success;
             }
@@ -221,6 +225,7 @@ class AdaptiveSimpsonsRule2D : public Integrator {
             function_evaluations_ >= max_function_evaluations ||
             (function_evaluations_ >= min_function_evaluations && depth <= max_depth - min_depth &&
              (absolute_tolerance_reached || relative_tolerance_reached))) {
+            if (!absolute_tolerance_reached && !relative_tolerance_reached) forced_acceptances_++;
             // Convergence is reached, accumulate the error
             squared_error_ += delta * delta;
             return sum + delta;

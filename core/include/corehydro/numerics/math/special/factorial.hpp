@@ -1,13 +1,17 @@
-// ported from: Numerics/Mathematics/Special Functions/Factorial.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Special Functions/Factorial.cs @ f97fb00
+//
+// Factorial, log-factorial, exact GCD-cancelled binomial coefficient with double fallback,
+// and combination enumeration / iteration utilities.
 #pragma once
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <vector>
 
-#include "corehydro/numerics/tools.hpp"
 #include "corehydro/numerics/math/special/gamma.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::math::special::factorial {
 
@@ -74,33 +78,71 @@ inline const double* factorial_cache() {
     return cache;
 }
 
+inline std::int64_t gcd_i64(std::int64_t a, std::int64_t b) {
+    while (b != 0) {
+        std::int64_t t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
 }  // namespace detail
 
 inline double function(int n) {
     if (n < 0) throw std::out_of_range("factorial::function: n must be non-negative");
-    if (n < 171) return detail::factorial_cache()[n];
+    if (n < 171) return detail::factorial_cache()[static_cast<std::size_t>(n)];
     return std::numeric_limits<double>::infinity();
 }
+
+inline double function(long long n) {
+    if (n < 0LL) throw std::out_of_range("factorial::function: n must be non-negative");
+    if (n < 171LL) return detail::factorial_cache()[static_cast<std::size_t>(n)];
+    return std::numeric_limits<double>::infinity();
+}
+
+// Overload for `long` so literals such as `170L` resolve unambiguously on LP64 and LLP64.
+inline double function(long n) { return function(static_cast<long long>(n)); }
 
 inline double log_factorial(int n) {
     if (n < 0) throw std::out_of_range("factorial::log_factorial: n must be non-negative");
     if (n <= 0) return 0.0;
-    if (n < 171) return std::log(detail::factorial_cache()[n]);
+    if (n < 171) return std::log(detail::factorial_cache()[static_cast<std::size_t>(n)]);
     return corehydro::numerics::math::special::log_gamma(static_cast<double>(n) + 1.0);
 }
 
+// Exact GCD-cancelled 64-bit integer product with double fallback (mirrors
+// Factorial.BinomialCoefficient(int, int) @ f97fb00).
 inline double binomial_coefficient(int n, int k) {
     if (k < 0 || n < 0 || k > n) return 0.0;
-    return std::floor(0.5 + std::exp(log_factorial(n) - log_factorial(k) - log_factorial(n - k)));
+    if (k > n - k) k = n - k;
+
+    std::int64_t r = 1;
+    int i = 1;
+    for (; i <= k; ++i) {
+        std::int64_t g = detail::gcd_i64(r, static_cast<std::int64_t>(i));
+        std::int64_t a = r / g;
+        std::int64_t b = (static_cast<std::int64_t>(n - k) + static_cast<std::int64_t>(i)) /
+                         (static_cast<std::int64_t>(i) / g);
+        if (a > std::numeric_limits<std::int64_t>::max() / b) break;
+        r = a * b;
+    }
+
+    if (i > k) return static_cast<double>(r);
+
+    double result = static_cast<double>(r);
+    for (; i <= k; ++i) {
+        result = result * (static_cast<double>(n - k) + static_cast<double>(i)) /
+                 static_cast<double>(i);
+        if (std::isinf(result) && result > 0.0) break;
+    }
+    return result;
 }
 
 namespace detail {
 
-// Helper for find_combinations(): recursively fills `buffer` with each increasing-index
-// m-subset of {begin, ..., end-1}, appending each completed subset to `out`. Mirrors C#
-// Factorial.FindCombosRecursive.
 inline void find_combos_recursive(std::vector<int>& buffer, int done, int begin, int end,
-                                   std::vector<std::vector<int>>& out) {
+                                  std::vector<std::vector<int>>& out) {
     for (int i = begin; i < end; ++i) {
         buffer[static_cast<std::size_t>(done)] = i;
         if (done == static_cast<int>(buffer.size()) - 1)
@@ -112,10 +154,6 @@ inline void find_combos_recursive(std::vector<int>& buffer, int done, int begin,
 
 }  // namespace detail
 
-// Finds each m-combination within n (0-indexed), in increasing-index order. Mirrors C#
-// Factorial.FindCombinations. Only called with m >= 1 by all_combinations() below (the
-// C# source's own only caller); m <= 0 returns no combinations (defensive, not exercised
-// by the C# source since it never calls FindCombinations(0, ...)).
 inline std::vector<std::vector<int>> find_combinations(int m, int n) {
     std::vector<std::vector<int>> out;
     if (m <= 0) return out;
@@ -124,22 +162,21 @@ inline std::vector<std::vector<int>> find_combinations(int m, int n) {
     return out;
 }
 
-// Finds all combinations of m within n without replacement, represented as 0/1 indicator
-// rows grouped by increasing subset size (1, 2, ..., n), each group in the increasing-
-// index order find_combinations() produces. Mirrors C# Factorial.AllCombinations
-// verbatim, including the n >= 31 overflow guard (2^n would exceed Int32 range).
 inline std::vector<std::vector<int>> all_combinations(int n) {
     if (n < 0) throw std::out_of_range("factorial::all_combinations: n must be non-negative");
-    if (n >= 31)
+    if (n >= 31) {
         throw std::out_of_range(
             "factorial::all_combinations: n is too large; number of combinations exceeds Int32 range");
+    }
     int f = (1 << n) - 1;
     std::vector<std::vector<int>> output(static_cast<std::size_t>(f),
-                                          std::vector<int>(static_cast<std::size_t>(n), 0));
+                                         std::vector<int>(static_cast<std::size_t>(n), 0));
     int t = 0;
     for (int i = 1; i <= n; ++i) {
         for (const auto& combo : find_combinations(i, n)) {
-            for (int col : combo) output[static_cast<std::size_t>(t)][static_cast<std::size_t>(col)] = 1;
+            for (int col : combo) {
+                output[static_cast<std::size_t>(t)][static_cast<std::size_t>(col)] = 1;
+            }
             ++t;
         }
     }
@@ -180,7 +217,6 @@ inline bool next_combination(std::vector<int>& combination, int n) {
     return detail::next_combination_unchecked(combination, n);
 }
 
-// Materializes the lazy C# enumeration while preserving its subset-size then lexicographic order.
 inline std::vector<std::vector<int>> all_combinations_lazy(int n) {
     if (n < 0) throw std::out_of_range("factorial::all_combinations_lazy: n must be non-negative");
     std::vector<std::vector<int>> output;

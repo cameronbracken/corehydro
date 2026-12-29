@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Optimization/Dynamic/BinaryHeap.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Dynamic/BinaryHeap.cs @ f97fb00
 //
 // An implicit binary min-heap over a fixed-capacity array, with an index-to-position map so a
 // node's key can be decreased in place. It exists for the shortest-path solver next door

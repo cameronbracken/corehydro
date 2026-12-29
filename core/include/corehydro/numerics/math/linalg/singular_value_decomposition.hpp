@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Linear Algebra/SingularValueDecomposition.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Linear Algebra/SingularValueDecomposition.cs @ f97fb00
 //
 // Solves sets of linear equations using Singular Value Decomposition (the Numerical
 // Recipes 3rd-edition algorithm). Ported with Task B9 because LinearRegression.FitSVD
@@ -12,6 +12,8 @@
 //     `threshold` argument is negative (the C# property setter side effect), so those
 //     methods are non-const here.
 //   - v2.2.0 makes the 30-iteration convergence guard reachable.
+//   - v2.3.0 sync (f97fb00): uses std::hypot (matching Tools.Hypot), guards 0x0 in
+//     default_threshold(), and checks B.number_of_rows() == m_ in solve(const Matrix&).
 //   - C# Tools.Sign / Tools.DoubleMachineEpsilon map to corehydro::numerics::sign /
 //     kDoubleMachineEpsilon.
 #pragma once
@@ -291,7 +293,7 @@ class SingularValueDecomposition {
                         rv1[i] = c * rv1[i];
                         if (std::fabs(f) <= eps_ * anorm) break;
                         g = w_[i];
-                        h = pythag(f, g);
+                        h = std::hypot(f, g);
                         w_[i] = h;
                         h = 1.0 / h;
                         c = g * h;
@@ -320,7 +322,7 @@ class SingularValueDecomposition {
                 g = rv1[nm];
                 h = rv1[k];
                 f = ((y - z) * (y + z) + (g - h) * (g + h)) / (2.0 * h * y);
-                g = pythag(f, 1.0);
+                g = std::hypot(f, 1.0);
                 f = ((x - z) * (x + z) + h * ((y / (f + numerics::sign(g, f))) - h)) / x;
                 c = s = 1.0;
                 for (j = l; j <= nm; j++) {
@@ -329,7 +331,7 @@ class SingularValueDecomposition {
                     y = w_[i];
                     h = s * g;
                     g = c * g;
-                    z = pythag(f, h);
+                    z = std::hypot(f, h);
                     rv1[j] = z;
                     c = f / z;
                     s = h / z;
@@ -343,7 +345,7 @@ class SingularValueDecomposition {
                         v_(jj, j) = x * c + z * s;
                         v_(jj, i) = z * c - x * s;
                     }
-                    z = pythag(f, h);
+                    z = std::hypot(f, h);
                     w_[j] = z;
                     if (z != 0.0) {
                         z = 1.0 / z;
@@ -407,14 +409,6 @@ class SingularValueDecomposition {
                 for (j = 0; j < n; j++) v_(j, k) = -v_(j, k);
             }
         }
-    }
-
-    // Computes (a^2 + b^2)^1/2 without destructive underflow or overflow.
-    static double pythag(double a, double b) {
-        double absa = std::fabs(a), absb = std::fabs(b);
-        return (absa > absb
-                    ? absa * std::sqrt(1.0 + std::pow(absb / absa, 2))
-                    : (absb == 0.0 ? 0.0 : absb * std::sqrt(1.0 + std::pow(absa / absb, 2))));
     }
 
     static constexpr double eps_ = numerics::kDoubleMachineEpsilon;

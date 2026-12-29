@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Root Finding/Secant.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Root Finding/Secant.cs @ f97fb00
 //
 // The secant method for root finding (Sprott, "Numerical Recipes ... in Basic", 1991).
 #pragma once

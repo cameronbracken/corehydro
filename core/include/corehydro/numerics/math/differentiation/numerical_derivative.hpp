@@ -1,40 +1,25 @@
-// ported from: Numerics/Mathematics/Differentiation/NumericalDerivative.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Differentiation/NumericalDerivative.cs @ f97fb00
 //
-// Only the bound-aware adaptive-step Gradient and Hessian overloads, and the private
-// helpers they call (AvailableLeft/AvailableRight/ClampInPlace), are ported -- the subset
-// HMC.cs's default gradient function (`NumericalDerivative.Gradient((y) =>
-// SafeLogLikelihood(y), x.ToArray(), _lowerBounds, _upperBounds)`) and
-// Optimizer.ComputeHessian's MAP-init Hessian (`NumericalDerivative.Hessian((x) =>
-// ObjectiveFunction(x), BestParameterSet.Values)`, called with no bounds) actually need.
-// B4 ports the unbounded scalar helpers CentralDifference/Derivative and CalculateStepSize
-// (GammaDistribution.PartialKp's |skew| > 2 fallback calls Derivative). NOT ported:
-// ForwardDifference/BackwardDifference/RiddersMethod, both Jacobian overloads (fixed-step
-// and bound-aware), and IsBad (private to the bound-aware Jacobian overload) -- no caller
-// in this port's scope needs them; add them if a later task does. Also NOT ported: the "Second Derivatives - Single
-// Variable" region's SecondDerivative/SecondDerivativeForward/SecondDerivativeBackward
-// (lines ~252-306) -- grep-confirmed zero callers anywhere in Numerics or RMC-BestFit
-// (only Test_Differentiation.cs and docs/mathematics/differentiation.md reference them);
-// add them if a later task does.
+// Ports the scalar finite-difference helpers (CalculateStepSize, ForwardDifference,
+// BackwardDifference, CentralDifference, Derivative, RiddersMethod with its 0.1*(1+|x|)
+// default initial step and 30-halving non-finite fallback) plus the bound-aware adaptive-step
+// Gradient and Hessian overloads (with IsStopRequest propagation on cancellation and
+// Optimizer evaluation/iteration budget stops). NOT ported: both Jacobian overloads and
+// SecondDerivative*.
 //
 // `lowerBounds`/`upperBounds` are nullable `double[]` in C#, defaulting to null
 // (unbounded). This port represents "unbounded" as an empty vector (`{}`) rather than a
 // pointer/optional, since AvailableLeft/AvailableRight/ClampInPlace only ever check
 // null-ness, never index through a partially-null array -- an empty vector is a direct,
-// unambiguous stand-in. ArgumentNullException checks on `f`/`theta` are not ported: the
-// C++ signatures take a `const ScalarFunction&` and `const std::vector<double>&`, neither
-// of which has a null representation to check.
-//
-// Every function-evaluation attempt inside the backtracking loops is wrapped in try/catch
-// exactly where the C# wraps it in try/catch, mirroring "a bad evaluation halves the step
-// and retries" fault tolerance even though no distribution ported so far throws from
-// pdf/log_pdf/log_likelihood (they return -inf/NaN instead, which the IsFinite checks
-// alone already catch) -- a future caller's f could still throw, and the port should
-// behave identically if it does.
+// unambiguous stand-in.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "corehydro/numerics/tools.hpp"
@@ -43,7 +28,68 @@ namespace corehydro::numerics::math::differentiation {
 
 using ScalarFunction = std::function<double(const std::vector<double>&)>;
 
+// Exception indicating a caller-requested cancellation (mirroring C#'s
+// System.OperationCanceledException). Propagated out of gradient()/hessian() rather than
+// triggering step-size backtracking.
+class OperationCanceledException : public std::runtime_error {
+   public:
+    explicit OperationCanceledException(const std::string& message = "The operation was canceled.")
+        : std::runtime_error(message) {}
+};
+
 namespace detail {
+
+// Determines whether a caught std::exception is a request to stop rather than a failed
+// evaluation: OperationCanceledException or an Optimizer evaluation/iteration budget stop.
+// Optimizer's ArgumentException lives in optimizer.hpp (which includes this header), so budget
+// stops are recognized without a circular include via their exact Optimizer.UpdateStatus messages.
+inline bool is_stop_request(const std::exception& ex) {
+    if (dynamic_cast<const OperationCanceledException*>(&ex) != nullptr) return true;
+    const std::string_view msg(ex.what());
+    return msg == "The maximum number of function evaluations has been reached." ||
+           msg == "The maximum number of iterations has been reached.";
+}
+
+inline constexpr int kRiddersFallbackHalvings = 30;
+
+inline double ridders_tableau(const std::function<double(double)>& f, double point, double hh,
+                              double& err, bool& finite) {
+    constexpr int kNtab = 10;
+    constexpr double kCon = 1.4;
+    const double con2 = kCon * kCon;
+    const double big = std::numeric_limits<double>::max();
+    constexpr double kSafe = 2.0;
+
+    double ans = 0.0;
+    double a[kNtab][kNtab] = {};
+
+    a[0][0] = (f(point + hh) - f(point - hh)) / (2.0 * hh);
+    finite = corehydro::numerics::is_finite(a[0][0]);
+    err = big;
+
+    for (int i = 1; i < kNtab; ++i) {
+        hh /= kCon;
+        a[0][i] = (f(point + hh) - f(point - hh)) / (2.0 * hh);
+        finite = finite && corehydro::numerics::is_finite(a[0][i]);
+
+        double fac = con2;
+        for (int j = 1; j <= i; ++j) {
+            a[j][i] = (a[j - 1][i] * fac - a[j - 1][i - 1]) / (fac - 1.0);
+            fac *= con2;
+
+            double errt = std::max(std::fabs(a[j][i] - a[j - 1][i]),
+                                   std::fabs(a[j][i] - a[j - 1][i - 1]));
+            if (errt <= err) {
+                err = errt;
+                ans = a[j][i];
+            }
+        }
+
+        if (std::fabs(a[i][i] - a[i - 1][i - 1]) >= kSafe * err) break;
+    }
+
+    return ans;
+}
 
 // Clamps every element of v to [lower_bounds[k], upper_bounds[k]] in place. Either bound
 // vector may be empty (unbounded on that side), mirroring the C# nullable `double[]` args.
@@ -81,8 +127,22 @@ inline double calculate_step_size(double x, int order = 1) {
            (1.0 + std::fabs(x));
 }
 
+// Forward-difference first derivative f'(x) ~ [f(x+h) - f(x)] / h.
+inline double forward_difference(const std::function<double(double)>& f, double point,
+                                 double step_size = -1) {
+    double h = step_size <= 0 ? calculate_step_size(point) : step_size;
+    return (f(point + h) - f(point)) / h;
+}
+
+// Backward-difference first derivative f'(x) ~ [f(x) - f(x-h)] / h.
+inline double backward_difference(const std::function<double(double)>& f, double point,
+                                  double step_size = -1) {
+    double h = step_size <= 0 ? calculate_step_size(point) : step_size;
+    return (f(point) - f(point - h)) / h;
+}
+
 // Central-difference first derivative f'(x) ~ [f(x+h) - f(x-h)] / (2h) (C#
-// NumericalDerivative.CentralDifference, line 124). Second-order accurate, O(h^2).
+// NumericalDerivative.CentralDifference). Second-order accurate, O(h^2).
 // stepSize <= 0 selects the adaptive step from calculate_step_size.
 inline double central_difference(const std::function<double(double)>& f, double point,
                                   double step_size = -1) {
@@ -91,10 +151,36 @@ inline double central_difference(const std::function<double(double)>& f, double 
 }
 
 // First derivative of a function -- alias for central_difference (C#
-// NumericalDerivative.Derivative, line 143).
+// NumericalDerivative.Derivative).
 inline double derivative(const std::function<double(double)>& f, double point,
                           double step_size = -1) {
     return central_difference(f, point, step_size);
+}
+
+// Computes the derivative of a function using Ridders' method of polynomial extrapolation
+// (C# NumericalDerivative.RiddersMethod @ f97fb00). When step_size <= 0, uses the large
+// initial step 0.1 * (1 + |point|) and halves up to 30 times if any tableau central difference
+// is non-finite.
+inline double ridders_method(const std::function<double(double)>& f, double point, double& err,
+                             double step_size = -1) {
+    if (!(step_size <= 0.0)) {
+        bool finite = false;
+        return detail::ridders_tableau(f, point, step_size, err, finite);
+    }
+
+    double hh = 0.1 * (1.0 + std::fabs(point));
+    bool finite = false;
+    double ans = detail::ridders_tableau(f, point, hh, err, finite);
+    for (int k = 0; !finite && k < detail::kRiddersFallbackHalvings; ++k) {
+        hh *= 0.5;
+        double retry_err = 0.0;
+        double retry = detail::ridders_tableau(f, point, hh, retry_err, finite);
+        if (finite) {
+            err = retry_err;
+            return retry;
+        }
+    }
+    return ans;
 }
 
 // Computes the gradient of a scalar function f: R^p -> R at theta, with adaptive
@@ -191,8 +277,11 @@ inline std::vector<double> gradient(const ScalarFunction& f, const std::vector<d
                 } else {
                     hj *= 0.5;
                 }
-            } catch (...) {
+            } catch (const std::exception& ex) {
+                if (detail::is_stop_request(ex)) throw;
                 hj *= 0.5;
+            } catch (...) {
+                throw;
             }
         }
         if (!success) grad[static_cast<std::size_t>(j)] = 0.0;
@@ -304,8 +393,11 @@ inline std::vector<std::vector<double>> hessian(const ScalarFunction& f, const s
                 } else {
                     hj *= 0.5;
                 }
-            } catch (...) {
+            } catch (const std::exception& ex) {
+                if (detail::is_stop_request(ex)) throw;
                 hj *= 0.5;
+            } catch (...) {
+                throw;
             }
         }
         if (!success) h[static_cast<std::size_t>(j)][static_cast<std::size_t>(j)] = 0.0;
@@ -447,9 +539,12 @@ inline std::vector<std::vector<double>> hessian(const ScalarFunction& f, const s
                             hj *= 0.5;
                         }
                     }
-                } catch (...) {
+                } catch (const std::exception& ex) {
+                    if (detail::is_stop_request(ex)) throw;
                     hi *= 0.5;
                     hj *= 0.5;
+                } catch (...) {
+                    throw;
                 }
             }
 

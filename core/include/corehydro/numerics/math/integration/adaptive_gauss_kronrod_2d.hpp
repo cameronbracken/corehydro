@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Integration/AdaptiveGaussKronrod2D.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Integration/AdaptiveGaussKronrod2D.cs @ f97fb00
 #pragma once
 
 #include <algorithm>
@@ -81,19 +81,22 @@ class AdaptiveGaussKronrod2D : public Integrator {
                 Region& worst = regions[entry.index];
                 if (worst.split || worst.frozen) continue;
                 if (worst.depth >= max_depth) {
-                    worst.frozen = true;
+                    freeze(worst);
                     continue;
                 }
                 split_region(regions, heap, entry.index, capture, result_sum, error_sum);
             }
 
-            result_ = 0.0;
-            standard_error_ = 0.0;
+            double final_result = 0.0;
+            double final_error = 0.0;
             for (const Region& region : regions) {
                 if (region.split) continue;
-                result_ += region.kronrod;
-                standard_error_ += region.error;
+                final_result += region.kronrod;
+                final_error += region.error;
             }
+            if (!is_finite(final_result)) throw non_finite_estimate();
+            result_ = final_result;
+            standard_error_ = final_error;
             status_ = final_status;
             if (record) flush_recorder(regions, record);
         } catch (...) {
@@ -191,18 +194,18 @@ class AdaptiveGaussKronrod2D : public Integrator {
         bool y_narrow = std::abs(current.by - current.ay) <= kDoubleMachineEpsilon;
         if (split_x && x_narrow) split_x = false;
         if (!split_x && y_narrow) {
-            if (x_narrow) { current.frozen = true; return; }
+            if (x_narrow) { freeze(current); return; }
             split_x = true;
         }
         Region left, right;
         if (split_x) {
             double mid = .5 * (current.ax + current.bx);
-            if (mid <= current.ax || mid >= current.bx) { current.frozen = true; return; }
+            if (mid <= current.ax || mid >= current.bx) { freeze(current); return; }
             left = evaluate(current.ax, mid, current.ay, current.by, current.depth + 1, capture);
             right = evaluate(mid, current.bx, current.ay, current.by, current.depth + 1, capture);
         } else {
             double mid = .5 * (current.ay + current.by);
-            if (mid <= current.ay || mid >= current.by) { current.frozen = true; return; }
+            if (mid <= current.ay || mid >= current.by) { freeze(current); return; }
             left = evaluate(current.ax, current.bx, current.ay, mid, current.depth + 1, capture);
             right = evaluate(current.ax, current.bx, mid, current.by, current.depth + 1, capture);
         }
@@ -214,6 +217,17 @@ class AdaptiveGaussKronrod2D : public Integrator {
         ++iterations_;
         regions.push_back(std::move(left)); push(heap, {regions.size() - 1, regions.back().error});
         regions.push_back(std::move(right)); push(heap, {regions.size() - 1, regions.back().error});
+    }
+
+    static void freeze(Region& region) {
+        if (!is_finite(region.kronrod)) throw non_finite_estimate();
+        region.frozen = true;
+    }
+
+    static std::runtime_error non_finite_estimate() {
+        return std::runtime_error(
+            "The integrand produced a NaN or infinite estimate on a region that cannot be refined "
+            "further, so the integral cannot be finite.");
     }
 
     static void push(std::vector<HeapEntry>& heap, HeapEntry entry) {

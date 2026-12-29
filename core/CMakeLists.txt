@@ -142,6 +142,10 @@ set(BF_TESTS
   test_memory_safety_ub
   test_port_parity
   test_bestfit_v201_foundations
+  test_numerics_v230_special_functions
+  test_numerics_v230_linalg
+  test_numerics_v230_calculus_fourier
+  test_numerics_v230_dynamic_pareto
 )
 
 # Sobol test takes the direction-number file as its sole argument.

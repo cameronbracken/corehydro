@@ -1,6 +1,7 @@
-// ported from: Numerics/Mathematics/Optimization/Dynamic/Dijkstra.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Dynamic/Dijkstra.cs @ f97fb00
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -17,8 +18,8 @@
 
 namespace corehydro::numerics::math::optimization {
 
-inline CompactAdjacency CompactAdjacency::from_edges(const std::vector<Edge>& edges,
-                                                     int count, bool group_by_end_node,
+inline CompactAdjacency CompactAdjacency::from_edges(const std::vector<Edge>& edges, int count,
+                                                     bool group_by_end_node,
                                                      const std::string& parameter_name) {
     CompactAdjacency out;
     out.node_count = count;
@@ -59,7 +60,7 @@ inline CompactAdjacency CompactAdjacency::from_edges(const std::vector<Edge>& ed
         std::size_t k = static_cast<std::size_t>(slot);
         out.from_node[k] = edge.from_index;
         out.to_node[k] = edge.to_index;
-        out.weight[k] = edge.weight;
+        out.weight[k] = static_cast<double>(edge.weight);
         out.edge_index[k] = edge.index;
         out.source_position[k] = static_cast<int>(i);
     }
@@ -94,7 +95,7 @@ inline CompactAdjacency CompactAdjacency::from_incoming_lists(
             std::size_t k = static_cast<std::size_t>(slot++);
             out.from_node[k] = edge.from_index;
             out.to_node[k] = edge.to_index;
-            out.weight[k] = edge.weight;
+            out.weight[k] = static_cast<double>(edge.weight);
             out.edge_index[k] = edge.index;
         }
     }
@@ -134,13 +135,45 @@ inline int resolve_node_count(const std::vector<Edge>& edges, int node_count) {
 inline CompactAdjacency build_incoming_adjacency(
     const std::vector<Edge>& edges, int node_count,
     const std::vector<std::vector<Edge>>* provided_lists) {
-    if (provided_lists != nullptr &&
-        static_cast<int>(provided_lists->size()) == node_count)
+    if (provided_lists != nullptr && static_cast<int>(provided_lists->size()) == node_count)
         return CompactAdjacency::from_incoming_lists(*provided_lists, node_count, "edges");
     return CompactAdjacency::from_edges(edges, node_count, true, "edges");
 }
 
+inline void copy_weights(const IndexedMinHeap& heap, std::vector<double>& dist) {
+    for (std::size_t i = 0; i < dist.size(); ++i)
+        dist[i] = heap.weight_of(static_cast<int>(i));
+}
+
 }  // namespace detail
+
+inline void validate_weight(double weight, bool allow_nan, const std::string& location,
+                            int position) {
+    if (weight < 0.0 || (!allow_nan && std::isnan(weight))) {
+        throw std::out_of_range(
+            allow_nan
+                ? "The weight of " + location + " " + std::to_string(position) +
+                      " must be non-negative."
+                : "The weight of " + location + " " + std::to_string(position) +
+                      " must be non-negative and not NaN.");
+    }
+}
+
+inline void validate_weights(const CompactAdjacency& adjacency) {
+    const bool has_source = !adjacency.source_position.empty();
+    for (int n = 0; n < adjacency.node_count; ++n) {
+        int start = adjacency.row_start[static_cast<std::size_t>(n)];
+        int end = adjacency.row_start[static_cast<std::size_t>(n + 1)];
+        for (int k = start; k < end; ++k) {
+            std::size_t uk = static_cast<std::size_t>(k);
+            if (has_source)
+                validate_weight(adjacency.weight[uk], true, "the edge at position",
+                                adjacency.source_position[uk]);
+            else
+                validate_weight(adjacency.weight[uk], true, "an incoming edge of node", n);
+        }
+    }
+}
 
 inline bool path_exists(const ResultTable& table, int node_index) {
     if (node_index < 0 || node_index >= static_cast<int>(table.size()))
@@ -177,102 +210,103 @@ inline bool try_get_path(const ResultTable& table, int start_node_index,
     return true;
 }
 
-inline std::optional<std::vector<int>> get_path(const ResultTable& table,
-                                                int start_node_index) {
+inline std::optional<std::vector<int>> get_path(const ResultTable& table, int start_node_index) {
     std::vector<int> path;
     float cost = 0.0f;
     if (!try_get_path(table, start_node_index, path, cost)) return std::nullopt;
     return path;
 }
 
-inline void run_to_exhaustion(const CompactAdjacency& adjacency,
-                              const std::vector<float>* weight_override,
-                              std::vector<int>& next, std::vector<int>& edge_indexes,
-                              std::vector<float>& dist, std::vector<int>& state,
-                              IndexedMinHeap& heap) {
+inline void run_to_exhaustion(const std::vector<int>& row_start,
+                              const std::vector<int>& relax_node,
+                              const std::vector<int>* via_node,
+                              const std::vector<int>* slot_edge_indexes,
+                              const std::vector<double>& slot_weights, double limit,
+                              std::vector<int>* next, std::vector<int>* edge_indexes,
+                              std::vector<int>* nearest_source, IndexedMinHeap& heap) {
     while (heap.count() > 0) {
         int current = 0;
-        float cost = 0.0f;
+        double cost = 0.0;
         heap.remove_min(current, cost);
-        if (state[static_cast<std::size_t>(current)] == 1) continue;
-        state[static_cast<std::size_t>(current)] = 1;
-        int row_end = adjacency.row_start[static_cast<std::size_t>(current + 1)];
-        for (int k = adjacency.row_start[static_cast<std::size_t>(current)]; k < row_end; ++k) {
-            std::size_t slot = static_cast<std::size_t>(k);
-            int from = adjacency.from_node[slot];
-            float weight = weight_override == nullptr
-                               ? adjacency.weight[slot]
-                               : (*weight_override)[static_cast<std::size_t>(
-                                     adjacency.source_position[slot])];
-            float new_cost = cost + weight;
-            if (new_cost < dist[static_cast<std::size_t>(from)]) {
-                dist[static_cast<std::size_t>(from)] = new_cost;
-                if (state[static_cast<std::size_t>(from)] != 2) {
-                    heap.add(from, new_cost);
-                    state[static_cast<std::size_t>(from)] = 2;
-                } else {
-                    heap.decrease_key(from, new_cost);
-                }
-                next[static_cast<std::size_t>(from)] = adjacency.to_node[slot];
-                edge_indexes[static_cast<std::size_t>(from)] = adjacency.edge_index[slot];
+
+        int row_end = row_start[static_cast<std::size_t>(current + 1)];
+        for (int k = row_start[static_cast<std::size_t>(current)]; k < row_end; ++k) {
+            std::size_t uk = static_cast<std::size_t>(k);
+            int target = relax_node[uk];
+            double new_cost = cost + slot_weights[uk];
+
+            if (new_cost <= limit && new_cost < heap.weight_of(target)) {
+                heap.decrease_key(target, new_cost);
+                if (next != nullptr)
+                    (*next)[static_cast<std::size_t>(target)] =
+                        via_node == nullptr ? current : (*via_node)[uk];
+                if (edge_indexes != nullptr)
+                    (*edge_indexes)[static_cast<std::size_t>(target)] = (*slot_edge_indexes)[uk];
+                if (nearest_source != nullptr)
+                    (*nearest_source)[static_cast<std::size_t>(target)] =
+                        (*nearest_source)[static_cast<std::size_t>(current)];
             }
         }
     }
 }
 
-inline void solve_core(const CompactAdjacency& adjacency,
-                       const std::vector<float>* weight_override, int destination_index,
-                       std::vector<int>& next, std::vector<int>& edge_indexes,
-                       std::vector<float>& dist, std::vector<int>& state,
+inline void run_to_exhaustion(const CompactAdjacency& adjacency,
+                              const std::vector<double>& slot_weights, std::vector<int>& next,
+                              std::vector<int>& edge_indexes, IndexedMinHeap& heap) {
+    run_to_exhaustion(adjacency.row_start, adjacency.from_node, &adjacency.to_node,
+                      &adjacency.edge_index, slot_weights,
+                      std::numeric_limits<double>::infinity(), &next, &edge_indexes, nullptr,
+                      heap);
+}
+
+inline void solve_core(const CompactAdjacency& adjacency, const std::vector<double>& slot_weights,
+                       int destination_index, std::vector<int>& next,
+                       std::vector<int>& edge_indexes, std::vector<double>& dist,
                        IndexedMinHeap& heap) {
     int n = adjacency.node_count;
     next.assign(static_cast<std::size_t>(n), -1);
     edge_indexes.assign(static_cast<std::size_t>(n), -1);
-    dist.assign(static_cast<std::size_t>(n), std::numeric_limits<float>::infinity());
-    state.assign(static_cast<std::size_t>(n), 0);
+    dist.resize(static_cast<std::size_t>(n));
     heap.clear();
     next[static_cast<std::size_t>(destination_index)] = destination_index;
-    dist[static_cast<std::size_t>(destination_index)] = 0.0f;
-    heap.add(destination_index, 0.0f);
-    state[static_cast<std::size_t>(destination_index)] = 2;
-    run_to_exhaustion(adjacency, weight_override, next, edge_indexes, dist, state, heap);
+    edge_indexes[static_cast<std::size_t>(destination_index)] = -1;
+    heap.add(destination_index, 0.0);
+    run_to_exhaustion(adjacency, slot_weights, next, edge_indexes, heap);
+    detail::copy_weights(heap, dist);
 }
 
 inline void solve_nearest_core(const CompactAdjacency& adjacency,
-                               const std::vector<float>* weight_override,
-                               const std::vector<int>& destinations,
-                               std::vector<int>& next, std::vector<int>& edge_indexes,
-                               std::vector<float>& dist, std::vector<int>& state,
+                               const std::vector<double>& slot_weights,
+                               const std::vector<int>& destinations, std::vector<int>& next,
+                               std::vector<int>& edge_indexes, std::vector<double>& dist,
                                IndexedMinHeap& heap) {
     int n = adjacency.node_count;
     next.assign(static_cast<std::size_t>(n), -1);
     edge_indexes.assign(static_cast<std::size_t>(n), -1);
-    dist.assign(static_cast<std::size_t>(n), std::numeric_limits<float>::infinity());
-    state.assign(static_cast<std::size_t>(n), 0);
+    dist.resize(static_cast<std::size_t>(n));
     heap.clear();
     for (int destination : destinations) {
-        if (state[static_cast<std::size_t>(destination)] == 2) continue;
+        if (heap.weight_of(destination) == 0.0) continue;
         next[static_cast<std::size_t>(destination)] = destination;
-        dist[static_cast<std::size_t>(destination)] = 0.0f;
-        heap.add(destination, 0.0f);
-        state[static_cast<std::size_t>(destination)] = 2;
+        edge_indexes[static_cast<std::size_t>(destination)] = -1;
+        heap.add(destination, 0.0);
     }
-    run_to_exhaustion(adjacency, weight_override, next, edge_indexes, dist, state, heap);
+    run_to_exhaustion(adjacency, slot_weights, next, edge_indexes, heap);
+    detail::copy_weights(heap, dist);
 }
 
 inline void solve_merged_core(const CompactAdjacency& adjacency,
-                              const std::vector<float>* weight_override,
-                              const std::vector<int>& destinations,
-                              std::vector<int>& next, std::vector<int>& edge_indexes,
-                              std::vector<float>& dist, std::vector<int>& state,
+                              const std::vector<double>& slot_weights,
+                              const std::vector<int>& destinations, std::vector<int>& next,
+                              std::vector<int>& edge_indexes, std::vector<double>& dist,
                               IndexedMinHeap& heap, std::vector<int>& best_next,
-                              std::vector<int>& best_edge, std::vector<float>& best_dist) {
+                              std::vector<int>& best_edge, std::vector<double>& best_dist) {
     int n = adjacency.node_count;
     best_next.assign(static_cast<std::size_t>(n), -1);
     best_edge.assign(static_cast<std::size_t>(n), -1);
-    best_dist.assign(static_cast<std::size_t>(n), std::numeric_limits<float>::infinity());
+    best_dist.assign(static_cast<std::size_t>(n), std::numeric_limits<double>::infinity());
     for (int destination : destinations) {
-        solve_core(adjacency, weight_override, destination, next, edge_indexes, dist, state, heap);
+        solve_core(adjacency, slot_weights, destination, next, edge_indexes, dist, heap);
         for (int j = 0; j < n; ++j) {
             std::size_t i = static_cast<std::size_t>(j);
             if (dist[i] < best_dist[i]) {
@@ -286,10 +320,14 @@ inline void solve_merged_core(const CompactAdjacency& adjacency,
 
 inline ResultTable write_table(const std::vector<int>& next,
                                const std::vector<int>& edge_indexes,
-                               const std::vector<float>& dist) {
+                               const std::vector<double>& dist) {
     ResultTable table(next.size());
-    for (std::size_t i = 0; i < next.size(); ++i)
-        table[i] = {static_cast<float>(next[i]), static_cast<float>(edge_indexes[i]), dist[i]};
+    for (std::size_t i = 0; i < next.size(); ++i) {
+        float cost = static_cast<float>(dist[i]);
+        bool unreachable = std::isinf(cost) && cost > 0.0f;
+        table[i] = {unreachable ? -1.0f : static_cast<float>(next[i]),
+                    unreachable ? -1.0f : static_cast<float>(edge_indexes[i]), cost};
+    }
     return table;
 }
 
@@ -302,16 +340,72 @@ inline void validate_destinations(const std::vector<int>& destinations, int node
             throw std::out_of_range("A destination index is outside the network.");
 }
 
+// Multi-source shortest distances over a double-precision directed graph in CSR form
+// (mirrors Dijkstra.ShortestDistances @ f97fb00).
+inline std::vector<double> shortest_distances(
+    int node_count, const std::vector<int>& row_start, const std::vector<int>& to_node,
+    const std::vector<double>& weight, const std::vector<int>& sources,
+    double limit = std::numeric_limits<double>::infinity(),
+    std::vector<int>* predecessors = nullptr, std::vector<int>* nearest_source = nullptr) {
+    if (node_count < 1) throw std::out_of_range("The node count must be positive.");
+    if (std::isnan(limit)) throw std::out_of_range("The limit must not be NaN.");
+    if (static_cast<int>(row_start.size()) != node_count + 1)
+        throw std::invalid_argument("The row pointer must have node_count + 1 entries.");
+    if (to_node.size() != weight.size())
+        throw std::invalid_argument("The end node count must equal the weight count.");
+    if (row_start[0] != 0 ||
+        row_start[static_cast<std::size_t>(node_count)] != static_cast<int>(to_node.size()))
+        throw std::invalid_argument(
+            "The row pointer must start at 0 and end at the edge count.");
+    for (int n = 0; n < node_count; ++n) {
+        if (row_start[static_cast<std::size_t>(n + 1)] <
+            row_start[static_cast<std::size_t>(n)])
+            throw std::invalid_argument("The row pointer decreases at node " + std::to_string(n) +
+                                        ".");
+    }
+    for (std::size_t k = 0; k < to_node.size(); ++k) {
+        if (to_node[k] < 0 || to_node[k] >= node_count)
+            throw std::out_of_range("End node index out of range.");
+        validate_weight(weight[k], false, "slot", static_cast<int>(k));
+    }
+    for (int source : sources) {
+        if (source < 0 || source >= node_count)
+            throw std::out_of_range("Source index out of range.");
+    }
+    if (predecessors != nullptr && static_cast<int>(predecessors->size()) != node_count)
+        throw std::invalid_argument("The predecessor array must have node_count entries.");
+    if (nearest_source != nullptr && static_cast<int>(nearest_source->size()) != node_count)
+        throw std::invalid_argument("The nearest-source array must have node_count entries.");
+
+    if (predecessors != nullptr) std::fill(predecessors->begin(), predecessors->end(), -1);
+    if (nearest_source != nullptr) std::fill(nearest_source->begin(), nearest_source->end(), -1);
+
+    IndexedMinHeap heap(node_count);
+    for (int source : sources) {
+        if (heap.weight_of(source) == 0.0) continue;  // duplicate source
+        heap.add(source, 0.0);
+        if (nearest_source != nullptr)
+            (*nearest_source)[static_cast<std::size_t>(source)] = source;
+    }
+
+    run_to_exhaustion(row_start, to_node, nullptr, nullptr, weight, limit, predecessors, nullptr,
+                      nearest_source, heap);
+    std::vector<double> dist(static_cast<std::size_t>(node_count));
+    detail::copy_weights(heap, dist);
+    return dist;
+}
+
 inline ResultTable solve(const std::vector<Edge>& edges, int destination_index,
                          int node_count = -1,
                          const std::vector<std::vector<Edge>>* incoming = nullptr) {
     int n = detail::resolve_node_count(edges, node_count);
     validate_destinations({destination_index}, n, true);
     CompactAdjacency adjacency = detail::build_incoming_adjacency(edges, n, incoming);
-    std::vector<int> next, edge_indexes, state;
-    std::vector<float> dist;
+    validate_weights(adjacency);
+    std::vector<int> next, edge_indexes;
+    std::vector<double> dist;
     IndexedMinHeap heap(n);
-    solve_core(adjacency, nullptr, destination_index, next, edge_indexes, dist, state, heap);
+    solve_core(adjacency, adjacency.weight, destination_index, next, edge_indexes, dist, heap);
     return write_table(next, edge_indexes, dist);
 }
 
@@ -321,24 +415,25 @@ inline ResultTable solve(const std::vector<Edge>& edges, const std::vector<int>&
     int n = detail::resolve_node_count(edges, node_count);
     validate_destinations(destinations, n, false);
     CompactAdjacency adjacency = detail::build_incoming_adjacency(edges, n, incoming);
-    std::vector<int> next, edge_indexes, state, best_next, best_edge;
-    std::vector<float> dist, best_dist;
+    validate_weights(adjacency);
+    std::vector<int> next, edge_indexes, best_next, best_edge;
+    std::vector<double> dist, best_dist;
     IndexedMinHeap heap(n);
-    solve_merged_core(adjacency, nullptr, destinations, next, edge_indexes, dist, state, heap,
+    solve_merged_core(adjacency, adjacency.weight, destinations, next, edge_indexes, dist, heap,
                       best_next, best_edge, best_dist);
     return write_table(best_next, best_edge, best_dist);
 }
 
 inline ResultTable solve_nearest(const std::vector<Edge>& edges,
-                                 const std::vector<int>& destinations,
-                                 int node_count = -1) {
+                                 const std::vector<int>& destinations, int node_count = -1) {
     int n = detail::resolve_node_count(edges, node_count);
     validate_destinations(destinations, n, true);
     CompactAdjacency adjacency = CompactAdjacency::from_edges(edges, n, true, "edges");
-    std::vector<int> next, edge_indexes, state;
-    std::vector<float> dist;
+    validate_weights(adjacency);
+    std::vector<int> next, edge_indexes;
+    std::vector<double> dist;
     IndexedMinHeap heap(n);
-    solve_nearest_core(adjacency, nullptr, destinations, next, edge_indexes, dist, state, heap);
+    solve_nearest_core(adjacency, adjacency.weight, destinations, next, edge_indexes, dist, heap);
     return write_table(next, edge_indexes, dist);
 }
 

@@ -1,4 +1,4 @@
-// ported from: Numerics/Functions/SegmentedPowerFunction.cs @ 7e8e8d1
+// ported from: Numerics/Functions/SegmentedPowerFunction.cs @ f97fb00
 #pragma once
 
 #include <cmath>

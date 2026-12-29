@@ -1,12 +1,14 @@
-// ported from: Numerics/Mathematics/Root Finding/NewtonRaphson.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Root Finding/NewtonRaphson.cs @ f97fb00
 //
 // Newton-Raphson root finding: the basic (unbracketed) method, the robust variant that falls
 // back to bisection when Newton over/undershoots the bracket, and the multivariate solve over
 // `linalg::Vector`/`linalg::Matrix` that solves J*deltaX = F(x) via `Matrix::inverse()`
 // (LU-decomposition backed), matching the C# `J.Inverse().Multiply(fx)` call exactly.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -18,7 +20,7 @@
 namespace corehydro::numerics::math::rootfinding {
 
 // Use the basic Newton-Raphson method to find a solution of the equation f(x)=0.
-// The basic algorithm aborts immediately if the root leaves the bound interval.
+// The basic algorithm is unbounded; use newton_raphson_robust_solve to stay within a bracket.
 inline double newton_raphson_solve(const std::function<double(double)>& f,
                                    const std::function<double(double)>& df, double first_guess,
                                    double tolerance = 1E-8, int max_iterations = 1000,
@@ -79,11 +81,16 @@ inline double newton_raphson_robust_solve(const std::function<double(double)>& f
         throw std::out_of_range("The upper bound (b) cannot be less than the lower bound (a).");
     if (root < lower_bound || root > upper_bound)
         throw std::out_of_range("The first guess must be between the upper and lower bound.");
+    // A NaN at one bound is tolerated (the other bound sets the orientation); NaN at both cannot
+    // be bracketed.
+    if (std::isnan(fl) && std::isnan(fh))
+        throw std::invalid_argument(
+            "Robust Newton-Raphson method failed because the function is NaN at both bounds.");
     if (fl * fh >= 0.0)
         throw std::invalid_argument(
             "Robust Newton-Raphson method failed because the root is not bracketed.");
 
-    if (fl < 0.0) {
+    if (std::isnan(fl) ? fh > 0.0 : fl < 0.0) {
         // Orient the search so that f(lowerBound)<0
         xl = lower_bound;
         xh = upper_bound;
@@ -129,6 +136,13 @@ inline double newton_raphson_robust_solve(const std::function<double(double)>& f
         // The one new function evaluation per iteration.
         F = f(root);
         dF = df(root);
+        if (std::isnan(F) || std::isnan(dF)) {
+            if (report_failure)
+                throw std::invalid_argument(
+                    "Robust Newton-Raphson method failed because the function or its derivative "
+                    "returned NaN.");
+            return std::numeric_limits<double>::quiet_NaN();
+        }
         // Maintain the bracket on the root.
         if (F < 0.0)
             xl = root;
@@ -156,12 +170,25 @@ inline linalg::Vector newton_raphson_solve_system(
     // C#: Tools.DoubleMachineEpsilon
     const double eps = kDoubleMachineEpsilon;
 
+    // f is evaluated once per iterate: the residual at the new point serves both the convergence
+    // test and the next step.
+    linalg::Vector fx = f(x);
     for (int iter = 1; iter <= max_iterations; ++iter) {
-        linalg::Vector fx = f(x);
         linalg::Matrix J = df(x);
 
-        // Check for near-singular Jacobian
-        if (std::fabs(J.determinant()) < eps) {
+        // Check for near-singular Jacobian. The determinant is measured against the product of the
+        // largest absolute entry of each row, which bounds it (up to n^(n/2)) and makes the test
+        // invariant to the scaling of each equation.
+        double row_scale = 1.0;
+        for (int i = 0; i < J.number_of_rows(); ++i) {
+            double row_max = 0.0;
+            for (int j = 0; j < J.number_of_columns(); ++j)
+                row_max = std::max(row_max, std::fabs(J(i, j)));
+            row_scale *= row_max;
+        }
+        double determinant = J.determinant();
+        if (row_scale == 0.0 || std::isnan(determinant) ||
+            std::fabs(determinant) < eps * row_scale) {
             if (report_failure)
                 throw std::invalid_argument("Jacobian is singular or nearly singular.");
             break;
@@ -174,13 +201,15 @@ inline linalg::Vector newton_raphson_solve_system(
         linalg::Vector x_new = x - delta_x;
 
         // Check convergence: step size and residual
-        if (delta_x.norm() < tolerance && f(x_new).norm() < tolerance) {
+        linalg::Vector f_new = f(x_new);
+        if (delta_x.norm() < tolerance && f_new.norm() < tolerance) {
             x = x_new;
             converged = true;
             break;
         }
 
         x = x_new;
+        fx = f_new;
     }
 
     if (!converged && report_failure)

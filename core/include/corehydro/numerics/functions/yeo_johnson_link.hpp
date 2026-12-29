@@ -1,4 +1,4 @@
-// ported from: Numerics/Functions/Link Functions/YeoJohnsonLink.cs @ 2a0357a
+// ported from: Numerics/Functions/Link Functions/YeoJohnsonLink.cs @ f97fb00
 //
 // Yeo-Johnson power-transformation link function, defined on the full real line. Useful
 // for skew or shape parameters that do not have a closed-form variance-stabilizing

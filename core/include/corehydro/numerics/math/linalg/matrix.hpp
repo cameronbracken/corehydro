@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Linear Algebra/Support/Matrix.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Linear Algebra/Support/Matrix.cs @ f97fb00
 //
 // Phase 0 shipped a minimal dense square-matrix inverse (Gauss-Jordan with partial
 // pivoting) as free-standing `Matrix2D`/`inverse()`; GEV still depends on those exactly
@@ -53,6 +53,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "corehydro/numerics/math/linalg/cross_product_kernel.hpp"
 #include "corehydro/numerics/math/linalg/vector.hpp"
 
 namespace corehydro::numerics::math::linalg {
@@ -183,13 +184,26 @@ class Matrix {
         return c;
     }
 
-    // Evaluates whether this matrix is symmetric.
+    // Evaluates whether this matrix is symmetric. Each off-diagonal pair must satisfy
+    // |A[i,j] - A[j,i]| <= 1e-12 * max |A[k,l]|; a pair or scale involving NaN is not
+    // symmetric (matching C# Matrix.IsSymmetric @ f97fb00).
     bool is_symmetric() const {
         if (!is_square()) return false;
-        const double epsilon = 1e-12;
+        double scale = 0.0;
+        for (int i = 0; i < number_of_rows(); ++i) {
+            for (int j = 0; j < number_of_columns(); ++j) {
+                const double v = std::fabs(
+                    data_[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)]);
+                if (std::isnan(v) || v > scale) scale = v;
+            }
+        }
+        const double tolerance = 1e-12 * scale;
         for (int i = 0; i < number_of_rows(); ++i)
             for (int j = i + 1; j < number_of_columns(); ++j)
-                if (std::fabs(data_[i][j] - data_[j][i]) > epsilon) return false;
+                if (!(std::fabs(data_[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] -
+                                data_[static_cast<std::size_t>(j)][static_cast<std::size_t>(i)]) <=
+                      tolerance))
+                    return false;
         return true;
     }
 
@@ -294,6 +308,40 @@ class Matrix {
                 }
                 result(i, j) = sum;
             }
+        return result;
+    }
+
+    // Multiply the transpose of this matrix by another matrix, A^T * B, without forming the
+    // transpose (C# Matrix.TransposeMultiply @ f97fb00). When `&other == this`, uses
+    // CrossProductKernel::row_major_gram so the Gram matrix is exactly symmetric.
+    Matrix transpose_multiply(const Matrix& other) const {
+        if (number_of_rows() != other.number_of_rows())
+            throw std::invalid_argument(
+                "The number of rows in the right-hand matrix must be equal to the number of "
+                "rows in this matrix.");
+        const int inner = number_of_rows();
+        const int rows = number_of_columns();
+        const int cols = other.number_of_columns();
+        Matrix result(rows, cols);
+        if (&other == this) {
+            std::vector<double> gram(
+                static_cast<std::size_t>(rows) * static_cast<std::size_t>(rows), 0.0);
+            CrossProductKernel::row_major_gram(data_, gram);
+            for (int i = 0; i < rows; ++i)
+                for (int j = 0; j < rows; ++j)
+                    result(i, j) = gram[static_cast<std::size_t>(i * rows + j)];
+            return result;
+        }
+        std::vector<double> row(static_cast<std::size_t>(cols), 0.0);
+        for (int i = 0; i < rows; ++i) {
+            std::fill(row.begin(), row.end(), 0.0);
+            for (int k = 0; k < inner; ++k) {
+                CrossProductKernel::axpy(
+                    data_[static_cast<std::size_t>(k)][static_cast<std::size_t>(i)],
+                    other.data_[static_cast<std::size_t>(k)], 0, row, 0, cols);
+            }
+            result.data_[static_cast<std::size_t>(i)] = row;
+        }
         return result;
     }
 

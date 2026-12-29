@@ -1,4 +1,4 @@
-// ported from: Numerics/Functions/PowerFunction.cs @ 7e8e8d1
+// ported from: Numerics/Functions/PowerFunction.cs @ f97fb00
 //
 // A power function with (optionally) normally distributed noise:
 // Y = alpha * (X - xi)^beta * epsilon, epsilon ~ Normal(0, sigma) (log-space). `IsInverse` swaps

@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Integration/SimpsonsRule.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Integration/SimpsonsRule.cs @ f97fb00
 //
 // Simpson's rule integration by repeated trapezoidal refinement combined with Richardson
 // extrapolation: `Next()` doubles the number of trapezoidal panels each call (the classic
@@ -13,6 +13,7 @@
 // its own catch instead, exactly as its C# source does; see integrator.hpp's header comment).
 #pragma once
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -50,15 +51,20 @@ class SimpsonsRule : public Integrator {
         clear_results();
         validate();
 
+        // The latest estimate, reported on every exit that does not converge. The first pass has
+        // no previous trapezoid to extrapolate from, so its estimate is the trapezoid itself.
+        double best = std::numeric_limits<double>::quiet_NaN();
         try {
             double s = 0.0, os = 0.0;
             double st = 0.0, ost = 0.0;
             for (int i = 0; i < max_iterations; i++) {
                 st = next();
                 s = (4.0 * st - ost) / 3.0;
+                best = (i == 0) ? st : s;
 
                 // Check function evaluations
                 if (function_evaluations_ >= max_function_evaluations) {
+                    result_ = best;
                     update_status(IntegrationStatus::MaximumFunctionEvaluationsReached);
                     return;
                 }
@@ -74,9 +80,11 @@ class SimpsonsRule : public Integrator {
                 os = s;
                 ost = st;
             }
-            // If we get to here, then the maximum number of steps were reached before converging.
+            // Reaching this point means the maximum number of steps were reached before converging.
+            result_ = best;
             update_status(IntegrationStatus::MaximumIterationsReached);
         } catch (...) {
+            result_ = best;
             update_status(IntegrationStatus::Failure, std::current_exception());
         }
     }

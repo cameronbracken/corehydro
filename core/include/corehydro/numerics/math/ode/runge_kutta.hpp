@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/ODE Solvers/RungeKutta.cs @ 2a0357a
+// ported from: Numerics/Mathematics/ODE Solvers/RungeKutta.cs @ f97fb00
 //
 // The Runge-Kutta family of ODE solvers: second- and fourth-order fixed-step methods (each
 // returning the full solution array over an equally-spaced grid, plus a single-step overload of
@@ -102,10 +102,10 @@ inline double fehlberg(const std::function<double(double, double)>& f, double in
                                                  3544.0 / 2565.0 * k3 + 1859.0 / 4104.0 * k4 -
                                                  11.0 / 40.0 * k5);
         double rk4 = y + 25.0 / 216.0 * k1 + 1408.0 / 2565.0 * k3 + 2197.0 / 4104.0 * k4 -
-                    1.0 / 5.0 * k6;
+                    1.0 / 5.0 * k5;
         double rk5 = y + 16.0 / 135.0 * k1 + 6656.0 / 12825.0 * k3 + 28561.0 / 56430.0 * k4 -
                     9.0 / 50.0 * k5 + 2.0 / 55.0 * k6;
-        double error = std::max(min_tolerance, std::fabs(rk4 - rk5));
+        double error = std::fabs(rk4 - rk5);
 
         if (error <= tolerance || h <= dt_min) {
             t += h;
@@ -146,11 +146,11 @@ inline double cash_karp(const std::function<double(double, double)>& f, double i
             h * f(t + 7.0 / 8.0 * h, y + 1631.0 / 55296.0 * k1 + 175.0 / 512.0 * k2 +
                                          575.0 / 13824.0 * k3 + 44275.0 / 110592.0 * k4 +
                                          253.0 / 4096.0 * k5);
-        double rk4 =
+        double rk5 =
             y + 37.0 / 378.0 * k1 + 250.0 / 621.0 * k3 + 125.0 / 594.0 * k4 + 512.0 / 1771.0 * k6;
-        double rk5 = y + 2825.0 / 27648.0 * k1 + 18575.0 / 48384.0 * k3 +
+        double rk4 = y + 2825.0 / 27648.0 * k1 + 18575.0 / 48384.0 * k3 +
                     13525.0 / 55296.0 * k4 + 277.0 / 14336.0 * k5 + 1.0 / 4.0 * k6;
-        double error = std::max(min_tolerance, std::fabs(rk4 - rk5));
+        double error = std::fabs(rk4 - rk5);
 
         if (error <= tolerance || h <= dt_min) {
             t += h;
