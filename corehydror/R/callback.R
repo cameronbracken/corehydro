@@ -676,10 +676,9 @@ quadrature_nd <- function(f, min, max,
   }
   opts$use_sobol <- use_sobol
   # Miser and Vegas unconditionally construct a SobolSequence over `dimension`, regardless of
-  # `use_sobol` (see numerics/support/callback/math.hpp's SOBOL PATH note), so the path is
-  # resolved and supplied whenever `dimension > 1` and `method` is one of the two, exactly as
-  # sobol_sequence() above resolves its own.
-  if (method %in% c("miser", "vegas") && dimension > 1L) {
+  # `use_sobol`, and MonteCarloIntegration constructs one when `use_sobol` is TRUE (Numerics
+  # v2.3.0), so resolve the direction-numbers path whenever `dimension > 1` and either holds.
+  if ((method %in% c("miser", "vegas") || isTRUE(use_sobol)) && dimension > 1L) {
     path <- system.file("extdata", "new-joe-kuo-6.21201", package = "corehydror")
     if (!nzchar(path)) {
       stop("direction-numbers file not found in corehydror inst/extdata", call. = FALSE)

@@ -901,10 +901,9 @@ def quadrature_nd(
         options["seed"] = int(seed)
     options["use_sobol"] = bool(use_sobol)
     # Miser and Vegas unconditionally construct a SobolSequence over `dimension`, regardless of
-    # `use_sobol` (see numerics/support/callback/math.hpp's SOBOL PATH note), so the path is
-    # resolved and supplied whenever `dimension > 1` and `method` is one of the two, exactly as
-    # sobol_sequence() above resolves its own.
-    if method in ("miser", "vegas") and dimension > 1:
+    # `use_sobol`, and MonteCarloIntegration constructs one when `use_sobol` is True (Numerics
+    # v2.3.0), so resolve the direction-numbers path whenever `dimension > 1` and either holds.
+    if (method in ("miser", "vegas") or use_sobol) and dimension > 1:
         options["sobol_path"] = str(files("corehydropy") / "data" / "new-joe-kuo-6.21201")
 
     def _scope(supplied: dict[str, object], allowed_method: str, label: str) -> None:

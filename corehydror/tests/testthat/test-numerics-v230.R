@@ -701,3 +701,13 @@ test_that("mvdist_student_t integrator settings and mvdist_categorical_indices w
                                               cumulative_weights = c(1.0, 2.0, 4.0)),
                    c(0L, 1L, 2L))
 })
+
+test_that("quadrature_nd monte_carlo with use_sobol resolves direction numbers for dim > 1", {
+  res <- quadrature_nd(
+    function(x) if (x[1]^2 + x[2]^2 < 1) 1 else 0,
+    min = c(-1, -1), max = c(1, 1),
+    method = "monte_carlo", use_sobol = TRUE,
+    seed = 12345L, min_iterations = 500L, max_iterations = 2000L, relative_tolerance = 0.01
+  )
+  expect_true(is.finite(as.numeric(res)) && abs(as.numeric(res) - pi) < 0.1)
+})

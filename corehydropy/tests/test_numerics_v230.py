@@ -844,3 +844,18 @@ def test_exports_docstring_and_quarto_registration():
         quarto_text = quarto_path.read_text(encoding="utf-8")
         for sym in new_symbols:
             assert f"- {sym}" in quarto_text, f"{sym} missing from site/_quarto.yml"
+
+
+def test_quadrature_nd_monte_carlo_sobol_dim_gt_1():
+    res = ch.quadrature_nd(
+        lambda x: 1.0 if (x[0] * x[0] + x[1] * x[1] < 1.0) else 0.0,
+        min=[-1.0, -1.0],
+        max=[1.0, 1.0],
+        method="monte_carlo",
+        use_sobol=True,
+        seed=12345,
+        min_iterations=500,
+        max_iterations=2000,
+        relative_tolerance=0.01,
+    )
+    assert np.isfinite(float(res)) and abs(float(res) - np.pi) < 0.1

@@ -1,14 +1,17 @@
 # Upstream C# issues: open log
 
 Running log of **open** bugs, edge-case gaps, and consistency issues in the upstream USACE-RMC
-C# libraries (`Numerics` @ `7e8e8d1` = v2.2.0, `RMC.BestFit` @ `0d478ef` = v2.0.1) found while
+C# libraries (`Numerics` @ `f97fb00` = v2.3.0, `RMC.BestFit` @ `0d478ef` = v2.0.1) found while
 porting them to the C++ core, plus the port-side items still tracked as follow-ups. Entries whose
 resolution is confirmed -- fixed upstream and ported, or fixed on the port side -- are moved to
 `docs/upstream-csharp-issues-resolved.md`; a code comment that points here for a resolved finding
 is one hop away. The July 2026 upstream sync re-checked every entry against the shipped source at
 the pins above, an August 2026 pass re-verified each entry directly against the vendored source,
-Numerics v2.2.0 was reconciled on 2026-09-22, and RMC-BestFit v2.0.1 (`0d478ef`) was reconciled
-in corehydro v0.15.0 (moving five newly resolved BestFit entries to the resolved log).
+Numerics v2.2.0 was reconciled on 2026-09-22, RMC-BestFit v2.0.1 (`0d478ef`) was reconciled in
+corehydro v0.15.0 (moving five newly resolved BestFit entries to the resolved log), and Numerics
+v2.3.0 (`f97fb00`) was reconciled in corehydro v0.16.0 (moving four newly resolved Numerics entries
+plus the retired v2.3.0 audit sync-candidate summary to the resolved log, and recording two newly
+observed v2.3.0 edge cases).
 
 The port's governing rule is bit-for-bit fidelity with the C# (so the oracle values hold), so in
 almost every case below the C++ **faithfully mirrors the C# behaviour** -- including its bugs --
@@ -26,6 +29,7 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
 ---
 
 ## CONSISTENCY — CentralMoments(1000) resolves to the int-steps (trapezoidal) overload
+- **v2.3.0 status:** still open as an API overload hazard in `UnivariateDistributionBase.cs` (L513, L576), which now explicitly documents the `int`-vs-`double` trap in XML `<remarks>`. `TruncatedDistribution` now uses adaptive Gauss-Kronrod `TruncatedMoments()` (no longer `CentralMoments(1000)`), and `Mixture` and `CompetingRisks` use `DistributionMomentIntegration.Compute()`; `EmpiricalDistribution.cs:327` still calls `CentralMoments(300)`, and `RMC.BestFit` `DataFrame.cs` @ `0d478ef` still calls `CentralMoments(1000)`.
 
 - **Where:** `TruncatedDistribution.cs` (four moment getters), `Mixture.cs` and `CompetingRisks.cs`
   calling `CentralMoments(1000)`; overloads in `UnivariateDistributionBase.cs`
@@ -42,33 +46,20 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
 - **Suggested action:** verify the intent; consider renaming one overload (e.g.
   `CentralMomentsBySteps` / `CentralMomentsByTolerance`) to remove the ambiguity.
 
-## ROBUSTNESS — NoncentralT moments use AdaptiveGaussKronrod (heavy) with no analytic fallback
-
-- **Where:** `Numerics/Distributions/Univariate/NoncentralT.cs`, `Skewness`/`Kurtosis` via
-  `CentralMoments`.
-- **What:** not a bug, but the moments are pure numerical integration; for large `|λ|` with small
-  `ν` the tails are heavy and integration is delicate.
-- **Port handling:** the C++ uses a composite Gauss-Legendre quadrature (documented as accurate only
-  near-symmetric until it is switched to the now-ported AGK). Only a limitation on the C++ side.
-- **Suggested action:** none for C#; noted for context.
-
 ## COSMETIC — dead variables / heritage artifacts (remaining open items)
 
-(The `NoncentralT.TT` item originally logged here was resolved in Numerics v2.1.4 and moved to
-`docs/upstream-csharp-issues-resolved.md`.)
+(The `NoncentralT.TT` item originally logged here was resolved in Numerics v2.1.4 and the
+`Interpolater.cs` `deltaStart = Math.Min(1, ...)` item was resolved in Numerics v2.3.0; both were
+moved to `docs/upstream-csharp-issues-resolved.md`.)
 
-- Several distributions declare a member-field initializer (e.g. a scale of `0.0`) that the
-  constructor immediately overwrites — harmless but misleading.
-- `Numerics/Data/Interpolation/Support/Interpolater.cs`: `deltaStart = Math.Min(1,
-  (int)Math.Pow(Count, 0.25))` always evaluates to `1` for any `Count >= 2` (`Math.Pow(2, 0.25)`
-  already truncates to `>= 1`, and `Math.Min` caps at `1`), so the "correlated" hunt-vs-bisection
-  search heuristic's tolerance is effectively a hardcoded `1`, not scaled with the table size as
-  the formula suggests. Ported verbatim (see `core/include/corehydro/numerics/data/interpolation/interpolater.hpp`).
-  **Still open** at `7e8e8d1` (line unchanged across the v2.2.0 range).
+- Several distributions declare a member-field initializer (e.g. `GeneralizedBeta.cs:108-109`
+  initializing `_min = double.MinValue; _max = double.MaxValue;`) that the constructor immediately
+  overwrites — harmless but misleading. **Still open** at `f97fb00`.
 
 
 ## CONSISTENCY/API — CompetingRisks' correlated CDF never touches MultivariateNormal.CDF()
 - **v2.2.0 status:** still open as a design note. The release changes dependency simulation, cache ownership, and probability helpers, but the correlated CDF still dispatches through the HPCM covariance overload rather than `MultivariateNormal.CDF()`.
+- **v2.3.0 status:** unchanged at `f97fb00`; `CompetingRisks.cs` (L889, L902) still dispatches correlated CDF through `Probability.UnionPCM` / `Probability.JointProbability(..., _mvn.Covariance)` rather than `MultivariateNormal.CDF()`.
 
 - **Where:** `Numerics/Distributions/Univariate/CompetingRisks.cs`, `CDF(double)` /
   `CumulativeIncidenceFunctions`, calling `Numerics/Data/Statistics/Probability.cs`.
@@ -108,6 +99,7 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
 
 ## CONSISTENCY/API — an all-zero RWMH proposal covariance is only safe under `Initialize = MAP`
 - **v2.2.0 status:** still open as a configuration hazard. RWMH now factorizes its proposal once per configuration, but an all-zero proposal remains non-positive-definite outside successful MAP initialization.
+- **v2.3.0 status:** still open as a configuration note, with improved failure reporting: `RWMH.InitializeCustomSettings()` (L80–81) now validates `ProposalSigma` upfront via `TrySetParameters` and throws `ArgumentException` naming `ProposalSigma` before the first iteration (rather than failing mid-chain inside `Parallel.For`), while still accepting an all-zero matrix when `Initialize = MAP` succeeds and overwrites it.
 
 - **Where:** `Numerics/Sampling/MCMC/RWMH.cs`, `ChainIteration` (`mvn[index].SetParameters(
   state.Values, ProposalSigma.Array)`), via `Numerics/Distributions/Multivariate/
@@ -145,64 +137,9 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
   future MCMC-sampler port (ARWMH/DEMCz/DEMCzs/HMC/NUTS/Gibbs/SNIS) doesn't rediscover this the
   hard way when authoring a `Randomize`-initialized fixture case with a degenerate proposal.
 
-## PARTIALLY RESOLVED — SNIS sorts resampling by `Fitness`, not `Weight`; v2.2.0 makes tied fitness stable
-
-- **Where:** `Numerics/Sampling/MCMC/SNIS.cs`, `Sample()`:
-  `MarkovChains[0] = MarkovChains[0].OrderBy(x => x.Fitness).ToList();` and the CDF construction
-  loop immediately below it. Before v2.2.0 this was the unstable `List<T>.Sort` equivalent.
-- **What:** two related issues at the same call site.
-  1. **Sort key mismatch.** The line directly above the sort reads `// Sort list in ascending
-     order of posterior weights`, and the very next lines build a CDF by accumulating
-     `Math.Max(0.0, MarkovChains[0][i].Weight)` -- i.e. the algorithm's intent, and its
-     correctness, depend on the list being sorted by `Weight` (the just-computed normalized
-     posterior weight). The comparator actually sorts by `Fitness` (the raw, un-normalized
-     log-likelihood/importance weight computed earlier in `Sample()`). For **naive Monte Carlo**
-     (no importance distribution supplied), `Weight` and `Fitness` are numerically identical at
-     the point of the sort (`weight = logLH` with no `mvn.LogPDF` correction), so this is
-     unobservable. **With** an importance distribution (`Weight = Fitness -
-     mvn.LogPDF(parameters)`), the two orderings genuinely differ -- the CDF is still
-     mathematically valid either way (both `Sort` and the CDF loop iterate the SAME sorted list,
-     so `Search.Sequential`'s binary-search precondition -- an ascending CDF -- still holds
-     regardless of which key produced the ordering), but the specific `Output[0][i]` a given
-     `rndOut[i]` plotting position resolves to differs from what sorting by `Weight` would
-     produce.
-  2. **Sort-tie instability (resolved in v2.2.0).** Before v2.2.0, `List<T>.Sort` was an
-     unstable introspective sort. Any model
-     with a non-trivial fraction of `-Infinity`-fitness draws (common for a naive/wide-prior SNIS
-     configuration, since `LogLikelihood` easily underflows for implausible parameter draws) has
-     MANY tied elements at the bottom of the sort. An unstable sort is free to place those tied
-     elements in ANY relative order -- which specific `-Infinity` draw lands at output index 0 vs.
-     1 vs. ... is not determined by the algorithm's contract, only by the sort implementation's
-     internal pivot/partition choices.
-- **Historical evidence (reproduced against the pre-v2.2.0 C# library):** the `fixtures/sampling/mcmc/snis.json`
-  fixture's first authoring attempt anchored `chain_value` digest assertions to
-  `MarkovChains[0]` indices `[0, 1, 2, 3, 4]` (the natural "first few" choice, matching every
-  other MCMC fixture's convention). Every one of those `chain_value` assertions FAILED to
-  reproduce against this port's `std::stable_sort`-based C++ (`ctest`'s `test_fixtures`), while
-  the corresponding `chain_fitness` assertions (`-Infinity == -Infinity`, order-insensitive by
-  construction) PASSED. The `normal_short_exact` case (100 naive-Monte-Carlo draws, wide Uniform
-  priors from `Normal().GetParameterConstraints`) has 12 of 100 draws at exactly `-Infinity`
-  fitness; the `normal_rstan` case (100000 draws, `Initialize = MAP` concentrating the importance
-  distribution near the posterior mode) has only 3 of 100000. Re-anchoring the digest to the
-  UNTIED, strictly-monotonic-fitness tail (the top 5 indices of each sorted list) reproduces
-  cleanly (`normal_rstan` chain companions to ~1e-8 relative via the MAP/DE/Hessian path, per the
-  usual P3.5 tolerance policy; `normal_short_exact`'s naive-Monte-Carlo companions to ~1e-15
-  relative).
-- **Port handling:** the remaining sort-key mismatch is mirrored faithfully: `snis.hpp`'s
-  `sample()` sorts
-  by `.fitness` (not `.weight`), exactly matching the C# comparator's actual (not commented)
-  behavior, using `std::stable_sort`. Numerics v2.2.0 replaced `List<T>.Sort` with stable
-  `OrderBy(x => x.Fitness)`, so both languages now preserve original draw order within tied
-  fitness runs. The prior cross-runtime draw-index hazard is closed.
-- **Suggested C# fix:** for the remaining sort-key mismatch, either fix the comment to describe
-  what the code does (sort by
-  `Fitness`) or change the comparator to `x.Weight.CompareTo(y.Weight)` to match the comment and
-  the CDF loop's own variable name -- these are NOT equivalent when an importance distribution is
-  supplied, so this is a real behavioral choice, not just a comment fix, and should be resolved
-  with the library's intent for how the resampled `Output` list should be ordered and weighted.
-
 ## CONSISTENCY — `NextDoubles(length, dimension)` draws each column from its own fresh sub-`MersenneTwister`, not the caller's stream
 - **v2.2.0 status:** unchanged. The clock-seed hardening elsewhere in the RNG does not alter this explicit parent-to-child stream construction.
+- **v2.3.0 status:** unchanged at `f97fb00`; `ExtensionMethods.cs` (L152–155) now explicitly documents the independent per-column child streams in XML `<remarks>`.
 
 - **Where:** `Numerics/Utilities/ExtensionMethods.cs`, `NextDoubles(this Random random, int
   length, int dimension)`.
@@ -240,6 +177,7 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
 
 ## BUG — thinned DEMCzs population-sampler stream diverges C#-vs-C++ (surfaced tightening the UnivariateAnalysis analysis oracle)
 - **v2.2.0 status:** still open. The release adds transition diagnostics and sampler hardening, but no thinned population-stream parity fix or discriminating upstream test.
+- **v2.3.0 status:** still open at `f97fb00`; `DEMCzs.cs` switches acceptance draws to `NextPositiveUniform`, while `MCMCSampler.SampleChain`'s thinning loop is unchanged.
 
 - **Where:** `Numerics/Sampling/MCMC/Base/MCMCSampler.cs` `Sample()` / `SampleChain()` interaction
   with `ThinningInterval > 1` for population samplers (DEMCz/DEMCzs), driven through
@@ -290,7 +228,7 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
   identically in the port; no divergence.
 
 ## CONSISTENCY — StudentT bivariate copula degrees-of-freedom clamps to the upper bound 30 (the Gaussian limit) under a strong dependence
-- **v2.2.0 status:** unchanged and deliberate. The revised StudentT copula retains the upper bound of 30.
+- **v2.2.0 / v2.3.0 status:** unchanged and deliberate at `f97fb00` (`StudentTCopula.cs` L237–249 retains upper bound 30 with the same rationale).
 
 - **Where:** `Numerics/Distributions/Bivariate Copulas/StudentTCopula.cs` (the `df` parameter
   bounds, upper = 30) reached via a `BivariateDistribution` StudentT-copula IFM fit @ fc28c0c.
@@ -446,7 +384,7 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
   before pinning it, the same treatment applied to the seeded analysis curves.
 
 ## FIDELITY (T19b) — Interval-censored B17C bootstrap: GMM stopping-rule knife edge, not a BFGS port divergence
-- **v2.2.0 / BestFit v2.0.1 status:** still open as a fidelity limit for `lp3_bootstrap_warm_start`. Numerics v2.2.0 added the BFGS parameter-change exit and BestFit v2.0.1 added scale-relative parameter convergence to `EstimateIterative` plus ranked bootstrap starts and relaxed acceptance, while `lp3_bootstrap_warm_start` continues to pin only the deterministic parent parameter and bootstrap count invariants.
+- **v2.2.0 / v2.3.0 / BestFit v2.0.1 status:** still open as a fidelity limit for `lp3_bootstrap_warm_start`. Numerics v2.2.0 added the BFGS parameter-change exit, BestFit v2.0.1 added scale-relative parameter convergence to `EstimateIterative` plus ranked bootstrap starts and relaxed acceptance, and Numerics v2.3.0 adds optional `BFGS.ScaleInitialInverseHessian` (default `false`) and preserves status on partial-gradient budget exhaustion; `lp3_bootstrap_warm_start` continues to pin only the deterministic parent parameter and bootstrap count invariants.
 
 - **Where:** `RMC.BestFit/Estimation/GeneralizedMethodOfMoments.cs` `EstimateIterative` (@ c2e6192)
   driving `Numerics/Mathematics/Optimization/Local/BFGS.cs` (@ 2a0357a), reached through
@@ -515,7 +453,7 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
   would alter oracle values and must be paired with a re-pin.
 
 ## FIDELITY (Task 9) — `TotalFunctionEvaluations` reproduces C# for BFGS/DE/MLSL but not for NelderMead, Brent or Powell
-- **v2.2.0 status:** the parity classification is unchanged. Re-pinned exact counts are DifferentialEvolution 1000, BFGS 144, and MLSL 277; Nelder-Mead, Brent, and Powell counts remain deliberately unasserted for the causes below.
+- **v2.2.0 / v2.3.0 status:** the parity classification is unchanged at `f97fb00`. Re-pinned exact counts are DifferentialEvolution `1000`, BFGS `144`, and MLSL `721` (up from `277` under v2.2.0 due to v2.3.0 `MLSL` `rkfactor` and inner-budget updates); Nelder-Mead, Brent, and Powell counts remain deliberately unasserted for the causes below.
 
 - **Where:** `RMC.BestFit/Estimation/MaximumLikelihood.cs` @ c2e6192 (`TotalFunctionEvaluations`,
   line 164, copied from `Optimizer.FunctionEvaluations` at the end of a successful `Estimate()`),
@@ -631,6 +569,7 @@ Each entry: what, where, evidence, how the port handled it, suggested fix.
 
 
 ## FIDELITY (not a port defect) — a seeded ParticleSwarm or ShuffledComplexEvolution run takes a different search path under a compiler that emits fused multiply-add
+- **v2.3.0 status:** still open at `f97fb00`; both classes add optional `Polish` (default `false`) and `ShuffledComplexEvolution` fixes three bugs, while the FMA branch-sensitivity mechanism is unchanged.
 
 - **Where:** `Numerics/Mathematics/Optimization/Global/ParticleSwarm.cs` and
   `ShuffledComplexEvolution.cs` @ 2a0357a, against
@@ -696,6 +635,7 @@ a numbered transcription note at the call site citing the C# line numbers below.
 
 
 ## CONSISTENCY (documented upstream quirk, not a bug) — `Ordinate.operator==` treats a NaN coordinate as equal to anything
+- **v2.3.0 status:** unchanged at `f97fb00` (`Ordinate.cs` had zero diff across `7e8e8d1..f97fb00`).
 
 - **Where:** `Numerics/Data/Paired Data/Ordinate.cs` @ 2a0357a, `operator==` (line 317).
 - **What:** equality tests `Math.Abs(diff) > Tools.DoubleMachineEpsilon` per coordinate and returns
@@ -715,34 +655,9 @@ a numbered transcription note at the call site citing the C# line numbers below.
   test.
 
 
-## CONSISTENCY — `UncertainOrdinate.OrdinateValid` probes the mean while `OrdinateErrors` probes the median, so a curve can be reported invalid with no matching error message
-- **v2.2.0 status:** still open. The release aligns X equality and documents this probe asymmetry but retains mean in validation and median in diagnostics.
-
-- **Where:** `Numerics/Data/Paired Data/UncertainOrdinate.cs` @ 2a0357a, `OrdinateValid` (line 153)
-  vs. `OrdinateErrors` (line 193).
-- **What:** both methods probe the same three points along each ordinate's Y distribution --
-  `minPercentile`, a central-tendency point, and `1 - minPercentile` -- to decide whether one ordinate
-  is a valid monotonic successor/predecessor of another. `OrdinateValid`'s central probe is the MEAN
-  (`GetOrdinate()`, no argument, line 173); `OrdinateErrors`'s is the MEDIAN (`GetOrdinate(0.5d)`,
-  line 226). For a skewed Y distribution the mean and median differ, so a pair of ordinates can fail
-  `OrdinateValid`'s mean probe (making the collection's `IsValid` false) while `OrdinateErrors`'s
-  median probe passes cleanly -- the diagnostic method silently omits the very error that made the
-  collection invalid.
-- **Evidence:** direct inspection of both methods; `minPercentile` is `0.05` when the distribution
-  type is `PertPercentile`/`PertPercentileZ`, `1e-5` otherwise, identically in both methods, so the
-  mismatch is specifically the mean-vs-median choice, not the tail percentiles.
-- **Port handling:** both probe sets are transcribed exactly as written --
-  `UncertainOrdinate::ordinate_valid` (in
-  `core/include/corehydro/numerics/data/paired_data/uncertain_ordinate.hpp`) calls `get_ordinate()`
-  (mean) at the central probe; `ordinate_errors` calls `get_ordinate(0.5)` (median) at the same
-  position. Documented in the file header as "a real, upstream mismatch, not a transcription slip."
-- **Suggested C# fix:** use the same central-tendency probe (mean or median, whichever is intended) in
-  both methods, so `GetErrors()` always explains every case where `IsValid` is false.
-
-
-
 ## ROBUSTNESS — `UncertainOrderedPairedData.Validate()` early-returns while `SuppressCollectionChanged` is set, leaving `IsValid` stale
 - **v2.2.0 status:** unchanged. The release fixes `InsertRange`, while the suppression early return remains.
+- **v2.3.0 status:** unchanged at `f97fb00`; `UncertainOrderedPairedData.cs` (L423–430) explicitly documents this early-return contract in XML `<remarks>`.
 
 - **Where:** `Numerics/Data/Paired Data/UncertainOrderedPairedData.cs` @ 2a0357a, `Validate()`
   (~lines 390-402).
@@ -837,37 +752,35 @@ a numbered transcription note at the call site citing the C# line numbers below.
 
 A full codebase audit was reconciled line-by-line against `Numerics v2.3.0` (`f97fb00`) and
 `RMC-BestFit v2.0.1` (`0d478ef`). All `RMC-BestFit v2.0.1` upstream fixes landed in corehydro
-`v0.15.0`; the remaining `Numerics v2.3.0` sync candidates below will be picked up in the
-upcoming `Numerics v2.3.0` sync PR.
-
-### Already fixed upstream in `Numerics v2.3.0` (sync candidates)
-
-The following newly audited upstream bugs present at the pinned `Numerics v2.2.0` (`7e8e8d1`)
-commit are **already resolved** at `Numerics v2.3.0` (`f97fb00`) and will be picked up in the
-upcoming `Numerics v2.3.0` sync (not patched ad hoc here):
-
-- **`Numerics v2.3.0`:** `HypothesisTests.FtestModels` (wrong df & doubled 1-sided p-value) &
-  `EqualVarianceTtest` (`N1 == 1` / `N2 == 1`); `SNIS` (unclamped `Search`, `MAP` maximizing
-  `Weight` instead of `Fitness`, sort key); `SingularValueDecomposition.Solve(Matrix)` & 0×0 guard;
-  `LUDecomposition.Solve(Matrix)` & square check; `Bisection` bracket reset; `GradientDescent` &
-  `ADAM` analytic gradient scaling in `Maximize()`; `AugmentedLagrange` PHR penalty & feasible best
-  tracking; `MLSL` (`rk` formula) & `MultiStart` budget/cancel handling; `Gamma.Incomplete` Hill
-  series; `Fourier.Autocorrelation` zero-padding; `MCMCDiagnostics.EffectiveSampleSize` lag column;
-  `MCMCSampler` `_mapSuccessful` reset; `AMHCopula` `theta = 0/1`; `Normal.ConditionalMoments`
-  infinite bounds; `TimeSeries.CustomYearSeries(startMonth)` & `ConvertTimeInterval` trailing
-  bucket; `GaussianMixtureModel.MStep` mean/covariance ordering; `NUTS` gradient-length guard;
-  `BoxCox`/`YeoJohnson` `LogSqrt2PI`; `LinearRegression.PredictionIntervals` leverage;
-  `Histogram.Median` odd-`n`; `RungeKutta` step-growth & tableaux; `TrapezoidalRule`/`SimpsonsRule`/
-  `MonteCarloIntegration`/`Miser` status & budget; `Matrix.IsSymmetric` `NaN`; and boundary/overflow
-  fixes across `StudentT`, `NoncentralT`, `Poisson`, `ChiSquared`, `Rayleigh`, `InverseChiSquared`,
-  `InverseGamma`, `Binomial`, `Uniform`, `TruncatedNormal`, `VonMises.MLE`, `GEV` L-moments,
-  `Geometric`, `UniformDiscrete`, `Clayton(0 / -0.5)`, and `Frank(0)`.
+`v0.15.0`, and all `Numerics v2.3.0` upstream sync candidates previously listed here landed in
+corehydro `v0.16.0` (retired to `docs/upstream-csharp-issues-resolved.md`).
 
 ### Still open upstream (verified present even at `Numerics v2.3.0` / `RMC-BestFit v2.0.1`)
 
 Each item below remains present in the latest upstream tags (`f97fb00` / `0d478ef`). In C++,
 memory-safety/UB crashes are guarded cleanly while mathematical/statistical behavior remains
 aligned with the pinned upstream oracles until resolved upstream.
+
+#### BUG (`Numerics v2.3.0`) — `Bootstrap.ComputeBCaCI` throws when all bootstrap draws are `<= populationEstimate`
+- **Where:** `Numerics/Sampling/Bootstrap/Bootstrap.cs` (`v2.3.0` @ `f97fb00`, L1225–1248).
+- **What:** `P0 = (double)(countLeq + 1) / (validN + 1)` equals `1.0` whenever every finite
+  bootstrap replicate satisfies `validValues[i] <= populationEstimate` (`countLeq == validN`).
+  Under `v2.3.0`'s `Normal.StandardZ(1.0) = +Infinity`, `numLower = Z0 + ZLower = +Infinity`, so
+  when `acceleration == 0` (e.g., tied or degenerate jackknife) `acceleration * numLower = 0 * Inf
+  = NaN` and `bcLower` / `bcUpper` evaluate to `NaN`, causing `Statistics.Percentile(validValues,
+  NaN, true)` to throw `ArgumentOutOfRangeException("k must be in [0,1].")`.
+- **Evidence & port handling:** reproduced directly against `.NET Numerics v2.3.0 @ f97fb00`;
+  mirrored in `core/include/corehydro/numerics/sampling/bootstrap/bootstrap.hpp` and pinned in
+  `core/tests/test_pivotal_bootstrap.cpp`.
+
+#### BUG (`Numerics v2.3.0`) — `NoncentralT(1.0, 0.0).Mode` throws `"Brent's method failed because the root is not bracketed."`
+- **Where:** `Numerics/Distributions/Univariate/NoncentralT.cs` (`v2.3.0` @ `f97fb00`, `Mode`
+  L157–165 calling `InverseCdf` L840–871).
+- **What:** `Mode` brackets `BrentSearch` with `InverseCDF(0.001)` and `InverseCDF(0.999)`. For
+  the Cauchy special case (`nu = 1.0`, `lambda = 0.0`), `InverseCDF(0.001)` fails `Brent.Solve`
+  root-bracketing and throws `"Brent's method failed because the root is not bracketed."`.
+- **Evidence & port handling:** reproduced directly against `.NET Numerics v2.3.0 @ f97fb00`;
+  mirrored in `core/include/corehydro/numerics/distributions/noncentral_t.hpp`.
 
 #### BUG (`Numerics`) — `GeneralizedLinearModel` analytical gradient omits `/ V(mu)` (plus fallback init & `df <= 0` guard)
 - **Where:** `Numerics/Machine Learning/Supervised/GeneralizedLinearModel.cs` (`v2.3.0` L71, L495,

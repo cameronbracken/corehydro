@@ -5,6 +5,149 @@ the `corehydropy` Python package) are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/). The three components are versioned together.
 
+## [0.16.0] - 2026-12-28
+
+### Changed
+
+- Updated the shared numerical core from USACE-RMC `Numerics` v2.2.0 (`7e8e8d1`) to v2.3.0
+  (`f97fb00`), pinned alongside `RMC.BestFit` v2.0.1 (`0d478ef`). Calls that may now return
+  different values include special functions, linear algebra decompositions, numerical integration
+  and Fourier routines, goodness-of-fit and hypothesis tests, descriptive/regression statistics,
+  paired data and time series, local and global optimizers, univariate/copula/multivariate
+  distributions, MCMC and bootstrap sampling, and machine learning fits. All changes match the
+  real `Numerics` v2.3.0 assembly.
+- **Utilities & special functions:** `Tools` fixes `SingleMachineEpsilon` (10x), adopts compensated
+  `Log1p`, `Expm1` `|x| > 0.5` branching, and Blanchard-Higham-Higham `LogSumExp` (empty ->
+  `-Inf`, Neumaier sum, `+Inf` max). `Gamma` drops the `x == 3` branch, expands `Trigamma` to
+  `B = 20` (B2-B14), switches `LogGamma` to Cody, `Lower/UpperIncomplete` to Cephes/Temme, and
+  `Inverse{Lower,Upper}Incomplete` to log-tail Halley iteration; `Beta` uses Algorithm 708
+  `LogFunction`, `BUP`/`BGRAT` `Incomplete`, and refined `IncompleteInverse`; `Erf` uses
+  Cody-split `Erfc`/`ScaledErfc` and Halley `InverseErf`; `Bessel` and `Debye` use 50-digit
+  Chebyshev/Maclaurin expansions; `Factorial` caches up to 170 (`+Inf` above) and uses exact GCD
+  binomial coefficients.
+- **Linear algebra:** `Matrix.IsSymmetric` uses scale-relative tolerance (`1e-12 * max|A|`) and is
+  `NaN`-safe; `CholeskyDecomposition` uses a blocked `CholeskyKernel` (`n >= 16`);
+  `EigenValueDecomposition` adds finite validation, `IsConverged`, and cyclic Jacobi iteration cap
+  `max(2000, 50*n*n)`; `LUDecomposition` and `SingularValueDecomposition` fix rectangular
+  `Solve(Matrix)` dimensions and `0x0`/non-square guards; `QRDecomposition` adopts `ScaledNorm`,
+  unit Householder vectors, and `CheckFullRank`; `GaussJordanElimination` validates square/finite
+  inputs.
+- **Calculus, integration, ODE, root finding & Fourier:** `AdaptiveGaussKronrod` tracks forced
+  acceptances (`MaximumIterationsReached`) and fails fast on non-finite integrands;
+  `MonteCarloIntegration` defaults `UseSobolSequence = false`, fixes status/budget tracking, and
+  uses real Sobol direction numbers; `Miser`/`Vegas`/`TrapezoidalRule`/`SimpsonsRule` fix status,
+  best-result reporting, and counter resets; `RiddersMethod` uses `0.1 * (1 + |x|)` default step
+  and 30 halvings; `RungeKutta` fixes RKF `k5`, Cash-Karp `rk4`/`rk5`, and drops the `minTolerance`
+  floor; `Brent.Solve` adopts SciPy `brentq`; `Bisection` resets brackets; `NewtonRaphson` uses
+  row-scaled Jacobians; `Fourier.Autocorrelation` zero-pads to `2*n` and `FFT` guards odd lengths.
+- **Statistics, GOF, hypothesis tests & regression:** `GoodnessOfFit.PBIAS` flips sign to the
+  Moriasi et al. (2007) convention `100 * sum(O - M) / sum(O)`, and 2-argument KS/AD sort a copy
+  by default; `HypothesisTests` fixes `FtestModels` df and one-sided p-values, switches
+  `JarqueBeraTest` to raw central moments, fixes `MannWhitneyTest` (`n1 * n2 / 2d`) and
+  `EqualVarianceTtest` (`N == 1`), and evaluates t-tests and `LinearTrendTest` via
+  `2 * StudentT.CCDF(t)`; `Statistics` and `Correlation` adopt Chan-Golub-LeVeque corrected
+  two-pass variance/covariance/Pearson, exact `==` tie handling in `RanksInPlace`, and 64-bit
+  Knight's `KendallsTau`; `LinearRegression` fixes `PredictionIntervals` leverage
+  `x0' (X'X)^-1 x0`; `BoxCox`/`YeoJohnson` fix the `-n * LogSqrt2PI` log-likelihood constant;
+  `Histogram.Median` fixes odd-`n` midpoint division; `RunningStatistics` returns `0` population
+  variance/SD at `N == 1`; `PlottingPositions` permits `N = 1, 2`; `GlobalSensitivity` groups ties
+  in `BorgonovoDelta` and uses sorted two-sample KS in `Pawn`.
+- **Time series & paired data:** `TimeSeries` adds end-date clamping, date preservation in
+  `Difference`, tick-exact `InterpolateMissingData`, `ConvertTimeInterval` trailing-bucket guard,
+  and shifted-key `CustomYearSeries` preserving original dates; `Interpolater` fixes `deltaStart`
+  to `Math.Max(1, (int)Math.Pow(Count, 0.25))`; `UncertainOrdinate.OrdinateErrors` probes the mean
+  (matching `OrdinateValid`); `OrderedPairedData` adds `SameBits`, `InfiniteEndpointLimit`, and
+  `CloneWithoutValidation`; `Dijkstra`/`Network` use double-precision edge weights and reject
+  negative weights.
+- **Optimizers:** `Optimizer` maps `NaN` objectives to `+Inf` and adds `PolishBestParameterSet`;
+  `BrentSearch` adopts SciPy bounded minimization; `Powell` fixes inner Brent calls; `MLSL` fixes
+  `rkfactor` and inner budgets; `SimulatedAnnealing` defaults `Polish = true` and adds
+  `ToleranceSteps`; `ShuffledComplexEvolution` fixes three search bugs; `AugmentedLagrange` adopts
+  Powell-Hestenes-Rockafellar (PHR) updates and feasible-best tracking; `ADAM` and
+  `GradientDescent` scale analytic gradients during `Maximize`; `BFGS` adds optional
+  `ScaleInitialInverseHessian`.
+- **Distributions, copulas & multivariate:** `GeneralizedExtremeValue` switches L-moments to
+  PELGEV + Newton; `Normal` uses closed-form MLE, `Erf.ScaledErfc` in `StandardCDF`, returns
+  `StandardZ(1.0) = +Inf`, and supports infinite bounds in `ConditionalMoments`; `NoncentralT`
+  uses closed-form analytic moments, log-concave AGK `PDF`, and Benton-Krishnamoorthy `CDF`;
+  `PertPercentileZ` rewrites Jacobian, moments, and mode in X-space; `TruncatedDistribution` uses
+  AGK `TruncatedMoments` and upper-tail survival differences; `TruncatedNormal`, `PearsonTypeIII`,
+  `LogPearsonTypeIII`, `StudentT`, `GeneralizedPareto`, `EmpiricalDistribution`, `KernelDensity`,
+  `Mixture`, `CompetingRisks`, `UniformDiscrete`, `Gumbel`, `Deterministic`, and boundary/overflow
+  paths across remaining univariate families follow v2.3.0; `MultivariateStudentT` and
+  `StudentTCopula` adopt Genz-Bretz `MVTDST` (2D exact/AGK and 3D+ radial Korobov); copulas add
+  Nelder-Mead MLE restarts, Nelsen-rescaled `Clayton`, signed `Gumbel` derivatives, log-space
+  `LogPDF`/`ConditionalCDF`, Newton `InvertConditionalCDF`, and `theta = 0/1` boundary fixes.
+- **Sampling, MCMC & machine learning:** `SNIS` sorts by normalized posterior weight, adds the
+  `-logPrior` correction for non-uniform priors without an importance distribution, maximizes
+  finite `Fitness` for `MAP`, and uses a forward clamped CDF scan; `NUTS` uses `exp(logEpsBar)`
+  before `warmup + 1` and guards gradient length; `MCMCSampler` uses `NextPositiveUniform`, resets
+  `_mapSuccessful`, and exposes `CurrentChainIndex`; `Bootstrap` continues one `MersenneTwister`
+  stream across retries and resets `_runType`; `GeneralizedLinearModel` adds IRLS Fisher scoring,
+  true inverse Fisher and HC0 sandwich covariance, MLE Gaussian AIC/BIC, and link-scale prediction
+  CIs; `GaussianMixtureModel` updates all means before covariances in `MStep`; `KNearestNeighbors`
+  assigns 100% weight to exact distance-0 neighbors.
+
+### Added
+
+- **Hosking-Wallis regional frequency analysis:** `regional_data()`, `regional_growth_curve()`,
+  and `regional_homogeneity_test()` in R and Python (discordancy, heterogeneity H1/H2/H3,
+  goodness-of-fit Z, and regional L-moment growth curves).
+- **Machine learning (4 new methods, 12 total):** `ml_gpr()` (Gaussian process regression),
+  `ml_kriging()` (ordinary/universal kriging) with `variogram_semivariance()` and
+  `variogram_covariance()`, `ml_elastic_net()` (elastic net regression), and `ml_pca()` /
+  `ml_pca_inverse_transform()` (principal component analysis).
+- **Optimizers & combinatorial/multi-objective optimization (3 new optimizers, 17 total):**
+  `lbfgsb`, `cmaes` (active + IPOP), and `dds` (dynamically dimensioned search) in
+  `optim_minimize()` / `optim_maximize()`, `local_method = "lbfgsb"`, global `polish` and
+  `polish_method`, `BFGS` `scale_initial_inverse_hessian`, `DE` `integer_parameters` and
+  `initial_population`, plus `knapsack()`, `pareto_dominates()`, `pareto_front()`,
+  `pareto_non_dominated_sort()`, `pareto_crowding_distance()`, `pareto_hypervolume()`,
+  `pareto_gd()`, and `pareto_igd()`.
+- **Linear algebra, network & Fourier:** `eigen_symmetric()` (Jacobi and Householder/QL),
+  `try_cholesky()`, `transpose_multiply()`, `shortest_distances()` (CSR Dijkstra),
+  `bluestein_fft()`, `convolve_fft()`, and `autocorrelation(centered = ...)`.
+- **Hypothesis tests, statistics, GOF & special functions:** `two_sample_ks`, `hartigan_dip`,
+  `hartigan_dip_test`, and bootstrap `unimodality` in `hypothesis_test()`;
+  `wilson_score_interval()`, `effective_sample_size()`, `weighted_plotting_positions()`,
+  `column_statistics()`, `column_gof_uniform()`, and arbitrary-order `l_moments()`;
+  `bessel_i0e()`, `bessel_i1e()`, `beta_log()`, `chebyshev_eval()`, `compensated_sum()`,
+  `log_sum_exp()`, `hypot_vec()`, `log1p_accurate()`, and `expm1_accurate()`.
+- **Time series, integration, bootstrap & distributions:** `ts_anchored_dates()`,
+  `ts_aggregate_by_interval()` / `TimeSeries.aggregate_by_interval()`, and
+  `difference(label_at_later_date = ...)`; `quadrature(agk_method = "qags")` (QUADPACK QAGS);
+  `failed_attempts` on `bootstrap_custom()`; `dist_inverse_ccdf()` / `Distribution.inverse_ccdf()`,
+  `dist_parameter_set_quantiles()` / `Distribution.parameter_set_quantiles()`,
+  `fixed_location` / `fixed_parameters` GPD fitting, `mvdist_student_t()` Genz-Bretz settings, and
+  `mvdist_categorical_indices()` / `MultivariateDistribution.categorical_indices()`.
+- 20 new `.NET`-verified cross-language fixture files (`+653` assertions) covering every new
+  `Numerics` v2.3.0 module and behavior change.
+
+### Fixed
+
+- Resolved four tracked open `Numerics` issues in `docs/upstream-csharp-issues.md` plus the
+  retired `Numerics v2.3.0` audit sync-candidate batch (moved to
+  `docs/upstream-csharp-issues-resolved.md`): `NoncentralT` analytic moments, `Interpolater.cs`
+  `deltaStart = Math.Max(1, ...)`, `SNIS` normalized-weight sort / MAP / non-uniform prior /
+  clamped scan, and `UncertainOrdinate.OrdinateErrors` mean probe.
+- Fixed `MonteCarloIntegration` `sobol_path` forwarding in
+  `core/include/corehydro/numerics/support/callback/math.hpp`, `corehydror/R/callback.R`, and
+  `corehydropy/src/corehydropy/callback.py` so Sobol-enabled multi-dimensional
+  `quadrature_nd(method = "monte_carlo")` resolves direction numbers for `dimension > 1`.
+- Fixed `corehydropy/src/bindings/gev.cpp` overload disambiguation (`py::overload_cast<double>`)
+  after `UnivariateDistributionBase` gained vector overloads of `pdf`/`cdf`/`inverse_cdf`.
+- Switched R and Python fixture runners to individual moment queries via `dist_spec_run` so
+  `NoncentralT(1, 0)` undefined-moment checks do not trigger upstream `NoncentralT(1, 0).Mode`
+  Brent root-bracketing errors.
+
+### Validation
+
+- C++ `ctest`: 140 of 140 tests passed, including `test_fixtures` (7,468 checks).
+- R `corehydror` `0.16.0`: 9,088 passed, 0 failed, 0 skipped, 0 warnings (`R CMD check --no-manual --no-tests`: 0 errors, 0 warnings, 1 pre-existing long-path NOTE).
+- Python `corehydropy` `0.16.0`: 2,069 passed, 0 failed.
+- `.NET` oracle gate (`Numerics 2.3.0` @ `f97fb00`, `RMC.BestFit 2.0.1` @ `0d478ef`): 7,457
+  reproduced, 0 failed, 11 skipped (GEV std-err + oracle-exempt).
+
 ## [0.15.0] - 2026-12-28
 
 ### Changed
