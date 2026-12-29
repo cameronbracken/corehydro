@@ -59,11 +59,12 @@ struct FitResult {
     std::vector<std::string> parameter_names;
     std::vector<double> parameters;
     double log_likelihood = kNaN;
+    double data_log_likelihood = kNaN;
     double prior_log_likelihood = kNaN;
     double aic = kNaN;
     double bic = kNaN;
     int nobs = 0;
-    // Row-major n x n; empty when hessian was not requested, all-NaN when n < 2.
+    // Row-major n x n; empty when hessian was not requested, all-NaN when covariance fails.
     std::vector<double> covariance;
     std::vector<double> standard_errors;
     std::vector<double> correlation;
@@ -192,6 +193,7 @@ void fill_common(FitResult& r, TEstimator& e, corehydro::models::ModelBase& mode
     r.parameter_names = parameter_names_of(model);
     r.log_likelihood = e.maximum_log_likelihood();
     std::vector<double> values = best;
+    r.data_log_likelihood = model.data_log_likelihood(values);
     r.prior_log_likelihood = model.prior_log_likelihood(values);
     r.nobs = static_cast<int>(model.pointwise_data_log_likelihood(best).size());
     r.aic = e.get_aic();
@@ -201,14 +203,14 @@ void fill_common(FitResult& r, TEstimator& e, corehydro::models::ModelBase& mode
     r.function_evaluations = e.total_function_evaluations();
 
     if (!want_hessian) return;
-    if (n < 2) {
-        // C# GetCovarianceMatrix throws below two parameters; report NaN, never zeros.
+    Matrix cov(std::max(1, n));
+    if (n < 1 || !e.try_get_covariance_matrix(cov)) {
+        // Covariance unavailable (e.g. failed Hessian inversion); report NaN, never zeros.
         r.covariance.assign(static_cast<std::size_t>(n * n), FitResult::kNaN);
         r.standard_errors.assign(static_cast<std::size_t>(n), FitResult::kNaN);
         r.correlation.assign(static_cast<std::size_t>(n * n), FitResult::kNaN);
         return;
     }
-    auto cov = e.get_covariance_matrix();
     auto corr = e.get_correlation_matrix();
     r.covariance.resize(static_cast<std::size_t>(n * n));
     r.correlation.resize(static_cast<std::size_t>(n * n));
@@ -402,10 +404,12 @@ inline FitResult run_fit(const std::string& target, const std::string& construct
         // bic stay comparable across the MaximumLikelihood/MaximumAPosteriori/BayesianAnalysis
         // targets.
         r.log_likelihood = point.fitness;
+        r.data_log_likelihood = model->data_log_likelihood(values);
         r.prior_log_likelihood = model->prior_log_likelihood(values);
         int n_params = model->number_of_parameters();
-        r.aic = corehydro::numerics::data::GoodnessOfFit::aic(n_params, r.log_likelihood);
-        r.bic = corehydro::numerics::data::GoodnessOfFit::bic(r.nobs, n_params, r.log_likelihood);
+        r.aic = corehydro::numerics::data::GoodnessOfFit::aic(n_params, r.data_log_likelihood);
+        r.bic = corehydro::numerics::data::GoodnessOfFit::bic(r.nobs, n_params,
+                                                              r.data_log_likelihood);
 
         const auto& results = *ba.results();
         int n_chains = static_cast<int>(results.markov_chains.size());

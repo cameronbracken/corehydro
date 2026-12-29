@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Diagnostics/PosteriorPredictiveCheck.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Diagnostics/PosteriorPredictiveCheck.cs @ 0d478ef
 //
 // Posterior predictive checking for Bayesian models: draw parameter sets from the supplied
 // posterior samples, generate replicate datasets, and compare observed-data test statistics to
@@ -49,6 +49,7 @@
 #include "corehydro/diagnostics/predictive_summary.hpp"
 #include "corehydro/models/support/model_base.hpp"
 #include "corehydro/models/support/simulatable.hpp"
+#include "corehydro/models/univariate_distribution/mixture_model.hpp"
 #include "corehydro/numerics/data/statistics.hpp"
 #include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
 #include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
@@ -160,7 +161,9 @@ class PosteriorPredictiveCheck {
                 const auto& posterior_params = posterior_samples_[static_cast<std::size_t>(idx)];
 
                 TModel clone = model_.clone();
-                clone.set_parameter_values(posterior_params.values);
+                std::vector<double> model_parameters =
+                    get_model_parameter_values(clone, posterior_params.values);
+                clone.set_parameter_values(model_parameters);
 
                 auto y_rep = clone.generate_random_values(n, data_seed);
                 if (!y_rep.empty()) result.push_back(std::move(y_rep));
@@ -233,7 +236,24 @@ class PosteriorPredictiveCheck {
     }
 
    private:
-    // C# private `ComputeSummaryFromData(List<double[]>)` (C# 356): quantiles [2.5, 25, 50, 75,
+    // Converts stored posterior coordinates to the public model parameter vector (C# 235).
+    // Expands identified K-1 MixtureModel draws via `try_get_physical_parameters`; throws
+    // `std::runtime_error` (C# InvalidOperationException) on invalid mixture coordinates.
+    static std::vector<double> get_model_parameter_values(
+        const corehydro::models::ModelBase& model, const std::vector<double>& stored_parameters) {
+        const auto* mixture_model = dynamic_cast<const corehydro::models::MixtureModel*>(&model);
+        if (mixture_model == nullptr) return stored_parameters;
+
+        std::vector<double> physical_parameters;
+        if (!mixture_model->try_get_physical_parameters(stored_parameters, physical_parameters)) {
+            throw std::runtime_error(
+                "The stored mixture result does not match the K-1 sampled or full-K public "
+                "parameterization.");
+        }
+        return physical_parameters;
+    }
+
+    // C# private `ComputeSummaryFromData(List<double[]>)` (C# 377): quantiles [2.5, 25, 50, 75,
     // 97.5]% of the mean/SD/min/max statistics across the replicate datasets.
     static PredictiveSummary compute_summary_from_data(
         const std::vector<std::vector<double>>& replicates) {

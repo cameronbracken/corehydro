@@ -1,7 +1,7 @@
 {
   "target": "BayesianAnalysis",
   "kind": "model_estimation",
-  "source": "RMC-BestFit/src/RMC.BestFit/Estimation/BayesianAnalysis.cs @ c2e6192 (ParetoK line 482, ComputeInfluenceDiagnostics line 1876) + Numerics/Sampling/MCMC/Support/{MCMCResults,ParameterResults,ParameterStatistics}.cs (Rhat/ESS/AcceptanceRates/Median/StandardDeviation/LowerCI/UpperCI) -- exact oracle values dumped from the REAL C# BayesianAnalysis (DEMCzs, serial chains via RunAsync(null, false, parallel: false)) via tools/oracle_emitter (Task 9) and reproduced by tools/verify_oracles.py. The construct is bayes_normal.json's verbatim, so the underlying chain is the one that file already pins bit-for-bit; this file pins the DERIVED posterior summary and convergence diagnostics the R/Python fit_bayesian() surface exposes, plus the PSIS-LOO Pareto-k read through ComputeInfluenceDiagnostics (the same wrapper fit_runner.hpp's run_fit_diagnostics reads, so MaxParetoK's NaN guard is shared). TOLERANCES: rhat/ess/posterior_median/posterior_sd/posterior_lower/posterior_upper/pareto_k/max_pareto_k/prior_log_likelihood at the bayes_normal.json Output-derived tier (rel 1e-9); measured agreement is 1e-14..1e-12, four orders inside it. output_length 400 is what keeps them there -- it holds every Output-derived quantity inside the population-sampler pre-amplification window (see the DEMCz/DEMCzs divergence finding in fixtures/README.md). acceptance_rate is an accepted-count/iterations ratio off a bit-identical chain, so it is exact and asserted at rel 1e-12; nobs is an integer (mode 'equal'). The Pareto-k indices asserted are the three of the ten that are NOT at a clip bound (the PSIS smoother clamps to -0.5 and 1.5), so they carry real information; max_pareto_k is at the 1.5 clip and pins the InfluenceDiagnostics reduction itself.",
+  "source": "RMC-BestFit/src/RMC.BestFit/Estimation/BayesianAnalysis.cs @ 0d478ef + Numerics/Sampling/MCMC/Support/{MCMCResults,ParameterResults,ParameterStatistics}.cs -- exact oracle values dumped from the REAL C# BayesianAnalysis (DEMCzs, serial chains via RunAsync(null, false, parallel: false)) via tools/oracle_emitter and reproduced by tools/verify_oracles.py. Re-pinned at BestFit v2.0.1 (0d478ef): PSIS-LOO now follows R loo 2.10.0 / Zhang-Stephens GPD fitting (replacing the old [-0.5, 1.5] clip; degenerate tails now report +inf Pareto-k, shifting pareto_k and max_pareto_k). The construct is bayes_normal.json's verbatim; output_length 400 keeps Output-derived quantities inside the population-sampler pre-amplification window.",
   "datasets": {
     "annual_peaks": [12500, 15300, 9870, 21000, 18400, 11200, 26800, 14100, 19500, 11600]
   },
@@ -40,10 +40,10 @@
         { "method": "posterior_lower", "args": [1], "expected": 3644.0513816224875, "mode": "rel", "tol": 1e-09 },
         { "method": "posterior_upper", "args": [0], "expected": 21252.459055411797, "mode": "rel", "tol": 1e-09 },
         { "method": "posterior_upper", "args": [1], "expected": 15632.880436747007, "mode": "rel", "tol": 1e-09 },
-        { "method": "pareto_k", "args": [2], "expected": -0.4583061355048003, "mode": "rel", "tol": 1e-09 },
-        { "method": "pareto_k", "args": [3], "expected": 0.9141527055398919, "mode": "rel", "tol": 1e-09 },
-        { "method": "pareto_k", "args": [9], "expected": -0.26217197188329333, "mode": "rel", "tol": 1e-09 },
-        { "method": "max_pareto_k", "args": [], "expected": 1.5, "mode": "rel", "tol": 1e-09, "note": "1.5 is the PSIS clip bound in bayesian_analysis.hpp (k = max(-0.5, min(k, 1.5))), not a computed statistic -- this assertion holds whenever ANY observation saturates the clip and is blind to drift in every other k. The pareto_k [2]/[3]/[9] pins above are the non-clipped values and carry the real information." },
+        { "method": "pareto_k", "args": [2], "expected": -0.28230162553044197, "mode": "rel", "tol": 1e-09 },
+        { "method": "pareto_k", "args": [3], "expected": 0.81824489512835363, "mode": "rel", "tol": 1e-09 },
+        { "method": "pareto_k", "args": [9], "expected": -0.070396992810150466, "mode": "rel", "tol": 1e-09 },
+        { "method": "max_pareto_k", "args": [], "expected": "inf", "mode": "equal", "note": "At BestFit v2.0.1 (R loo 2.10.0 / Zhang-Stephens PSIS), a degenerate importance-weight tail produces +inf rather than clipping at 1.5; pareto_k [2]/[3]/[9] above carry the finite GPD-fit values." },
         { "method": "nobs", "args": [], "expected": 10, "mode": "equal" },
         { "method": "prior_log_likelihood", "args": [], "expected": -34.7696459781836, "mode": "rel", "tol": 1e-09 }
       ]

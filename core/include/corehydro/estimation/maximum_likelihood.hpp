@@ -1,10 +1,29 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Estimation/MaximumLikelihood.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Estimation/MaximumLikelihood.cs @ 0d478ef
 //
 // Estimates model parameters via Maximum Likelihood Estimation (MLE): maximizes the data
 // log-likelihood surface exposed by `corehydro::models::ModelBase` using one of the ported
-// optimizers, then computes an adaptive Hessian for uncertainty quantification (covariance,
-// standard errors, sandwich/robust standard errors, observation influence, Cook's distance,
-// AIC/BIC).
+// optimizers, then computes an adaptive bounded Hessian for uncertainty quantification
+// (covariance, standard errors, sandwich/robust standard errors, observation influence,
+// Cook's distance, AIC/BIC) and true profiled likelihoods / confidence intervals.
+//
+// BestFit v2.0.1 updates (@ 0d478ef):
+//   - True profile likelihood in `profile_likelihood()` and `parameter_confidence_intervals()`
+//     via `maximize_profile_data_log_likelihood()` (re-optimizing all non-fixed nuisance
+//     parameters with bounded BFGS + bounded Nelder-Mead with `enable_start_point_probe = true`
+//     fallback; `profile_likelihood()` sweeps outward from the estimate's nearest grid bin and
+//     writes NaN for grid points with no finite nuisance optimum;
+//     `parameter_confidence_intervals()` uses `ProfileLikelihoodWarmStartCache` +
+//     `ProfileLikelihoodIntervalBracketer::find_threshold_crossing` with strict convergence).
+//   - Bounded numerical Hessian in `estimate()` (passes `lower_bounds_`, `upper_bounds_` to
+//     `NumericalDiff::compute_hessian`).
+//   - 1-parameter covariance and sandwich covariance allowed (removed the `< 2` throw).
+//   - Conditional positive-definite regularization with explicit `covariance_status()` /
+//     `covariance_diagnostic()` tracking and `try_get_covariance_matrix()` /
+//     `try_get_sandwich_covariance_matrix()`; `get_covariance_matrix()` and
+//     `get_sandwich_covariance_matrix()` throw `std::runtime_error` on failure instead of
+//     returning a zero matrix.
+//   - `get_observation_influence()` and `get_cooks_distance()` route through
+//     `get_covariance_matrix()`.
 //
 // ADAPTER NOTE (real API vs. brief's assumption): the brief describes holding a single
 // `std::unique_ptr<Optimizer>` and dispatching `optimize->maximize()/status()/
@@ -49,11 +68,10 @@
 // MLSL ctor default is `LocalMethod::BFGS`, so the default must not be relied on).
 //
 // EXCEPTION-TYPE MAPPING for THIS file: C# `ArgumentException`/`InvalidOperationException`
-// (state guards: not-yet-estimated, wrong parameter count, null Hessian) -> `std::invalid_argument`;
+// (state guards: not-yet-estimated, wrong parameter count) -> `std::invalid_argument`; C#
+// `InvalidOperationException` on numerical/covariance/profile failure -> `std::runtime_error`;
 // C# `ArgumentOutOfRangeException` (numeric range guards: bins < 2, alpha outside (0,1),
-// sample size < 1) -> `std::out_of_range`. This mirrors the existing convention elsewhere in
-// the port (e.g. model_base.hpp's `set_parameter_values` uses `std::invalid_argument` for its
-// C# `ArgumentException`).
+// sample size < 1) -> `std::out_of_range`.
 //
 // Debug.WriteLine NOTE: C# logs a message via `Debug.WriteLine` in three places -- Estimate()'s
 // caught Hessian-computation failure, GetCovarianceMatrix()'s "matrix was regularized" notice,
@@ -69,28 +87,36 @@
 // the covariance/correlation matrices below), rather than inventing a separate 2D-array type,
 // for one consistent matrix representation across the whole class.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include "corehydro/estimation/covariance_computation_status.hpp"
 #include "corehydro/estimation/numerical_diff.hpp"
 #include "corehydro/estimation/optimization_method.hpp"
+#include "corehydro/estimation/profile_likelihood_interval_bracketer.hpp"
+#include "corehydro/estimation/profile_likelihood_warm_start_cache.hpp"
 #include "corehydro/estimation/support/optimizer_adapters.hpp"
 #include "corehydro/models/support/model_base.hpp"
 #include "corehydro/numerics/data/goodness_of_fit.hpp"
 #include "corehydro/numerics/distributions/chi_squared.hpp"
+#include "corehydro/numerics/math/linalg/cholesky_decomposition.hpp"
 #include "corehydro/numerics/math/linalg/lu_decomposition.hpp"
 #include "corehydro/numerics/math/linalg/matrix.hpp"
 #include "corehydro/numerics/math/linalg/matrix_regularization.hpp"
 #include "corehydro/numerics/math/optimization/bfgs.hpp"
 #include "corehydro/numerics/math/optimization/differential_evolution.hpp"
 #include "corehydro/numerics/math/optimization/mlsl.hpp"
+#include "corehydro/numerics/math/optimization/nelder_mead.hpp"
 #include "corehydro/numerics/math/optimization/powell.hpp"
 #include "corehydro/numerics/math/optimization/support/local_method.hpp"
 #include "corehydro/numerics/math/optimization/support/optimizer.hpp"
@@ -150,9 +176,19 @@ class MaximumLikelihood {
     void set_compute_hessian(bool value) {
         compute_hessian_ = value;
         if (!value) hessian_.reset();
+        reset_covariance_status();
     }
 
     OptimizationStatus status() const { return status_; }
+
+    // Gets the outcome of the most recent covariance computation.
+    CovarianceComputationStatus covariance_status() const { return covariance_status_; }
+
+    // Gets a diagnostic message for the most recent covariance computation (nullopt when
+    // NotComputed or Available; concise detail for Regularized or Failed).
+    const std::optional<std::string>& covariance_diagnostic() const {
+        return covariance_diagnostic_;
+    }
 
     int number_of_parameters() const { return model_.number_of_parameters(); }
 
@@ -174,11 +210,12 @@ class MaximumLikelihood {
 
     // --- Methods -------------------------------------------------------------------------
 
-    // Estimates the model parameters that maximize the likelihood function (C# 224-268).
+    // Estimates the model parameters that maximize the likelihood function.
     bool estimate() {
         is_estimated_ = false;
         status_ = OptimizationStatus::None;
         total_function_evaluations_ = 0;
+        reset_covariance_status();
         // Reset cached Hessian from any prior successful run so a subsequent failed estimate()
         // doesn't leave get_covariance_matrix() returning stale covariance.
         hessian_.reset();
@@ -192,15 +229,17 @@ class MaximumLikelihood {
                 total_function_evaluations_ = optimizer_->function_evaluations();
 
                 if (compute_hessian_) {
-                    // Compute Hessian with adaptive step sizes (flat-spot detection).
+                    // Bounded steps keep finite differences inside the parameter support,
+                    // matching the posterior Hessian used by MaximumAPosteriori.
                     try {
                         hessian_ = NumericalDiff::compute_hessian(
                             [this](std::vector<double>& p) { return model_.data_log_likelihood(p); },
-                            best_parameter_set_.values, number_of_parameters());
-                    } catch (const std::exception&) {
-                        // C# logs "Hessian computation failed: ..." via Debug.WriteLine; no C++
-                        // logger is wired into this core, so this catch is a silent no-op.
+                            best_parameter_set_.values, number_of_parameters(), lower_bounds_,
+                            upper_bounds_);
+                    } catch (const std::exception& ex) {
                         hessian_.reset();
+                        set_covariance_failure(std::string("Hessian computation failed: ") +
+                                               ex.what());
                     }
                 }
 
@@ -214,114 +253,174 @@ class MaximumLikelihood {
         return false;
     }
 
-    // Clears all estimation results (C# 273-280).
+    // Clears all estimation results.
     void clear_results() {
         is_estimated_ = false;
         status_ = OptimizationStatus::None;
         total_function_evaluations_ = 0;
         best_parameter_set_ = ParameterSet();
         hessian_.reset();
+        reset_covariance_status();
     }
 
-    // Returns the profile likelihood for each model parameter: one Matrix(bins, 2) per
-    // parameter, columns [parameter value, log-likelihood] (C# 289-316).
+    // Returns the true profile likelihood for each model parameter: one Matrix(bins, 2) per
+    // parameter, columns [parameter value, log-likelihood]. Sweeps outward from the nearest
+    // grid point to the estimate, re-optimizing all free nuisance parameters and writing NaN
+    // for any grid point with no finite nuisance optimum.
     std::vector<Matrix> profile_likelihood(int bins = 100) const {
         if (!is_estimated_) throw std::invalid_argument("The model has not been estimated.");
         if (bins < 2) throw std::out_of_range("Number of bins must be at least 2.");
 
-        std::vector<Matrix> result;
-        result.reserve(static_cast<std::size_t>(number_of_parameters()));
+        std::vector<Matrix> profiles;
+        profiles.reserve(static_cast<std::size_t>(number_of_parameters()));
 
-        for (int i = 0; i < number_of_parameters(); ++i) {
-            const auto& parameter = model_.parameters()[static_cast<std::size_t>(i)];
-            auto seq = corehydro::numerics::sampling::Stratify::XValues(
+        for (int parameter_index = 0; parameter_index < number_of_parameters(); ++parameter_index) {
+            const std::size_t sp = static_cast<std::size_t>(parameter_index);
+            const auto& parameter = model_.parameters()[sp];
+            auto sequence = corehydro::numerics::sampling::Stratify::XValues(
                 corehydro::numerics::sampling::StratificationOptions(parameter.lower_bound(),
                                                                      parameter.upper_bound(), bins));
-            std::vector<double> parms = best_parameter_set_.values;
             Matrix profile(bins, 2);
 
-            for (int j = 0; j < bins; ++j) {
-                double midpoint = seq[static_cast<std::size_t>(j)].midpoint();
-                parms[static_cast<std::size_t>(i)] = midpoint;
-                profile(j, 0) = midpoint;
-                profile(j, 1) = model_.data_log_likelihood(parms);
+            int center_index = 0;
+            double best_distance =
+                std::fabs(sequence[0].midpoint() - best_parameter_set_.values[sp]);
+            for (int index = 1; index < bins; ++index) {
+                double distance = std::fabs(sequence[static_cast<std::size_t>(index)].midpoint() -
+                                            best_parameter_set_.values[sp]);
+                if (distance < best_distance) {
+                    best_distance = distance;
+                    center_index = index;
+                }
             }
 
-            result.push_back(std::move(profile));
+            const double center_midpoint =
+                sequence[static_cast<std::size_t>(center_index)].midpoint();
+            auto center_result = try_maximize_profile_grid_point(parameter_index, center_midpoint,
+                                                                 best_parameter_set_.values);
+            profile(center_index, 0) = center_midpoint;
+            profile(center_index, 1) = center_result.has_value()
+                                           ? center_result->log_likelihood
+                                           : std::numeric_limits<double>::quiet_NaN();
+            std::vector<double> center_start =
+                center_result.has_value() ? center_result->parameters : best_parameter_set_.values;
+
+            std::vector<double> lower_start = center_start;
+            for (int grid_index = center_index - 1; grid_index >= 0; --grid_index) {
+                const double midpoint = sequence[static_cast<std::size_t>(grid_index)].midpoint();
+                auto result =
+                    try_maximize_profile_grid_point(parameter_index, midpoint, lower_start);
+                profile(grid_index, 0) = midpoint;
+                profile(grid_index, 1) = result.has_value()
+                                             ? result->log_likelihood
+                                             : std::numeric_limits<double>::quiet_NaN();
+                if (result.has_value()) lower_start = std::move(result->parameters);
+            }
+
+            std::vector<double> upper_start = center_start;
+            for (int grid_index = center_index + 1; grid_index < bins; ++grid_index) {
+                const double midpoint = sequence[static_cast<std::size_t>(grid_index)].midpoint();
+                auto result =
+                    try_maximize_profile_grid_point(parameter_index, midpoint, upper_start);
+                profile(grid_index, 0) = midpoint;
+                profile(grid_index, 1) = result.has_value()
+                                             ? result->log_likelihood
+                                             : std::numeric_limits<double>::quiet_NaN();
+                if (result.has_value()) upper_start = std::move(result->parameters);
+            }
+
+            profiles.push_back(std::move(profile));
         }
 
-        return result;
+        return profiles;
     }
 
-    // Returns parameter confidence intervals from profile likelihood using the chi-squared
-    // threshold: an Nx2 Matrix, columns [lower bound, upper bound] (C# 325-375).
+    // Returns parameter confidence intervals based on true profile likelihood using the
+    // chi-squared threshold: an Nx2 Matrix, columns [lower bound, upper bound].
     Matrix parameter_confidence_intervals(double alpha = 0.1) const {
         if (!is_estimated_) throw std::invalid_argument("The model has not been estimated.");
-        if (alpha <= 0 || alpha >= 1) throw std::out_of_range("Alpha must be between 0 and 1.");
+        if (alpha <= 0.0 || alpha >= 1.0)
+            throw std::out_of_range("Alpha must be between 0 and 1.");
 
         corehydro::numerics::distributions::ChiSquared chi_squared(1);
-        double threshold = -best_parameter_set_.fitness - 0.5 * chi_squared.inverse_cdf(1 - alpha);
-        Matrix cis(number_of_parameters(), 2);
+        const double threshold =
+            maximum_log_likelihood() - 0.5 * chi_squared.inverse_cdf(1.0 - alpha);
+        Matrix confidence_intervals(number_of_parameters(), 2);
 
-        for (int i = 0; i < number_of_parameters(); ++i) {
-            std::size_t si = static_cast<std::size_t>(i);
-            const auto& parameter = model_.parameters()[si];
-            std::vector<double> parms = best_parameter_set_.values;
+        for (int parameter_index = 0; parameter_index < number_of_parameters(); ++parameter_index) {
+            const std::size_t sp = static_cast<std::size_t>(parameter_index);
+            const double lower_bound = model_.parameters()[sp].lower_bound();
+            const double upper_bound = model_.parameters()[sp].upper_bound();
 
-            // Lower limit: check if the lower bound already exceeds the threshold.
-            parms[si] = parameter.lower_bound();
-            double lower_llh = model_.data_log_likelihood(parms);
-            if (lower_llh < threshold) {
-                cis(i, 0) = corehydro::numerics::math::rootfinding::solve(
-                    [&](double x) {
-                        parms[si] = x;
-                        return model_.data_log_likelihood(parms) - threshold;
+            ProfileLikelihoodWarmStartCache lower_starts(best_parameter_set_.values[sp],
+                                                         best_parameter_set_.values);
+            confidence_intervals(parameter_index, 0) =
+                ProfileLikelihoodIntervalBracketer::find_threshold_crossing(
+                    [&](double value) {
+                        return lower_starts.evaluate(
+                            value, [&](const std::vector<double>& starting_parameters) {
+                                ProfileResult result = maximize_profile_data_log_likelihood(
+                                    parameter_index, value, starting_parameters,
+                                    /*require_convergence=*/true);
+                                return ProfileLikelihoodWarmStartCache::EvaluationResult{
+                                    result.log_likelihood - threshold, std::move(result.parameters)};
+                            });
                     },
-                    parameter.lower_bound(), best_parameter_set_.values[si]);
-            } else {
-                cis(i, 0) = parameter.lower_bound();
-            }
+                    best_parameter_set_.values[sp], lower_bound, /*is_lower=*/true);
 
-            // Upper limit: check if the upper bound already exceeds the threshold.
-            parms[si] = parameter.upper_bound();
-            double upper_llh = model_.data_log_likelihood(parms);
-            if (upper_llh < threshold) {
-                cis(i, 1) = corehydro::numerics::math::rootfinding::solve(
-                    [&](double x) {
-                        parms[si] = x;
-                        return model_.data_log_likelihood(parms) - threshold;
+            ProfileLikelihoodWarmStartCache upper_starts(best_parameter_set_.values[sp],
+                                                         best_parameter_set_.values);
+            confidence_intervals(parameter_index, 1) =
+                ProfileLikelihoodIntervalBracketer::find_threshold_crossing(
+                    [&](double value) {
+                        return upper_starts.evaluate(
+                            value, [&](const std::vector<double>& starting_parameters) {
+                                ProfileResult result = maximize_profile_data_log_likelihood(
+                                    parameter_index, value, starting_parameters,
+                                    /*require_convergence=*/true);
+                                return ProfileLikelihoodWarmStartCache::EvaluationResult{
+                                    result.log_likelihood - threshold, std::move(result.parameters)};
+                            });
                     },
-                    best_parameter_set_.values[si], parameter.upper_bound());
-            } else {
-                cis(i, 1) = parameter.upper_bound();
-            }
+                    best_parameter_set_.values[sp], upper_bound, /*is_lower=*/false);
         }
 
-        return cis;
+        return confidence_intervals;
     }
 
-    // Returns the parameter covariance matrix from the inverse of the Fisher Information
-    // Matrix (negative Hessian), regularized to be symmetric positive-definite (C# 382-415).
+    // Returns the parameter covariance matrix computed from the inverse of the Fisher
+    // Information Matrix (negative Hessian). Throws std::runtime_error on failure.
     Matrix get_covariance_matrix() const {
-        if (number_of_parameters() < 2)
-            throw std::invalid_argument("Cannot compute the covariance matrix with fewer than two parameters.");
-        if (!is_estimated_) throw std::invalid_argument("The model has not been estimated.");
-        if (!hessian_.has_value()) throw std::invalid_argument("The Hessian is null. Estimation may have failed.");
+        Matrix covariance(number_of_parameters(), number_of_parameters());
+        if (!try_get_covariance_matrix(covariance)) {
+            throw std::runtime_error(
+                covariance_diagnostic_.value_or("The covariance matrix is unavailable."));
+        }
+        return covariance;
+    }
+
+    // Attempts to compute a finite parameter covariance matrix. Sets covariance_status() and
+    // covariance_diagnostic(); leaves `covariance` as a zero matrix on failure.
+    bool try_get_covariance_matrix(Matrix& covariance) const {
+        covariance = Matrix(number_of_parameters(), number_of_parameters());
+        if (!is_estimated_) return set_covariance_failure("The model has not been estimated.");
+        if (!hessian_.has_value()) {
+            return set_covariance_failure(
+                "The Hessian is unavailable. Estimation or Hessian computation may have failed.");
+        }
 
         try {
             Matrix fisher = (*hessian_) * -1.0;
-            Matrix covariance = fisher.inverse();
-            // C# logs a "matrix regularized" notice via Debug.WriteLine when regularization
-            // changes the matrix; no C++ logger is wired in, so that trace is dropped (the
-            // regularization itself is still performed).
-            return corehydro::numerics::math::linalg::MatrixRegularization::make_symmetric_positive_definite(
-                covariance);
-        } catch (const std::exception&) {
-            return Matrix(number_of_parameters(), number_of_parameters());
+            Matrix candidate = fisher.inverse();
+            return try_regularize_and_validate_covariance(
+                candidate, "Maximum-likelihood covariance", covariance);
+        } catch (const std::exception& ex) {
+            return set_covariance_failure(
+                std::string("Maximum-likelihood covariance computation failed: ") + ex.what());
         }
     }
 
-    // Returns standard errors from the diagonal of the covariance matrix (C# 422-433).
+    // Returns standard errors from the diagonal of the covariance matrix.
     std::vector<double> get_standard_errors() const {
         Matrix covariance = get_covariance_matrix();
         std::vector<double> standard_errors(static_cast<std::size_t>(number_of_parameters()));
@@ -330,7 +429,7 @@ class MaximumLikelihood {
         return standard_errors;
     }
 
-    // Returns the correlation matrix from the covariance matrix (C# 440-455).
+    // Returns the correlation matrix from the covariance matrix.
     Matrix get_correlation_matrix() const {
         Matrix covariance = get_covariance_matrix();
         Matrix correlation(number_of_parameters(), number_of_parameters());
@@ -343,26 +442,42 @@ class MaximumLikelihood {
         return correlation;
     }
 
-    // Returns the sandwich (robust) covariance matrix Var = H^-1 J H^-1 (C# 480-510).
+    // Returns the sandwich (robust) covariance matrix Var = H^-1 J H^-1. Throws
+    // std::runtime_error on failure.
     Matrix get_sandwich_covariance_matrix() const {
-        if (number_of_parameters() < 2)
-            throw std::invalid_argument("Cannot compute the covariance matrix with fewer than two parameters.");
-        if (!is_estimated_) throw std::invalid_argument("The model has not been estimated.");
-        if (!hessian_.has_value()) throw std::invalid_argument("The Hessian is null. Estimation may have failed.");
+        Matrix covariance(number_of_parameters(), number_of_parameters());
+        if (!try_get_sandwich_covariance_matrix(covariance)) {
+            throw std::runtime_error(
+                covariance_diagnostic_.value_or("The sandwich covariance matrix is unavailable."));
+        }
+        return covariance;
+    }
+
+    // Attempts to compute the robust sandwich covariance matrix. Updates covariance_status()
+    // and covariance_diagnostic(); leaves `covariance` as a zero matrix on failure.
+    bool try_get_sandwich_covariance_matrix(Matrix& covariance) const {
+        covariance = Matrix(number_of_parameters(), number_of_parameters());
+        if (!is_estimated_) return set_covariance_failure("The model has not been estimated.");
+        if (!hessian_.has_value()) {
+            return set_covariance_failure(
+                "The Hessian is unavailable. Estimation or Hessian computation may have failed.");
+        }
 
         try {
             Matrix fisher = (*hessian_) * -1.0;
             Matrix fisher_inverse = fisher.inverse();
             Matrix meat = compute_meat_matrix(best_parameter_set_.values);
-            Matrix sandwich = fisher_inverse * meat * fisher_inverse;
-            return corehydro::numerics::math::linalg::MatrixRegularization::make_symmetric_positive_definite(
-                sandwich);
-        } catch (const std::exception&) {
-            return Matrix(number_of_parameters(), number_of_parameters());
+            Matrix candidate = fisher_inverse * meat * fisher_inverse;
+            return try_regularize_and_validate_covariance(
+                candidate, "Maximum-likelihood sandwich covariance", covariance);
+        } catch (const std::exception& ex) {
+            return set_covariance_failure(
+                std::string("Maximum-likelihood sandwich covariance computation failed: ") +
+                ex.what());
         }
     }
 
-    // Returns robust (sandwich) standard errors (C# 520-531).
+    // Returns robust (sandwich) standard errors.
     std::vector<double> get_robust_standard_errors() const {
         Matrix sandwich = get_sandwich_covariance_matrix();
         std::vector<double> robust_se(static_cast<std::size_t>(number_of_parameters()));
@@ -372,7 +487,7 @@ class MaximumLikelihood {
     }
 
     // Returns pointwise observation influence (DFBETAS-like): Nx(NumberOfParameters) Matrix,
-    // influence[i,j] = (H^-1 g_i)_j / SE_j, using the data-only Hessian (C# 608-655).
+    // influence[i,j] = (H^-1 g_i)_j / SE_j, routed through get_covariance_matrix().
     Matrix get_observation_influence() const {
         if (!is_estimated_) throw std::invalid_argument("The model has not been estimated.");
 
@@ -380,19 +495,14 @@ class MaximumLikelihood {
         int n = static_cast<int>(pointwise_ll.size());
         auto gradients = compute_pointwise_gradients(best_parameter_set_.values, n);
 
-        if (!hessian_.has_value()) return Matrix(n, number_of_parameters());
-        Matrix fisher = (*hessian_) * -1.0;
-        std::optional<Matrix> fisher_inverse_opt;
-        try {
-            fisher_inverse_opt = fisher.inverse();
-        } catch (const std::exception&) {
-            // C# logs "Fisher matrix inversion failed" via Debug.WriteLine; silent no-op here.
-            return Matrix(n, number_of_parameters());
-        }
-        const Matrix& fisher_inverse = *fisher_inverse_opt;
+        // Use the validated covariance path so numerical failure is explicit.
+        Matrix fisher_inverse = get_covariance_matrix();
 
         Matrix influence(n, number_of_parameters());
-        std::vector<double> se = get_standard_errors();
+        std::vector<double> se(static_cast<std::size_t>(number_of_parameters()));
+        for (int index = 0; index < number_of_parameters(); ++index) {
+            se[static_cast<std::size_t>(index)] = std::sqrt(fisher_inverse(index, index));
+        }
 
         for (int i = 0; i < n; ++i) {
             for (int j = 0; j < number_of_parameters(); ++j) {
@@ -407,8 +517,8 @@ class MaximumLikelihood {
         return influence;
     }
 
-    // Returns Cook's distance-like measure D_i = g_i^T H^-1 g_i / p per observation, using the
-    // data-only Hessian (C# 657-729).
+    // Returns Cook's distance-like measure D_i = g_i^T H^-1 g_i / p per observation, routed
+    // through get_covariance_matrix().
     std::vector<double> get_cooks_distance() const {
         if (!is_estimated_) throw std::invalid_argument("The model has not been estimated.");
 
@@ -416,16 +526,8 @@ class MaximumLikelihood {
         int n = static_cast<int>(pointwise_ll.size());
         auto gradients = compute_pointwise_gradients(best_parameter_set_.values, n);
 
-        if (!hessian_.has_value()) return std::vector<double>(static_cast<std::size_t>(n), 0.0);
-        Matrix fisher = (*hessian_) * -1.0;
-        std::optional<Matrix> fisher_inverse_opt;
-        try {
-            fisher_inverse_opt = fisher.inverse();
-        } catch (const std::exception&) {
-            // C# logs "Fisher matrix inversion failed" via Debug.WriteLine; silent no-op here.
-            return std::vector<double>(static_cast<std::size_t>(n), 0.0);
-        }
-        const Matrix& fisher_inverse = *fisher_inverse_opt;
+        // Use the validated covariance path so numerical failure is explicit.
+        Matrix fisher_inverse = get_covariance_matrix();
 
         std::vector<double> cooks_d(static_cast<std::size_t>(n));
         for (int i = 0; i < n; ++i) {
@@ -458,6 +560,11 @@ class MaximumLikelihood {
     }
 
    private:
+    struct ProfileResult {
+        double log_likelihood;
+        std::vector<double> parameters;
+    };
+
     corehydro::models::ModelBase& model_;
     OptimizationMethod method_;
     std::unique_ptr<Optimizer> optimizer_;
@@ -465,12 +572,237 @@ class MaximumLikelihood {
     bool compute_hessian_ = true;
     std::optional<Matrix> hessian_;
     OptimizationStatus status_ = OptimizationStatus::None;
+    mutable CovarianceComputationStatus covariance_status_ =
+        CovarianceComputationStatus::NotComputed;
+    mutable std::optional<std::string> covariance_diagnostic_;
     std::vector<double> initial_values_;
     std::vector<double> lower_bounds_;
     std::vector<double> upper_bounds_;
     bool is_estimated_ = false;
     ParameterSet best_parameter_set_;
     int total_function_evaluations_ = 0;
+
+    // Maximizes the profiled data log-likelihood at one grid point, accepting any finite
+    // nuisance optimum.
+    std::optional<ProfileResult> try_maximize_profile_grid_point(
+        int parameter_index, double fixed_value,
+        const std::vector<double>& starting_parameters) const {
+        try {
+            return maximize_profile_data_log_likelihood(parameter_index, fixed_value,
+                                                        starting_parameters,
+                                                        /*require_convergence=*/false);
+        } catch (const std::runtime_error&) {
+            return std::nullopt;
+        }
+    }
+
+    // Maximizes the data log-likelihood over all free nuisance parameters while fixing one
+    // parameter. Uses bounded BFGS with a deterministic bounded Nelder-Mead fallback
+    // (`enable_start_point_probe = true`). Fixed model parameters remain fixed.
+    ProfileResult maximize_profile_data_log_likelihood(
+        int parameter_index, double fixed_value, const std::vector<double>& starting_parameters,
+        bool require_convergence = true) const {
+        std::vector<double> full_start = starting_parameters;
+        full_start[static_cast<std::size_t>(parameter_index)] = fixed_value;
+
+        std::vector<int> nuisance_indices;
+        for (int index = 0; index < number_of_parameters(); ++index) {
+            if (index != parameter_index &&
+                !model_.parameters()[static_cast<std::size_t>(index)].is_fixed()) {
+                nuisance_indices.push_back(index);
+            }
+        }
+
+        if (nuisance_indices.empty()) {
+            double log_likelihood = model_.data_log_likelihood(full_start);
+            return ProfileResult{log_likelihood, std::move(full_start)};
+        }
+
+        std::vector<double> reduced_start;
+        std::vector<double> reduced_lower;
+        std::vector<double> reduced_upper;
+        reduced_start.reserve(nuisance_indices.size());
+        reduced_lower.reserve(nuisance_indices.size());
+        reduced_upper.reserve(nuisance_indices.size());
+        for (int idx : nuisance_indices) {
+            const std::size_t si = static_cast<std::size_t>(idx);
+            reduced_start.push_back(full_start[si]);
+            reduced_lower.push_back(model_.parameters()[si].lower_bound());
+            reduced_upper.push_back(model_.parameters()[si].upper_bound());
+        }
+
+        auto objective = [this, &full_start, &nuisance_indices](
+                             std::vector<double>& nuisance_values) -> double {
+            std::vector<double> full_parameters = full_start;
+            for (std::size_t idx = 0; idx < nuisance_indices.size(); ++idx) {
+                full_parameters[static_cast<std::size_t>(nuisance_indices[idx])] =
+                    nuisance_values[idx];
+            }
+            return model_.data_log_likelihood(full_parameters);
+        };
+
+        std::optional<ProfileResult> fallback;
+
+        try {
+            corehydro::numerics::math::optimization::BFGS bfgs(
+                objective, static_cast<int>(nuisance_indices.size()), reduced_start, reduced_lower,
+                reduced_upper);
+            bfgs.report_failure = false;
+            bfgs.record_traces = false;
+            bfgs.compute_hessian = false;
+            bfgs.maximize();
+
+            ProfileResult bfgs_result{};
+            if (try_create_profile_result(bfgs.best_parameter_set().values, nuisance_indices,
+                                          full_start, objective, bfgs_result)) {
+                if (bfgs.status() == OptimizationStatus::Success) return bfgs_result;
+                if (!require_convergence) fallback = std::move(bfgs_result);
+            }
+        } catch (const std::exception&) {
+            // BFGS failed; proceed to Nelder-Mead fallback.
+        }
+
+        try {
+            corehydro::numerics::math::optimization::NelderMead nelder_mead(
+                objective, static_cast<int>(nuisance_indices.size()), reduced_start, reduced_lower,
+                reduced_upper);
+            nelder_mead.enable_start_point_probe = true;
+            nelder_mead.maximize();
+
+            ProfileResult nm_result{};
+            if (try_create_profile_result(nelder_mead.best_parameters(), nuisance_indices,
+                                          full_start, objective, nm_result)) {
+                if (nelder_mead.status() == OptimizationStatus::Success) return nm_result;
+                if (!require_convergence &&
+                    (!fallback.has_value() ||
+                     nm_result.log_likelihood > fallback->log_likelihood)) {
+                    fallback = std::move(nm_result);
+                }
+            }
+        } catch (const std::exception&) {
+            // Nelder-Mead failed.
+        }
+
+        if (fallback.has_value()) return *fallback;
+
+        throw std::runtime_error("Unable to profile parameter " + std::to_string(parameter_index) +
+                                 ": nuisance-parameter optimization failed.");
+    }
+
+    // Converts finite nuisance optimizer values into a full profiled parameter vector.
+    static bool try_create_profile_result(
+        const std::vector<double>& nuisance_values, const std::vector<int>& nuisance_indices,
+        const std::vector<double>& full_start,
+        const std::function<double(std::vector<double>&)>& objective, ProfileResult& result) {
+        if (nuisance_values.size() != nuisance_indices.size()) return false;
+        for (double value : nuisance_values) {
+            if (!std::isfinite(value)) return false;
+        }
+
+        std::vector<double> eval_values = nuisance_values;
+        double log_likelihood = objective(eval_values);
+        if (!std::isfinite(log_likelihood)) return false;
+
+        std::vector<double> full_parameters = full_start;
+        for (std::size_t idx = 0; idx < nuisance_indices.size(); ++idx) {
+            full_parameters[static_cast<std::size_t>(nuisance_indices[idx])] = nuisance_values[idx];
+        }
+
+        result = ProfileResult{log_likelihood, std::move(full_parameters)};
+        return true;
+    }
+
+    // Regularizes and validates a covariance candidate while recording its status.
+    bool try_regularize_and_validate_covariance(const Matrix& candidate, const std::string& context,
+                                                Matrix& covariance) const {
+        covariance = Matrix(number_of_parameters(), number_of_parameters());
+        if (matrix_is_usable_covariance(candidate) &&
+            matrix_is_symmetric_positive_definite(candidate)) {
+            covariance = candidate;
+            covariance_status_ = CovarianceComputationStatus::Available;
+            covariance_diagnostic_.reset();
+            return true;
+        }
+
+        Matrix regularized =
+            corehydro::numerics::math::linalg::MatrixRegularization::make_symmetric_positive_definite(
+                candidate);
+        if (!matrix_is_usable_covariance(regularized)) {
+            return set_covariance_failure(
+                context + " is non-finite or has a non-positive diagonal variance.");
+        }
+
+        const double max_abs_delta = maximum_absolute_difference(candidate, regularized);
+        covariance = std::move(regularized);
+        covariance_status_ = CovarianceComputationStatus::Regularized;
+        char delta_buf[32];
+        std::snprintf(delta_buf, sizeof(delta_buf), "%.6G", max_abs_delta);
+        covariance_diagnostic_ = context +
+                                 " was regularized to positive definiteness (maximum absolute "
+                                 "adjustment " +
+                                 std::string(delta_buf) + ").";
+        return true;
+    }
+
+    bool set_covariance_failure(const std::string& diagnostic) const {
+        covariance_status_ = CovarianceComputationStatus::Failed;
+        covariance_diagnostic_ = diagnostic;
+        return false;
+    }
+
+    void reset_covariance_status() const {
+        covariance_status_ = CovarianceComputationStatus::NotComputed;
+        covariance_diagnostic_.reset();
+    }
+
+    static bool matrix_is_usable_covariance(const Matrix& matrix) {
+        if (matrix.number_of_rows() == 0 || matrix.number_of_rows() != matrix.number_of_columns()) {
+            return false;
+        }
+        for (int row = 0; row < matrix.number_of_rows(); ++row) {
+            for (int column = 0; column < matrix.number_of_columns(); ++column) {
+                if (!std::isfinite(matrix(row, column))) return false;
+            }
+            if (matrix(row, row) <= 0.0) return false;
+        }
+        return true;
+    }
+
+    static bool matrix_is_symmetric_positive_definite(const Matrix& matrix) {
+        double scale = 0.0;
+        for (int row = 0; row < matrix.number_of_rows(); ++row) {
+            for (int column = 0; column < matrix.number_of_columns(); ++column) {
+                scale = std::max(scale, std::fabs(matrix(row, column)));
+            }
+        }
+
+        const double symmetry_tolerance = 1e-10 * std::max(scale, 1e-12);
+        for (int row = 0; row < matrix.number_of_rows(); ++row) {
+            for (int column = row + 1; column < matrix.number_of_columns(); ++column) {
+                if (std::fabs(matrix(row, column) - matrix(column, row)) > symmetry_tolerance) {
+                    return false;
+                }
+            }
+        }
+
+        try {
+            corehydro::numerics::math::linalg::CholeskyDecomposition chol(matrix);
+            (void)chol;
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
+    static double maximum_absolute_difference(const Matrix& left, const Matrix& right) {
+        double maximum = 0.0;
+        for (int row = 0; row < left.number_of_rows(); ++row) {
+            for (int column = 0; column < left.number_of_columns(); ++column) {
+                maximum = std::max(maximum, std::fabs(left(row, column) - right(row, column)));
+            }
+        }
+        return maximum;
+    }
 
     // Builds the optimizer for the selected method (C# 176-218). See this file's header
     // ADAPTER NOTE and UN-GATED note.

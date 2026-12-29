@@ -3062,10 +3062,10 @@ static double dispatch_estimation(EstimationCase& ec, const std::string& m, cons
     if (m == "aic") return f.aic;
     if (m == "bic") {
         // `n` is a SAMPLE SIZE supplied by the assertion, not an index, so this stays live.
-        // MaximumLikelihood::get_bic(n) (maximum_likelihood.hpp:448-453) IS this call --
-        // GoodnessOfFit::bic(n, number_of_parameters(), maximum_log_likelihood()) -- evaluated
-        // off the runner's FitResult rather than re-derived.
-        return corehydro::numerics::data::GoodnessOfFit::bic(a[0].get<int>(), n, f.log_likelihood);
+        // At BestFit v2.0.1 both MaximumLikelihood::get_bic(n) and MaximumAPosteriori::get_bic(n)
+        // evaluate GoodnessOfFit::bic(n, number_of_parameters(), data_log_likelihood).
+        return corehydro::numerics::data::GoodnessOfFit::bic(a[0].get<int>(), n,
+                                                             f.data_log_likelihood);
     }
     throw std::runtime_error("unknown model_estimation fixture method: " + m);
 }

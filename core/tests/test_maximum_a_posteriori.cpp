@@ -25,23 +25,39 @@
 //   - NO sandwich/robust methods exist on this class (MAP has no analogue -- see the brief).
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
+#include "corehydro/estimation/covariance_computation_status.hpp"
 #include "corehydro/estimation/maximum_a_posteriori.hpp"
 #include "corehydro/estimation/optimization_method.hpp"
+#include "corehydro/models/support/model_base.hpp"
 #include "corehydro/models/univariate_distribution/univariate_distribution_model.hpp"
 #include "corehydro/numerics/data/goodness_of_fit.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
+#include "corehydro/numerics/distributions/chi_squared.hpp"
+#include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/distributions/uniform.hpp"
 #include "corehydro/numerics/math/linalg/cholesky_decomposition.hpp"
+#include "corehydro/numerics/tools.hpp"
 #include "check.hpp"
 
+using corehydro::estimation::CovarianceComputationStatus;
 using corehydro::estimation::MaximumAPosteriori;
 using corehydro::estimation::OptimizationMethod;
+using corehydro::models::DataComponent;
+using corehydro::models::ModelBase;
 using corehydro::models::UnivariateDistributionModel;
+using corehydro::models::ValidationResult;
 using corehydro::numerics::data::GoodnessOfFit;
+using corehydro::numerics::distributions::ChiSquared;
+using corehydro::numerics::distributions::Normal;
+using corehydro::numerics::distributions::Uniform;
 using corehydro::numerics::distributions::UnivariateDistributionType;
 using corehydro::numerics::math::linalg::CholeskyDecomposition;
+using corehydro::numerics::math::linalg::Matrix;
 
 namespace {
 
@@ -116,14 +132,19 @@ void test_covariance_matrix_is_symmetric_and_positive_definite() {
     for (double se : standard_errors) CHECK_TRUE(se > 0.0);
 }
 
+// BestFit v2.0.1: MAP get_aic() and get_bic() evaluate model.data_log_likelihood(best)
+// rather than model.log_likelihood(best) so prior densities/constants never enter AIC/BIC.
 void test_aic_and_bic_match_goodness_of_fit() {
     UnivariateDistributionModel model(UnivariateDistributionType::Normal, sample_data());
     MaximumAPosteriori map(model, OptimizationMethod::NelderMead);
     CHECK_TRUE(map.estimate());
 
-    double mll = map.maximum_log_likelihood();
-    CHECK_NEAR(map.get_aic(), GoodnessOfFit::aic(2, mll), 1e-12);
-    CHECK_NEAR(map.get_bic(10), GoodnessOfFit::bic(10, 2, mll), 1e-12);
+    std::vector<double> best = map.best_parameter_set().values;
+    double data_ll = model.data_log_likelihood(best);
+    double post_ll = map.maximum_log_likelihood();
+    CHECK_NEAR(map.get_aic(), GoodnessOfFit::aic(2, data_ll), 1e-12);
+    CHECK_NEAR(map.get_bic(10), GoodnessOfFit::bic(10, 2, data_ll), 1e-12);
+    CHECK_TRUE(std::fabs(map.get_aic() - GoodnessOfFit::aic(2, post_ll)) > 1.0);
 }
 
 void test_parameter_confidence_intervals_bracket_the_estimate() {
@@ -319,6 +340,338 @@ void test_set_optimizer_method_and_clear_results_reset_state() {
     CHECK_TRUE(map.is_estimated());
 }
 
+// ======================================================================================
+// BestFit v2.0.1 tests: explicit initial values constructor, true profiled posterior,
+// 1-param MAP covariance, bounded posterior Hessian, covariance status/diagnostic,
+// explicit covariance failures, and Moore-Penrose initialization covariance fallback.
+// ======================================================================================
+
+class SupportRestrictedQuadraticMapModel : public ModelBase {
+   public:
+    SupportRestrictedQuadraticMapModel(double rho, double lower_bound, double upper_bound,
+                                       std::vector<double> start, double support_cutoff)
+        : rho_(rho), support_cutoff_(support_cutoff) {
+        parameters_.emplace_back("Test", "theta0", start[0], lower_bound, upper_bound,
+                                 std::make_unique<Uniform>(lower_bound, upper_bound));
+        parameters_.emplace_back("Test", "theta1", start[1], lower_bound, upper_bound,
+                                 std::make_unique<Uniform>(lower_bound, upper_bound));
+    }
+
+    double data_log_likelihood(std::vector<double>& p) const override {
+        if (p.size() != 2 || !std::isfinite(p[0]) || !std::isfinite(p[1])) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        if (p[0] < support_cutoff_) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        const double denom = 1.0 - rho_ * rho_;
+        return -0.5 * (p[0] * p[0] - 2.0 * rho_ * p[0] * p[1] + p[1] * p[1]) / denom;
+    }
+
+    std::vector<double> pointwise_data_log_likelihood(const std::vector<double>& p) const override {
+        std::vector<double> copy = p;
+        return {data_log_likelihood(copy)};
+    }
+
+    std::vector<DataComponent> pointwise_data_log_likelihood_components(
+        const std::vector<double>&) const override {
+        return {};
+    }
+
+    void set_default_parameters() override {}
+    ValidationResult validate() const override { return {}; }
+
+   private:
+    double rho_;
+    double support_cutoff_;
+};
+
+// 1-parameter conjugate Normal-Normal model:
+//   data ~ Normal(mu, sigma=2), prior mu ~ Normal(0, tau=2)
+// Exact posterior precision = n / sigma^2 + 1 / tau^2.
+class OneParamConjugateNormalMapModel : public ModelBase {
+   public:
+    OneParamConjugateNormalMapModel(std::vector<double> data, double sigma, double prior_mean,
+                                    double prior_sd, double lower, double upper, double init,
+                                    bool reject_outside_bounds = false)
+        : data_(std::move(data)),
+          sigma_(sigma),
+          lower_(lower),
+          upper_(upper),
+          reject_outside_bounds_(reject_outside_bounds) {
+        parameters_.emplace_back("Normal", "mu", init, lower, upper,
+                                 std::make_unique<Normal>(prior_mean, prior_sd));
+    }
+
+    double data_log_likelihood(std::vector<double>& p) const override {
+        if (p.size() != 1 || !std::isfinite(p[0])) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        if (reject_outside_bounds_ && (p[0] < lower_ || p[0] > upper_)) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        const double inv_var = 1.0 / (sigma_ * sigma_);
+        const double norm_const = -0.5 * std::log(2.0 * corehydro::numerics::kPi * sigma_ * sigma_);
+        double sum = 0.0;
+        for (double x : data_) {
+            const double d = x - p[0];
+            sum += norm_const - 0.5 * d * d * inv_var;
+        }
+        return sum;
+    }
+
+    std::vector<double> pointwise_data_log_likelihood(const std::vector<double>& p) const override {
+        const double inv_var = 1.0 / (sigma_ * sigma_);
+        const double norm_const = -0.5 * std::log(2.0 * corehydro::numerics::kPi * sigma_ * sigma_);
+        std::vector<double> out;
+        out.reserve(data_.size());
+        for (double x : data_) {
+            const double d = x - p[0];
+            out.push_back(norm_const - 0.5 * d * d * inv_var);
+        }
+        return out;
+    }
+
+    std::vector<DataComponent> pointwise_data_log_likelihood_components(
+        const std::vector<double>&) const override {
+        return {};
+    }
+
+    void set_default_parameters() override {}
+    ValidationResult validate() const override { return {}; }
+
+   private:
+    std::vector<double> data_;
+    double sigma_;
+    double lower_;
+    double upper_;
+    bool reject_outside_bounds_;
+};
+
+// 2-parameter model whose posterior Hessian has rank `active_rank` (0 or 1 of 2):
+//   active_rank == 1: L(t0, t1) = -0.5 * t0^2 (flat in t1)
+//   active_rank == 0: L(t0, t1) = 0.0         (completely flat)
+class RankDeficientPosteriorModel : public ModelBase {
+   public:
+    explicit RankDeficientPosteriorModel(int active_rank) : active_rank_(active_rank) {
+        parameters_.emplace_back("Test", "theta0", 0.5, -5.0, 5.0,
+                                 std::make_unique<Uniform>(-5.0, 5.0));
+        parameters_.emplace_back("Test", "theta1", 0.25, -5.0, 5.0,
+                                 std::make_unique<Uniform>(-5.0, 5.0));
+    }
+
+    double data_log_likelihood(std::vector<double>& p) const override {
+        if (p.size() != 2 || !std::isfinite(p[0]) || !std::isfinite(p[1])) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        return active_rank_ == 1 ? -0.5 * p[0] * p[0] : 0.0;
+    }
+
+    std::vector<double> pointwise_data_log_likelihood(const std::vector<double>& p) const override {
+        std::vector<double> copy = p;
+        return {data_log_likelihood(copy)};
+    }
+
+    std::vector<DataComponent> pointwise_data_log_likelihood_components(
+        const std::vector<double>&) const override {
+        return {};
+    }
+
+    void set_default_parameters() override {}
+    ValidationResult validate() const override { return {}; }
+
+   private:
+    int active_rank_;
+};
+
+void test_explicit_initial_values_constructor_and_validation() {
+    UnivariateDistributionModel model(UnivariateDistributionType::Normal, sample_data());
+    const double original_p0 = model.parameters()[0].value();
+    const double original_p1 = model.parameters()[1].value();
+
+    std::vector<double> custom_start{15000.0, 4500.0};
+    MaximumAPosteriori map(model, OptimizationMethod::BFGS, custom_start);
+
+    // Explicit start is stored on the estimator without mutating the model parameters.
+    CHECK_NEAR(map.initial_values()[0], 15000.0, 1e-12);
+    CHECK_NEAR(map.initial_values()[1], 4500.0, 1e-12);
+    CHECK_NEAR(model.parameters()[0].value(), original_p0, 1e-12);
+    CHECK_NEAR(model.parameters()[1].value(), original_p1, 1e-12);
+    CHECK_TRUE(map.estimate());
+    CHECK_NEAR(map.best_parameter_set().values[0], 16027.0, 1e-2);
+
+    // Validation guards: wrong length, out-of-bounds, and non-finite initial values throw.
+    CHECK_THROWS(MaximumAPosteriori(model, OptimizationMethod::BFGS, std::vector<double>{15000.0}));
+    CHECK_THROWS(MaximumAPosteriori(
+        model, OptimizationMethod::BFGS,
+        std::vector<double>{model.parameters()[0].upper_bound() + 10.0, 4500.0}));
+    CHECK_THROWS(MaximumAPosteriori(
+        model, OptimizationMethod::BFGS,
+        std::vector<double>{std::numeric_limits<double>::quiet_NaN(), 4500.0}));
+    CHECK_THROWS(MaximumAPosteriori(
+        model, OptimizationMethod::BFGS,
+        std::vector<double>{std::numeric_limits<double>::infinity(), 4500.0}));
+}
+
+void test_true_profiled_posterior_and_supported_grid_points() {
+    const double rho = 0.5;
+    const double lower = -4.0;
+    const double upper = 4.0;
+    const double cutoff = -1.0;
+    const int bins = 16;
+    const double log_prior_const = -2.0 * std::log(upper - lower);
+
+    SupportRestrictedQuadraticMapModel model(rho, lower, upper, {0.5, 0.5}, cutoff);
+    MaximumAPosteriori map(model, OptimizationMethod::BFGS);
+    map.set_compute_hessian(false);
+    map.set_report_failure(true);
+    CHECK_TRUE(map.estimate());
+
+    auto profiles = map.profile_likelihood(bins);
+    const Matrix& actual = profiles[0];
+    int supported_count = 0;
+    int unsupported_nan_count = 0;
+    for (int idx = 0; idx < bins; ++idx) {
+        const double expected_x = lower + ((idx + 0.5) * (upper - lower) / bins);
+        CHECK_NEAR(actual(idx, 0), expected_x, 1e-12);
+        if (actual(idx, 0) < cutoff) {
+            CHECK_TRUE(std::isnan(actual(idx, 1)));
+            ++unsupported_nan_count;
+        } else {
+            const double expected_profile =
+                (-0.5 * actual(idx, 0) * actual(idx, 0)) + log_prior_const;
+            CHECK_NEAR(actual(idx, 1), expected_profile, 1e-6);
+            ++supported_count;
+        }
+    }
+    CHECK_EQ(supported_count, 10);
+    CHECK_EQ(unsupported_nan_count, 6);
+
+    // Profiled posterior confidence intervals match sqrt(chi2_1(1 - alpha)), and respect is_fixed.
+    const double alpha = 0.1;
+    const double expected_half_width = std::sqrt(ChiSquared(1).inverse_cdf(1.0 - alpha));
+    SupportRestrictedQuadraticMapModel full_model(rho, -10.0, 10.0, {0.5, 0.5}, -100.0);
+    MaximumAPosteriori full_map(full_model, OptimizationMethod::BFGS);
+    CHECK_TRUE(full_map.estimate());
+    Matrix cis = full_map.parameter_confidence_intervals(alpha);
+    CHECK_NEAR(cis(0, 0), -expected_half_width, 1e-4);
+    CHECK_NEAR(cis(0, 1), expected_half_width, 1e-4);
+
+    SupportRestrictedQuadraticMapModel fixed_model(rho, -10.0, 10.0, {0.5, 0.0}, -100.0);
+    fixed_model.parameters()[1].set_is_fixed(true);
+    MaximumAPosteriori fixed_map(fixed_model, OptimizationMethod::BFGS);
+    CHECK_TRUE(fixed_map.estimate());
+    Matrix fixed_cis = fixed_map.parameter_confidence_intervals(alpha);
+    const double slice_half_width =
+        std::sqrt((1.0 - rho * rho) * ChiSquared(1).inverse_cdf(1.0 - alpha));
+    CHECK_NEAR(fixed_cis(0, 0), -slice_half_width, 1e-4);
+    CHECK_NEAR(fixed_cis(0, 1), slice_half_width, 1e-4);
+}
+
+void test_one_parameter_map_covariance_and_bounded_hessian() {
+    // Conjugate Normal(mu, sigma=2) with prior Normal(0, tau=2), n=5, mean=10:
+    // Posterior precision = 5/4 + 1/4 = 1.5 -> Var_post = 2/3, mode = (5*10/4) / 1.5 = 25/3.
+    std::vector<double> data{8.0, 9.0, 10.0, 11.0, 12.0};
+    OneParamConjugateNormalMapModel model(data, 2.0, 0.0, 2.0, -20.0, 20.0, 5.0);
+    MaximumAPosteriori map(model, OptimizationMethod::BFGS);
+
+    CHECK_TRUE(map.covariance_status() == CovarianceComputationStatus::NotComputed);
+    CHECK_TRUE(map.estimate());
+    CHECK_NEAR(map.best_parameter_set().values[0], 25.0 / 3.0, 1e-5);
+
+    Matrix cov(1, 1);
+    CHECK_TRUE(map.try_get_covariance_matrix(cov));
+    CHECK_TRUE(map.covariance_status() == CovarianceComputationStatus::Available);
+    CHECK_TRUE(!map.covariance_diagnostic().has_value());
+    CHECK_NEAR(cov(0, 0), 2.0 / 3.0, 1e-5);
+    CHECK_NEAR(map.get_standard_errors()[0], std::sqrt(2.0 / 3.0), 1e-5);
+    CHECK_NEAR(map.get_correlation_matrix()(0, 0), 1.0, 1e-12);
+
+    Matrix infl = map.get_observation_influence();
+    CHECK_EQ(infl.number_of_rows(), 5);
+    CHECK_EQ(infl.number_of_columns(), 1);
+    auto cooks = map.get_cooks_distance();
+    CHECK_EQ(static_cast<int>(cooks.size()), 5);
+
+    // Bounded posterior Hessian near lower bound with -inf outside [lower, upper].
+    OneParamConjugateNormalMapModel bound_model({0.0005, 0.0005, 0.0005, 0.0005}, 1.0, 0.0, 10.0,
+                                                0.0, 10.0, 1.0, /*reject_outside_bounds=*/true);
+    MaximumAPosteriori bound_map(bound_model, OptimizationMethod::BFGS);
+    CHECK_TRUE(bound_map.estimate());
+    Matrix bound_cov(1, 1);
+    CHECK_TRUE(bound_map.try_get_covariance_matrix(bound_cov));
+    CHECK_TRUE(std::isfinite(bound_cov(0, 0)) && bound_cov(0, 0) > 0.0);
+}
+
+void test_rank_deficient_covariance_and_moore_penrose_initialization_fallback() {
+    // 1. Rank-1 posterior information (H = [[-1, 0], [0, 0]]):
+    //    Public covariance MUST fail and throw; initialization covariance MUST succeed via
+    //    regularized Moore-Penrose SVD without changing public CovarianceStatus from Failed.
+    RankDeficientPosteriorModel rank1_model(1);
+    MaximumAPosteriori rank1_map(rank1_model, OptimizationMethod::BFGS);
+    CHECK_TRUE(rank1_map.estimate());
+
+    Matrix cov(2, 2);
+    CHECK_TRUE(!rank1_map.try_get_covariance_matrix(cov));
+    CHECK_TRUE(rank1_map.covariance_status() == CovarianceComputationStatus::Failed);
+    CHECK_TRUE(rank1_map.covariance_diagnostic().has_value());
+    for (int r = 0; r < 2; ++r)
+        for (int c = 0; c < 2; ++c) CHECK_EQ(cov(r, c), 0.0);
+    CHECK_THROWS(rank1_map.get_covariance_matrix());
+    CHECK_THROWS(rank1_map.get_observation_influence());
+    CHECK_THROWS(rank1_map.get_cooks_distance());
+
+    Matrix init_cov(2, 2);
+    std::string init_diag;
+    CHECK_TRUE(rank1_map.try_get_initialization_covariance_matrix(init_cov, init_diag));
+    CHECK_TRUE(rank1_map.covariance_status() == CovarianceComputationStatus::Failed);
+    CHECK_TRUE(init_diag.find("rank deficient (1 of 2)") != std::string::npos);
+    CHECK_NEAR(init_cov(0, 0), 1.0, 1e-4);
+    CHECK_TRUE(init_cov(1, 1) > 0.0);
+    CHECK_NEAR(init_cov(0, 1), init_cov(1, 0), 1e-12);
+    CholeskyDecomposition chol1(init_cov);
+    CHECK_TRUE(chol1.is_positive_definite());
+
+    // 2. Rank-0 (zero) posterior information: Moore-Penrose fallback still produces SPD init cov.
+    RankDeficientPosteriorModel rank0_model(0);
+    MaximumAPosteriori rank0_map(rank0_model, OptimizationMethod::BFGS);
+    CHECK_TRUE(rank0_map.estimate());
+
+    Matrix init_cov0(2, 2);
+    std::string init_diag0;
+    CHECK_TRUE(rank0_map.try_get_initialization_covariance_matrix(init_cov0, init_diag0));
+    CHECK_TRUE(rank0_map.covariance_status() == CovarianceComputationStatus::Failed);
+    CHECK_TRUE(init_diag0.find("rank deficient (0 of 2)") != std::string::npos);
+    CHECK_TRUE(init_cov0(0, 0) > 0.0 && init_cov0(1, 1) > 0.0);
+    CHECK_NEAR(init_cov0(0, 1), init_cov0(1, 0), 1e-12);
+    CholeskyDecomposition chol0(init_cov0);
+    CHECK_TRUE(chol0.is_positive_definite());
+
+    // 3. Unestimated / no-Hessian -> initialization covariance returns false with zero matrix.
+    rank0_map.clear_results();
+    CHECK_TRUE(rank0_map.covariance_status() == CovarianceComputationStatus::NotComputed);
+    CHECK_TRUE(!rank0_map.covariance_diagnostic().has_value());
+    Matrix unest_cov(2, 2);
+    std::string unest_diag;
+    CHECK_TRUE(!rank0_map.try_get_initialization_covariance_matrix(unest_cov, unest_diag));
+    CHECK_TRUE(!unest_diag.empty());
+    CHECK_EQ(unest_cov(0, 0), 0.0);
+    CHECK_EQ(unest_cov(1, 1), 0.0);
+
+    // 4. Well-conditioned MAP -> initialization covariance returns exact public covariance.
+    UnivariateDistributionModel well_model(UnivariateDistributionType::Normal, sample_data());
+    MaximumAPosteriori well_map(well_model, OptimizationMethod::BFGS);
+    CHECK_TRUE(well_map.estimate());
+    Matrix well_init_cov(2, 2);
+    std::string well_init_diag;
+    CHECK_TRUE(well_map.try_get_initialization_covariance_matrix(well_init_cov, well_init_diag));
+    CHECK_TRUE(well_map.covariance_status() == CovarianceComputationStatus::Available);
+    CHECK_TRUE(well_init_diag.empty());
+    Matrix well_pub_cov = well_map.get_covariance_matrix();
+    for (int r = 0; r < 2; ++r)
+        for (int c = 0; c < 2; ++c) CHECK_NEAR(well_init_cov(r, c), well_pub_cov(r, c), 1e-12);
+}
+
 }  // namespace
 
 int main() {
@@ -335,6 +688,12 @@ int main() {
     test_observation_influence_shape_and_finiteness();
     test_cooks_distance_shape_and_nonnegative();
     test_set_optimizer_method_and_clear_results_reset_state();
+
+    // BestFit v2.0.1 tests.
+    test_explicit_initial_values_constructor_and_validation();
+    test_true_profiled_posterior_and_supported_grid_points();
+    test_one_parameter_map_covariance_and_bounded_hessian();
+    test_rank_deficient_covariance_and_moore_penrose_initialization_fallback();
 
     return chtest::summary("maximum_a_posteriori");
 }

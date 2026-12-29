@@ -118,10 +118,8 @@ static void test_hessian_can_be_disabled() {
 }
 
 static void test_single_parameter_covariance_is_nan_not_zero() {
-    // fill_common's n < 2 guard: C# GetCovarianceMatrix throws below two parameters, so the
-    // honest report is NaN, NOT the silent zeros the fixture glue used to return. See
-    // OneParamExponentialModel's header note for why this drives fill_common directly instead
-    // of going through run_fit's JSON model spec.
+    // At BestFit v2.0.1, MaximumLikelihood::get_covariance_matrix() supports 1-parameter models
+    // (removing the old n < 2 throw); fill_common populates the finite 1x1 covariance/SE/corr.
     OneParamExponentialModel model(kPeaks);
     corehydro::estimation::MaximumLikelihood e(model,
                                                corehydro::estimation::OptimizationMethod::Brent);
@@ -133,9 +131,9 @@ static void test_single_parameter_covariance_is_nan_not_zero() {
     support::fill_common(r, e, model, /*want_hessian=*/true);
     CHECK_TRUE(r.parameters.size() == 1);
     CHECK_TRUE(r.covariance.size() == 1);
-    CHECK_TRUE(std::isnan(r.covariance[0]));
-    CHECK_TRUE(std::isnan(r.standard_errors[0]));
-    CHECK_TRUE(std::isnan(r.correlation[0]));
+    CHECK_TRUE(std::isfinite(r.covariance[0]) && r.covariance[0] > 0.0);
+    CHECK_NEAR(r.standard_errors[0], std::sqrt(r.covariance[0]), 1e-12);
+    CHECK_NEAR(r.correlation[0], 1.0, 1e-12);
 }
 
 static void test_map_reports_status() {

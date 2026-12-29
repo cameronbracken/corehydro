@@ -32,6 +32,8 @@
 #include "corehydro/diagnostics/predictive_check_results.hpp"
 #include "corehydro/diagnostics/predictive_summary.hpp"
 #include "corehydro/diagnostics/prior_predictive_check.hpp"
+#include "corehydro/models/data_frame/data_frame.hpp"
+#include "corehydro/models/univariate_distribution/mixture_model.hpp"
 #include "corehydro/models/univariate_distribution/univariate_distribution_model.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
 #include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
@@ -41,6 +43,9 @@ using corehydro::diagnostics::PosteriorPredictiveCheck;
 using corehydro::diagnostics::PredictiveCheckResults;
 using corehydro::diagnostics::PredictiveSummary;
 using corehydro::diagnostics::PriorPredictiveCheck;
+using corehydro::models::DataFrame;
+using corehydro::models::ExactSeries;
+using corehydro::models::MixtureModel;
 using corehydro::models::UnivariateDistributionModel;
 using corehydro::numerics::distributions::UnivariateDistributionType;
 using ParameterSet = corehydro::numerics::math::optimization::ParameterSet;
@@ -613,6 +618,86 @@ void test_prior_number_of_draws_set_to_one_does_not_throw() {
     CHECK_EQ(check.number_of_draws(), 1);
 }
 
+// --- BestFit v2.0.1: K-1 MixtureModel PPC + PriorPredictiveCheck fitness sign --------------
+
+void test_post_mixture_k_minus_1_draws_expand_and_simulate() {
+    std::vector<double> observed{10.0, 11.2, 9.8, 12.1, 10.5, 29.0, 30.4, 28.7, 31.2, 29.8};
+    DataFrame df;
+    df.set_exact_series(ExactSeries(observed));
+    MixtureModel model(std::move(df),
+                       std::vector<UnivariateDistributionType>{UnivariateDistributionType::Normal,
+                                                               UnivariateDistributionType::Normal});
+    CHECK_EQ(model.number_of_parameters(), 6);
+
+    // K-1 stored posterior draws: [w1, mu1, sd1, mu2, sd2] (length 5).
+    std::vector<ParameterSet> k_minus_1_samples;
+    for (int i = 0; i < 20; ++i) {
+        double d = 0.005 * static_cast<double>(i);
+        k_minus_1_samples.emplace_back(
+            std::vector<double>{0.45 + d, 10.5 + 0.1 * i, 1.2 + 0.02 * i, 29.5 + 0.1 * i,
+                                1.4 + 0.02 * i},
+            0.0);
+    }
+
+    PosteriorPredictiveCheck<MixtureModel> check_a(model, k_minus_1_samples, observed);
+    PosteriorPredictiveCheck<MixtureModel> check_b(model, k_minus_1_samples, observed);
+    check_a.set_seed(42);
+    check_b.set_seed(42);
+
+    auto reps_a = check_a.generate_replicates(15);
+    auto reps_b = check_b.generate_replicates(15);
+    CHECK_EQ(static_cast<int>(reps_a.size()), 15);
+    CHECK_EQ(static_cast<int>(reps_b.size()), 15);
+    for (std::size_t i = 0; i < reps_a.size(); ++i) {
+        CHECK_EQ(static_cast<int>(reps_a[i].size()), static_cast<int>(observed.size()));
+        CHECK_TRUE(reps_a[i] == reps_b[i]);
+        for (double v : reps_a[i]) CHECK_TRUE(std::isfinite(v));
+    }
+
+    auto common = check_a.compute_common_p_values(20);
+    CHECK_EQ(common.number_of_replicates, 20);
+    CHECK_TRUE(common.mean_p_value >= 0.0 && common.mean_p_value <= 1.0);
+    CHECK_TRUE(common.sd_p_value >= 0.0 && common.sd_p_value <= 1.0);
+    CHECK_TRUE(common.skewness_p_value >= 0.0 && common.skewness_p_value <= 1.0);
+    CHECK_TRUE(common.min_p_value >= 0.0 && common.min_p_value <= 1.0);
+    CHECK_TRUE(common.max_p_value >= 0.0 && common.max_p_value <= 1.0);
+
+    auto summary = check_a.compute_summary(15);
+    CHECK_EQ(summary.number_of_valid_draws, 15);
+    CHECK_EQ(static_cast<int>(summary.mean_quantiles.size()), 5);
+
+    // Legacy full-K (length 6) draws still work too.
+    std::vector<ParameterSet> full_k_samples;
+    full_k_samples.emplace_back(std::vector<double>{0.5, 0.5, 10.7, 1.2, 29.8, 1.4}, 0.0);
+    PosteriorPredictiveCheck<MixtureModel> check_full(model, full_k_samples, observed);
+    check_full.set_seed(9);
+    auto full_reps = check_full.generate_replicates(5);
+    CHECK_EQ(static_cast<int>(full_reps.size()), 5);
+
+    // Infeasible K-1 draws (w1 = 1.5 -> negative derived weight) are silently skipped.
+    std::vector<ParameterSet> bad_samples;
+    bad_samples.emplace_back(std::vector<double>{1.5, 10.7, 1.2, 29.8, 1.4}, 0.0);
+    PosteriorPredictiveCheck<MixtureModel> check_bad(model, bad_samples, observed);
+    auto bad_reps = check_bad.generate_replicates(5);
+    CHECK_EQ(static_cast<int>(bad_reps.size()), 0);
+    double bad_p = check_bad.compute_p_value(
+        [](const std::vector<double>& d) { return d.empty() ? 0.0 : d[0]; }, 5);
+    CHECK_TRUE(std::isnan(bad_p));
+}
+
+void test_prior_sample_from_priors_fitness_is_negative_prior_log_likelihood() {
+    auto model = make_normal_model();
+    PriorPredictiveCheck<UnivariateDistributionModel> check(model);
+    check.set_number_of_draws(10);
+    check.set_seed(77);
+    auto samples = check.sample_from_priors();
+    CHECK_EQ(static_cast<int>(samples.size()), 10);
+    for (auto s : samples) {
+        double expected = -model.prior_log_likelihood(s.values);
+        CHECK_NEAR(s.fitness, expected, 1e-12);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -680,6 +765,10 @@ int main() {
     test_prior_compute_summary_quantile_arrays_have_five_entries();
     test_prior_model_returns_same_instance();
     test_prior_number_of_draws_set_to_one_does_not_throw();
+
+    // BestFit v2.0.1 additions
+    test_post_mixture_k_minus_1_draws_expand_and_simulate();
+    test_prior_sample_from_priors_fitness_is_negative_prior_log_likelihood();
 
     return chtest::summary("predictive_checks");
 }
