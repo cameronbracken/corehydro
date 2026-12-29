@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Optimization/Constrained/AugmentedLagrange.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Constrained/AugmentedLagrange.cs @ f97fb00
 //
 // The Augmented Lagrange constrained optimization method: the constrained problem is replaced
 // by a series of unconstrained problems solved by an INNER optimizer, whose objective is the
@@ -135,6 +135,35 @@ class AugmentedLagrange : public Optimizer {
         bool min_feasible = false;
         bool cancel = false;
 
+        // The result is the best feasible iterate, or the least-violating one when none is
+        // feasible. Evaluate alone would keep any lower objective value, feasible or not.
+        bool has_best_feasible = false, has_least_violating = false;
+        std::vector<double> best_feasible, least_violating;
+        double best_feasible_fitness = std::numeric_limits<double>::infinity();
+        double least_violating_fitness = std::numeric_limits<double>::quiet_NaN();
+        double least_violation = std::numeric_limits<double>::infinity();
+        auto track = [&](const std::vector<double>& values, double fitness, double violation,
+                         bool is_feasible) {
+            if (is_feasible && (!has_best_feasible || fitness < best_feasible_fitness)) {
+                best_feasible = values;
+                best_feasible_fitness = fitness;
+                has_best_feasible = true;
+            }
+            if (!has_least_violating || violation < least_violation) {
+                least_violating = values;
+                least_violating_fitness = fitness;
+                least_violation = violation;
+                has_least_violating = true;
+            }
+        };
+        auto finish = [&]() {
+            if (has_best_feasible) {
+                best_parameter_set_ = ParameterSet(best_feasible, best_feasible_fitness);
+            } else if (has_least_violating) {
+                best_parameter_set_ = ParameterSet(least_violating, least_violating_fitness);
+            }
+        };
+
         optimizer_->minimize();
         auto current_values = optimizer_->best_parameter_set().values;
 
@@ -185,6 +214,7 @@ class AugmentedLagrange : public Optimizer {
                 }
             }
 
+            track(current_values, current_fitness, penalty, feasible);
             min_fitness = current_fitness;
             min_penalty = penalty;
             min_feasible = feasible;
@@ -208,7 +238,10 @@ class AugmentedLagrange : public Optimizer {
             optimizer_->minimize();
             current_values = optimizer_->best_parameter_set().values;
             current_fitness = evaluate(current_values, cancel);
-            if (cancel) return;
+            if (cancel) {
+                finish();
+                return;
+            }
 
             ICM = 0;
             penalty = 0;
@@ -253,6 +286,8 @@ class AugmentedLagrange : public Optimizer {
                         break;
                 }
             }
+            track(current_values, current_fitness, penalty, feasible);
+
             // Update rho
             if (ICM > kAugmentedLagrangeTau * prev_ICM) {
                 rho_ *= kAugmentedLagrangeGam;
@@ -263,6 +298,7 @@ class AugmentedLagrange : public Optimizer {
             bool b = !min_feasible && penalty < min_penalty;
             if ((feasible && a) || b) {
                 if (feasible && check_convergence(min_fitness, current_fitness)) {
+                    finish();
                     update_status(OptimizationStatus::Success);
                     return;
                 }
@@ -273,6 +309,7 @@ class AugmentedLagrange : public Optimizer {
                 min_feasible = feasible;
 
             } else if (ICM == 0) {
+                finish();
                 update_status(OptimizationStatus::Success);
                 return;
             }
@@ -280,7 +317,8 @@ class AugmentedLagrange : public Optimizer {
             iterations_ += 1;
         }
 
-        // If we made it to here, the maximum iterations were reached.
+        // Reaching this point means the maximum iterations were reached.
+        finish();
         update_status(OptimizationStatus::MaximumIterationsReached);
     }
 
@@ -303,17 +341,24 @@ class AugmentedLagrange : public Optimizer {
                     lambda_idx++;
                     break;
 
-                case ConstraintType::LesserThanOrEqualTo:
+                // Powell-Hestenes-Rockafellar term rho/2 max(0, c + mu/rho)^2 (Birgin and
+                // Martinez 2014), continuous at the boundary and keeping the multiplier's pull
+                // on the feasible side.
+                case ConstraintType::LesserThanOrEqualTo: {
                     c = actual - constraints_[i]->value();
-                    if (c > 0) phi += rho2 * std::pow(c + mu_[mu_idx] / rho_, 2.0);
+                    double t_mu = std::max(0.0, c + mu_[mu_idx] / rho_);
+                    phi += rho2 * t_mu * t_mu;
                     mu_idx++;
                     break;
+                }
 
-                case ConstraintType::GreaterThanOrEqualTo:
+                case ConstraintType::GreaterThanOrEqualTo: {
                     c = constraints_[i]->value() - actual;
-                    if (c > 0) phi += rho2 * std::pow(c + nu_[nu_idx] / rho_, 2.0);
+                    double t_nu = std::max(0.0, c + nu_[nu_idx] / rho_);
+                    phi += rho2 * t_nu * t_nu;
                     nu_idx++;
                     break;
+                }
             }
         }
 

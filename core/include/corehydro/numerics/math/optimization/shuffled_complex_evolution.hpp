@@ -1,9 +1,18 @@
-// ported from: Numerics/Mathematics/Optimization/Global/ShuffledComplexEvolution.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Global/ShuffledComplexEvolution.cs @ f97fb00
 //
-// The Shuffled Complex Evolution (SCE-UA) global optimizer of Duan et al. (1992): a population
-// is partitioned into complexes, each complex is evolved independently by the competitive
-// complex evolution (CCE) sub-algorithm (reflection / contraction / mutation on a randomly drawn
-// sub-complex), and the whole population is then reshuffled and reranked. No gradient needed.
+// The Shuffled Complex Evolution (SCE-UA) global optimizer of Duan et al. (1992/1994): a
+// population is partitioned into complexes, each complex is evolved independently by the
+// competitive complex evolution (CCE) sub-algorithm (reflection / contraction / mutation on a
+// randomly drawn sub-complex of q distinct parents), and the whole population is then reshuffled
+// and reranked. No gradient needed.
+//
+// v2.3.0 sync (@ f97fb00):
+// - Fixes all three bugs in `evolve_complex` per Duan et al. (1994):
+//   1. Draws `q = min(D + 1, beta)` DISTINCT parents from `Acomplex` via a `chosen[]` redraw loop.
+//   2. Deep-copies `p` when replacing `B.back().parameter_set` (retiring the pre-v2.3.0
+//      `values_alias_p` / `sync_alias` workaround for C#'s old scratch-array aliasing bug).
+//   3. Unconditionally writes every sub-complex member `B[k]` back into `Acomplex[B[k].index]`.
+// - Adds `polish` (default `false`) and `polish_method` (default `NelderMead`).
 //
 // Transcription hazards:
 //
@@ -36,26 +45,6 @@
 // 3. `Array.FindIndex(cdf, p => rnd <= p)` returns -1 when the draw exceeds every cumulative
 //    probability (reachable, since the trapezoidal CDF's last entry is 1 only up to rounding);
 //    C# then falls back to `cdf.Length - 1`. Kept.
-//
-// 4. UPSTREAM ARRAY ALIASING, DELIBERATELY REPRODUCED. C# `new ParameterSet(double[] values,
-//    double fitness)` stores the array REFERENCE -- it does not clone (Optimizer.Evaluate clones,
-//    ParameterSet's constructor does not; see ParameterSet.cs). EvolveComplex reuses ONE scratch
-//    array `p` for the reflection / contraction / mutation point across the whole beta loop and
-//    assigns `B.Last().ParameterSet = new ParameterSet(p, fitness)`, so from that moment the
-//    sub-complex entry's Values IS the scratch array: a later write to `p` silently rewrites that
-//    entry's position while leaving its Fitness stale. This is observable whenever `alpha > 1`
-//    (i.e. after the first converging outer iteration), because only then does a second alpha pass
-//    read a `B` entry that a previous pass aliased -- most visibly in Contraction, which then
-//    contracts toward the previous REFLECTION point rather than toward the worst point.
-//    `std::vector<double>` has value semantics and cannot alias, so this port tracks the aliasing
-//    explicitly: `PointFitness::values_alias_p` (a port-only bookkeeping flag with no C#
-//    counterpart) marks every entry whose Values array C# would have pointed at `p`, and
-//    `sync_alias(...)` copies `p` back into all of them immediately after each of the three
-//    writers (Reflection / Contraction / SmallestHypercube). Syncing AFTER the whole write loop --
-//    rather than element by element -- is exactly equivalent: each of those loops reads index `i`
-//    of the aliased entry before writing index `i` of `p`, and never reads an index it has
-//    already written, so the values C# observes mid-loop are precisely the pre-write ones.
-//    Do NOT "fix" this by cloning; it changes the search path and therefore the oracle.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -63,7 +52,9 @@
 #include <utility>
 #include <vector>
 
+#include "corehydro/numerics/math/optimization/support/local_method.hpp"
 #include "corehydro/numerics/math/optimization/support/optimizer.hpp"
+#include "corehydro/numerics/math/optimization/support/optimizer_polish.hpp"
 #include "corehydro/numerics/sampling/latin_hypercube.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
 
@@ -97,6 +88,13 @@ class ShuffledComplexEvolution : public Optimizer {
     // An array of upper bounds (inclusive) of the interval containing the optimal point.
     const std::vector<double>& upper_bounds() const { return upper_bounds_; }
 
+    // Determines whether the best point is refined by a local search when the global search ends.
+    // Default = false.
+    bool polish = false;
+
+    // The local method used to polish: BFGS, NelderMead, or Powell. Default = NelderMead.
+    LocalMethod polish_method = LocalMethod::NelderMead;
+
     // The pseudo random number generator (PRNG) seed.
     int prng_seed = 12345;
 
@@ -123,6 +121,7 @@ class ShuffledComplexEvolution : public Optimizer {
         if (tolerance_steps < 1)
             throw ArgumentException("The number of tolerance steps must be greater than 0.");
 
+        if (polish) validate_polish_method(polish_method);
         int D = number_of_parameters_;
         bool cancel = false;
         int population_size = complexes * cce_iterations;
@@ -206,6 +205,7 @@ class ShuffledComplexEvolution : public Optimizer {
                 old_fit = new_fit;
 
                 if (converge >= tolerance_steps) {
+                    if (polish && !polish_best_parameter_set(polish_method)) return;
                     update_status(OptimizationStatus::Success);
                     return;
                 }
@@ -218,7 +218,8 @@ class ShuffledComplexEvolution : public Optimizer {
             iterations_ += 1;
         }
 
-        // If we made it to here, the maximum iterations were reached.
+        // Reaching this point means the maximum iterations were reached.
+        if (polish && !polish_best_parameter_set(polish_method)) return;
         update_status(OptimizationStatus::MaximumIterationsReached);
     }
 
@@ -227,11 +228,6 @@ class ShuffledComplexEvolution : public Optimizer {
     struct PointFitness {
         ParameterSet parameter_set;
         int index = 0;
-
-        // PORT-ONLY (no C# counterpart): true when C# would have this entry's `Values` array
-        // pointing at EvolveComplex's scratch array `p` -- see transcription hazard 4. Never set
-        // by clone(), because C# `Clone()` deep-copies the array and so breaks the alias.
-        bool values_alias_p = false;
 
         // Creates a deep copy of this PointFitness instance.
         PointFitness clone() const {
@@ -250,42 +246,38 @@ class ShuffledComplexEvolution : public Optimizer {
         return x.index < y.index;
     }
 
-    // Copies the scratch point `p` into every sub-complex entry whose C# `Values` array would BE
-    // `p` -- the explicit stand-in for the upstream aliasing (transcription hazard 4).
-    static void sync_alias(std::vector<PointFitness>& B, const std::vector<double>& p) {
-        for (auto& point : B)
-            if (point.values_alias_p) point.parameter_set.values = p;
-    }
-
     // Evolve complex according to the competitive complex evolution (CCE) algorithm.
-    //   alpha:    The worst point in the complex is reflected or contracted to seek an
-    //             improvement alpha times.
-    //   Acomplex: The complex to evolve.
-    //   cdf:      The trapezoidal cumulative probability for points in complex.
-    //   prng:     The prng.
-    //   cancel:   By ref. Determines if the solver should be canceled.
     void evolve_complex(int alpha, std::vector<PointFitness>& Acomplex, const std::vector<double>& cdf,
                         sampling::MersenneTwister& prng, bool& cancel) {
         int beta = static_cast<int>(Acomplex.size());
-        int q = number_of_parameters_ + 1;
+        // The sub-complex holds q distinct members of the complex (Duan et al. 1994).
+        int q = std::min(number_of_parameters_ + 1, beta);
+        std::vector<bool> chosen(static_cast<std::size_t>(beta), false);
         std::vector<double> g(static_cast<std::size_t>(number_of_parameters_));  // centroid g
         std::vector<double> p(static_cast<std::size_t>(number_of_parameters_));
         double fitness;
 
         // The Beta loop. Allow sub-complex to evolve beta times.
         for (int i = 0; i < beta; ++i) {
-            // Select parents by randomly choosing q distinct points from A complex
+            // Select parents by randomly choosing q distinct points from A complex with the
+            // trapezoidal probabilities, redrawing any point already chosen.
             std::vector<PointFitness> B;
+            B.reserve(static_cast<std::size_t>(q));
+            std::fill(chosen.begin(), chosen.end(), false);
             for (int j = 1; j <= q; ++j) {
-                double rnd = prng.next_double();
                 int rndi = -1;
-                for (std::size_t k = 0; k < cdf.size(); ++k) {
-                    if (rnd <= cdf[k]) {
-                        rndi = static_cast<int>(k);
-                        break;
+                do {
+                    double rnd = prng.next_double();
+                    rndi = -1;
+                    for (std::size_t k = 0; k < cdf.size(); ++k) {
+                        if (rnd <= cdf[k]) {
+                            rndi = static_cast<int>(k);
+                            break;
+                        }
                     }
-                }
-                if (rndi == -1) rndi = static_cast<int>(cdf.size()) - 1;
+                    if (rndi == -1) rndi = static_cast<int>(cdf.size()) - 1;
+                } while (chosen[static_cast<std::size_t>(rndi)]);
+                chosen[static_cast<std::size_t>(rndi)] = true;
 
                 B.push_back(Acomplex[static_cast<std::size_t>(rndi)].clone());
                 B.back().index = rndi;
@@ -294,25 +286,19 @@ class ShuffledComplexEvolution : public Optimizer {
             // Alpha loop. The worst point in the complex is reflected or contracted to seek an
             // improvement alpha times.
             for (int j = 0; j < alpha; ++j) {
-                // Rank the B points in terms of fitness (i.e., order of increasing function value.
+                // Rank the B points in terms of fitness (order of increasing function value).
                 std::sort(B.begin(), B.end(), compare_point_fitness);
 
                 // Find centroid g excluding worst point and compute reflection of worst point
                 // about centroid r = 2g - u(worst)
                 reflection(B, g, p);
-                sync_alias(B, p);
 
                 // Check if r is feasible
                 if (is_feasible(p) == true) {
-                    // The parameter set is feasible, so evaluate it.
                     fitness = evaluate(p, cancel);
                     if (cancel) return;
                 } else {
-                    // The parameters were infeasible, so perform mutation
-                    // Compute the smallest hypercube enclosing A complex and randomly sample a
-                    // point within it.
                     smallest_hypercube(Acomplex, prng, p);
-                    sync_alias(B, p);
                     fitness = evaluate(p, cancel);
                     if (cancel) return;
                 }
@@ -320,42 +306,32 @@ class ShuffledComplexEvolution : public Optimizer {
                 // Now, either replace worst point with better point
                 if (fitness < B.back().parameter_set.fitness) {
                     B.back().parameter_set = ParameterSet(p, fitness);
-                    B.back().values_alias_p = true;
                 } else {
                     // Or contract to midpoint between centroid and worst point
                     contraction(B, g, p);
-                    sync_alias(B, p);
                     fitness = evaluate(p, cancel);
                     if (cancel) return;
 
                     // If better than worst point replace worst point
                     if (fitness < B.back().parameter_set.fitness) {
                         B.back().parameter_set = ParameterSet(p, fitness);
-                        B.back().values_alias_p = true;
                     } else {
                         // Otherwise perform mutation
-                        // Compute the smallest hypercube enclosing A complex and randomly sample
-                        // a point within it.
                         smallest_hypercube(Acomplex, prng, p);
-                        sync_alias(B, p);
                         fitness = evaluate(p, cancel);
                         if (cancel) return;
                         // Replace worst point with new point regardless of its value
                         B.back().parameter_set = ParameterSet(p, fitness);
-                        B.back().values_alias_p = true;
                     }
                 }
             }
 
-            // Replace B into A according to L And sort A in order of increasing function value
-            for (std::size_t j = 0; j < Acomplex.size(); ++j) {
-                for (int k = 0; k < q; ++k) {
-                    if (B[static_cast<std::size_t>(k)].index == static_cast<int>(j) &&
-                        B[static_cast<std::size_t>(k)].parameter_set.fitness <
-                            Acomplex[j].parameter_set.fitness) {
-                        Acomplex[j].parameter_set = B[static_cast<std::size_t>(k)].parameter_set.clone();
-                    }
-                }
+            // Replace B into A at the positions L it was drawn from, unconditionally, so that a
+            // mutation replaces the worst point whatever its value (Duan et al. 1994), and sort A
+            // in order of increasing function value.
+            for (int k = 0; k < q; ++k) {
+                Acomplex[static_cast<std::size_t>(B[static_cast<std::size_t>(k)].index)]
+                    .parameter_set = B[static_cast<std::size_t>(k)].parameter_set.clone();
             }
 
             std::sort(Acomplex.begin(), Acomplex.end(), compare_point_fitness);

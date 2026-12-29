@@ -146,6 +146,10 @@ set(BF_TESTS
   test_numerics_v230_linalg
   test_numerics_v230_calculus_fourier
   test_numerics_v230_dynamic_pareto
+  test_numerics_v230_data_stats
+  test_numerics_v230_timeseries_paired
+  test_numerics_v230_optimizers
+  test_numerics_v230_new_optimizers
 )
 
 # Sobol test takes the direction-number file as its sole argument.
@@ -205,6 +209,10 @@ target_compile_definitions(test_integration_random PRIVATE
 # methods get written. The flag is inert on baseline x86-64 (no fma to contract into) and MSVC needs
 # none (/fp:precise does not contract), exactly as for fixture_callback_catalog.cpp below.
 target_compile_options(test_global_optimizers PRIVATE
+  $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
+target_compile_options(test_numerics_v230_optimizers PRIVATE
+  $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
+target_compile_options(test_numerics_v230_new_optimizers PRIVATE
   $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
 
 # Generic fixture-driven runner: reads the canonical fixtures/ shared by all languages. It is two

@@ -1,5 +1,5 @@
-// ported from: Numerics/Mathematics/Optimization/Local/NelderMead.cs @ 7e8e8d1
-//             + Numerics/Mathematics/Optimization/Support/Optimizer.cs (base behavior)
+// ported from: Numerics/Mathematics/Optimization/Local/NelderMead.cs @ f97fb00
+//             + Numerics/Mathematics/Optimization/Support/Optimizer.cs @ f97fb00 (base behavior)
 //
 // Nelder-Mead downhill simplex (Sprott 1991 / Press et al.). The Optimizer-base
 // best-tracking, bound repair, convergence test, and minimize/maximize sign handling
@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <vector>
 
 #include "corehydro/numerics/math/optimization/support/optimization_status.hpp"
@@ -85,6 +86,8 @@ class NelderMead {
     // matching the C# base's Evaluate() (`values.Clone()` after `ObjectiveFunction(values)`).
     double evaluate(std::vector<double>& values) {
         double fitness = function_scale_ * objective_(values);
+        // Mirror Optimizer::record_evaluation (@ f97fb00): rank NaN as +Infinity (worst fitness).
+        if (std::isnan(fitness)) fitness = std::numeric_limits<double>::infinity();
         if (!has_best_ || fitness <= best_fitness_) {
             best_values_ = values;
             best_fitness_ = fitness;

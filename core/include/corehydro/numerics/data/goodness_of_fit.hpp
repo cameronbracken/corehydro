@@ -1,4 +1,12 @@
-// ported from: Numerics/Data/Statistics/GoodnessOfFit.cs @ 7e8e8d1
+// ported from: Numerics/Data/Statistics/GoodnessOfFit.cs @ f97fb00
+//
+// v2.3.0 sync (@ f97fb00):
+//   - Sign flip in pbias(): 100.0 * sum(observed - modeled) / sum(observed) (Moriasi et al. 2007).
+//   - kolmogorov_smirnov() and anderson_darling() accept `bool data_is_sorted = false` and sort
+//     a copy by default (preserving 2-arg calls).
+//   - Added column_kolmogorov_smirnov_uniform() and column_anderson_darling_uniform()
+//     (flat row-major and 2D vector overloads).
+//   - pearson() uses Chan-Golub-LeVeque corrected two-pass sums matching Correlation::pearson.
 //
 // Goodness-of-fit measures for evaluating model performance.
 // Includes information criteria (AIC, BIC), error metrics (RMSE, MAE, MSE),
@@ -14,12 +22,15 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
+#include "corehydro/numerics/distributions/uniform.hpp"
 
 namespace corehydro::numerics::data {
 
@@ -42,7 +53,7 @@ struct Histogram {
     int number_of_bins;
     std::vector<HistBin> bins;
 
-    // Rice Rule constructor — mirrors Histogram(IList<double> data)
+    // Rice Rule constructor -- mirrors Histogram(IList<double> data)
     explicit Histogram(const std::vector<double>& data) {
         int n = static_cast<int>(data.size());
         // Rice Rule: ceil(2 * n^(1/3)) + 1
@@ -374,14 +385,14 @@ class GoodnessOfFit {
     // Bias Metrics
     // -----------------------------------------------------------------------
 
-    /// Percent Bias: 100 * sum(M-O) / sum(O)
+    /// Percent Bias (Moriasi et al. 2007): 100 * sum(O - M) / sum(O)
     static double pbias(const std::vector<double>& observed, const std::vector<double>& modeled) {
         if (observed.size() != modeled.size())
             throw std::invalid_argument(
                 "The number of observed values must equal the number of modeled values.");
         double sum_diff = 0.0, sum_obs = 0.0;
         for (std::size_t i = 0; i < observed.size(); ++i) {
-            sum_diff += modeled[i] - observed[i];
+            sum_diff += observed[i] - modeled[i];
             sum_obs += observed[i];
         }
         return 100.0 * sum_diff / sum_obs;
@@ -426,18 +437,23 @@ class GoodnessOfFit {
         }
         ax /= n;
         ay /= n;
-        double sxx = 0.0, syy = 0.0, sxy = 0.0;
+        double sxx = 0.0, syy = 0.0, sxy = 0.0, sx = 0.0, sy = 0.0;
         for (int i = 0; i < n; ++i) {
             std::size_t idx = static_cast<std::size_t>(i);
             double xt = x[idx] - ax, yt = y[idx] - ay;
             sxx += xt * xt;
             syy += yt * yt;
             sxy += xt * yt;
+            sx += xt;
+            sy += yt;
         }
+        sxx -= sx * sx / n;
+        syy -= sy * sy / n;
+        sxy -= sx * sy / n;
         return sxy / std::sqrt(sxx * syy);
     }
 
-    /// R² = Pearson²
+    /// R^2 = Pearson^2
     static double r_squared(const std::vector<double>& observed,
                             const std::vector<double>& modeled) {
         double r = pearson(observed, modeled);
@@ -468,7 +484,7 @@ class GoodnessOfFit {
         return 1.0 - (num / den);
     }
 
-    /// Modified Index of Agreement (d1) — absolute values
+    /// Modified Index of Agreement (d1) -- absolute values
     static double modified_index_of_agreement(const std::vector<double>& observed,
                                               const std::vector<double>& modeled) {
         if (observed.size() != modeled.size())
@@ -486,7 +502,7 @@ class GoodnessOfFit {
         return 1.0 - (num / den);
     }
 
-    /// Refined Index of Agreement (dr) — range -1 to 1
+    /// Refined Index of Agreement (dr) -- range -1 to 1
     static double refined_index_of_agreement(const std::vector<double>& observed,
                                              const std::vector<double>& modeled) {
         if (observed.size() != modeled.size())
@@ -608,41 +624,98 @@ class GoodnessOfFit {
     // -----------------------------------------------------------------------
 
     /// Kolmogorov-Smirnov test statistic D.
-    /// observedValues must be sorted in ascending order.
+    /// Sorts a copy of `observed_values` by default (`data_is_sorted = false`); pass
+    /// `data_is_sorted = true` when already sorted ascending to skip the copy.
     static double kolmogorov_smirnov(const std::vector<double>& observed_values,
-                                     const distributions::UnivariateDistributionBase& model) {
+                                     const distributions::UnivariateDistributionBase& model,
+                                     bool data_is_sorted = false) {
         if (observed_values.empty())
-            throw std::invalid_argument("There must be more than one observed value.");
-        int n = static_cast<int>(observed_values.size());
-        double D = -std::numeric_limits<double>::infinity();
+            throw std::out_of_range("There must be at least one observed value.");
+        std::vector<double> sorted_copy;
+        const std::vector<double>* vals = &observed_values;
+        if (!data_is_sorted) {
+            sorted_copy = observed_values;
+            std::sort(sorted_copy.begin(), sorted_copy.end(), nan_safe_less);
+            vals = &sorted_copy;
+        }
+        const int n = static_cast<int>(vals->size());
+        double D = -std::numeric_limits<double>::max();
         for (int i = 1; i <= n; ++i) {
-            double x = observed_values[static_cast<std::size_t>(i - 1)];
-            double F = model.cdf(x);
-            double left = F - static_cast<double>(i - 1) / n;
-            double right = static_cast<double>(i) / n - F;
+            const double x = (*vals)[static_cast<std::size_t>(i - 1)];
+            const double F = model.cdf(x);
+            const double left = F - static_cast<double>(i - 1) / n;
+            const double right = static_cast<double>(i) / n - F;
             D = std::max(D, std::max(left, right));
         }
         return D;
     }
 
-    /// Anderson-Darling test statistic A².
-    /// observedValues must be sorted in ascending order.
+    /// Anderson-Darling test statistic A^2.
+    /// Sorts a copy of `observed_values` by default (`data_is_sorted = false`); pass
+    /// `data_is_sorted = true` when already sorted ascending to skip the copy.
     static double anderson_darling(const std::vector<double>& observed_values,
-                                   const distributions::UnivariateDistributionBase& model) {
+                                   const distributions::UnivariateDistributionBase& model,
+                                   bool data_is_sorted = false) {
         if (observed_values.empty())
-            throw std::invalid_argument("There must be more than one observed value.");
-        int n = static_cast<int>(observed_values.size());
+            throw std::out_of_range("There must be at least one observed value.");
+        std::vector<double> sorted_copy;
+        const std::vector<double>* vals = &observed_values;
+        if (!data_is_sorted) {
+            sorted_copy = observed_values;
+            std::sort(sorted_copy.begin(), sorted_copy.end(), nan_safe_less);
+            vals = &sorted_copy;
+        }
+        const int n = static_cast<int>(vals->size());
         double S = 0.0;
         for (int i = 1; i <= n; ++i) {
-            double x_i = observed_values[static_cast<std::size_t>(i - 1)];
-            double x_ni = observed_values[static_cast<std::size_t>(n - i)];
+            const double x_i = (*vals)[static_cast<std::size_t>(i - 1)];
+            const double x_ni = (*vals)[static_cast<std::size_t>(n - i)];
             S += (2.0 * i - 1.0) * (model.log_cdf(x_i) + model.log_ccdf(x_ni));
         }
         return -n - S / n;
     }
 
-    /// Chi-Squared test statistic (Rice Rule binning — mirrors Histogram.cs).
-    /// observedValues must be sorted in ascending order.
+    /// Column-wise Kolmogorov-Smirnov statistic (D) against Uniform(0, 1) for a matrix of
+    /// ascending columns in [0, 1] (flat row-major rows x cols).
+    static std::vector<double> column_kolmogorov_smirnov_uniform(
+        const std::vector<double>& sorted_samples_flat, std::size_t rows, std::size_t cols) {
+        return column_uniform_statistic(
+            sorted_samples_flat, rows, cols,
+            [](const std::vector<double>& col,
+               const distributions::UnivariateDistributionBase& model) {
+                return kolmogorov_smirnov(col, model, true);
+            });
+    }
+
+    /// Column-wise Kolmogorov-Smirnov statistic (D) against Uniform(0, 1) (2D row-major).
+    static std::vector<double> column_kolmogorov_smirnov_uniform(
+        const std::vector<std::vector<double>>& sorted_samples) {
+        std::size_t rows = 0, cols = 0;
+        auto flat = flatten_samples(sorted_samples, rows, cols);
+        return column_kolmogorov_smirnov_uniform(flat, rows, cols);
+    }
+
+    /// Column-wise Anderson-Darling statistic (A^2) against Uniform(0, 1) for a matrix of
+    /// ascending columns in [0, 1] (flat row-major rows x cols).
+    static std::vector<double> column_anderson_darling_uniform(
+        const std::vector<double>& sorted_samples_flat, std::size_t rows, std::size_t cols) {
+        return column_uniform_statistic(
+            sorted_samples_flat, rows, cols,
+            [](const std::vector<double>& col,
+               const distributions::UnivariateDistributionBase& model) {
+                return anderson_darling(col, model, true);
+            });
+    }
+
+    /// Column-wise Anderson-Darling statistic (A^2) against Uniform(0, 1) (2D row-major).
+    static std::vector<double> column_anderson_darling_uniform(
+        const std::vector<std::vector<double>>& sorted_samples) {
+        std::size_t rows = 0, cols = 0;
+        auto flat = flatten_samples(sorted_samples, rows, cols);
+        return column_anderson_darling_uniform(flat, rows, cols);
+    }
+
+    /// Chi-Squared test statistic (Rice Rule binning -- mirrors Histogram.cs).
     static double chi_squared(const std::vector<double>& observed_values,
                               const distributions::UnivariateDistributionBase& model) {
         if (observed_values.empty())
@@ -656,6 +729,53 @@ class GoodnessOfFit {
             x2 += diff * diff / e;
         }
         return x2;
+    }
+
+   private:
+    static std::vector<double> flatten_samples(
+        const std::vector<std::vector<double>>& sorted_samples, std::size_t& rows,
+        std::size_t& cols) {
+        rows = sorted_samples.size();
+        cols = rows == 0 ? 0 : sorted_samples[0].size();
+        std::vector<double> flat;
+        flat.reserve(rows * cols);
+        for (std::size_t r = 0; r < rows; ++r) {
+            if (sorted_samples[r].size() != cols)
+                throw std::invalid_argument("Matrix rows must all have the same length.");
+            flat.insert(flat.end(), sorted_samples[r].begin(), sorted_samples[r].end());
+        }
+        return flat;
+    }
+
+    template <typename Fn>
+    static std::vector<double> column_uniform_statistic(
+        const std::vector<double>& sorted_samples_flat, std::size_t rows, std::size_t cols,
+        Fn&& statistic) {
+        if (rows != 0 && cols > std::numeric_limits<std::size_t>::max() / rows)
+            throw std::invalid_argument("Matrix dimensions overflow.");
+        if (sorted_samples_flat.size() != rows * cols)
+            throw std::invalid_argument("Flat matrix size must equal rows * cols.");
+        if (rows < 1) throw std::out_of_range("There must be at least one observed value.");
+
+        std::vector<double> result(cols);
+        std::vector<double> column(rows);
+        const distributions::Uniform uniform(0.0, 1.0);
+        for (std::size_t j = 0; j < cols; ++j) {
+            double previous = 0.0;
+            for (std::size_t i = 0; i < rows; ++i) {
+                const double u = sorted_samples_flat[i * cols + j];
+                if (!(u >= previous && u <= 1.0)) {
+                    throw std::invalid_argument(
+                        "Column " + std::to_string(j) +
+                        " must be ascending with every value in [0, 1]; row " + std::to_string(i) +
+                        " holds " + std::to_string(u) + ".");
+                }
+                column[i] = u;
+                previous = u;
+            }
+            result[j] = statistic(column, uniform);
+        }
+        return result;
     }
 };
 

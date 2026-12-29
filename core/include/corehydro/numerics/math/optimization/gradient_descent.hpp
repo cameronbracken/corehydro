@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Optimization/Local/GradientDescent.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Local/GradientDescent.cs @ f97fb00
 //
 // The Gradient Descent optimization algorithm -- a first-order iterative method for
 // unconstrained nonlinear optimization that steps against the gradient by a fixed learning
@@ -103,7 +103,15 @@ class GradientDescent : public Optimizer {
 
         while (iterations_ < max_iterations) {
             // Get gradient with respect to objective function
-            g = gradient ? gradient(p0) : numerical_gradient(p0, cancel);
+            if (gradient) {
+                // The search minimizes functionScale * f, so a supplied gradient of f is scaled
+                // the same way.
+                g = gradient(p0);
+                for (int i = 0; i < D; ++i)
+                    g[static_cast<std::size_t>(i)] *= static_cast<double>(function_scale_);
+            } else {
+                g = numerical_gradient(p0, cancel);
+            }
             if (cancel) return;
 
             // Update parameters

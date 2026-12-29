@@ -1,4 +1,7 @@
-// ported from: Numerics/Data/Statistics/YeoJohnson.cs @ 2a0357a
+// ported from: Numerics/Data/Statistics/YeoJohnson.cs @ f97fb00
+//
+// v2.3.0 sync (@ f97fb00): fixed log_likelihood normal constant from `-n / 2.0 * kLogSqrt2PI`
+// to `-n * kLogSqrt2PI` (since kLogSqrt2PI = 0.5 * log(2*pi)).
 //
 // Yeo-Johnson power transformation: Transform / Derivative / InverseTransform plus the
 // normal-theory LogLikelihood / LogJacobian and the BrentSearch-based FitLambda MLE.
@@ -117,7 +120,7 @@ class YeoJohnson {
         if (!corehydro::numerics::is_finite(sigma_sq) || sigma_sq <= 0.0)
             return -std::numeric_limits<double>::infinity();
 
-        double ll = -n / 2.0 * kLogSqrt2PI - n / 2.0 * std::log(sigma_sq) - sse / (2.0 * sigma_sq) +
+        double ll = -n * kLogSqrt2PI - n / 2.0 * std::log(sigma_sq) - sse / (2.0 * sigma_sq) +
                     log_jacobian_sum;
         return corehydro::numerics::is_finite(ll) ? ll : -std::numeric_limits<double>::infinity();
     }

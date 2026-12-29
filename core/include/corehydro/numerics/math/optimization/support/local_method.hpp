@@ -1,9 +1,10 @@
-// ported from: Numerics/Mathematics/Optimization/Support/LocalMethod.cs @ 2a0357a
+// ported from: Numerics/Mathematics/Optimization/Support/LocalMethod.cs @ f97fb00
 //
-// The enumeration of local optimization methods for use in global optimizers. All five
-// C# members are ported in the C# declaration order; MLSL's GetLocalOptimizer only
-// constructs the BFGS / NelderMead / Powell branches (ADAM and GradientDescent throw
-// "Unsupported local method" there, exactly as upstream).
+// The enumeration of local optimization methods for use in global optimizers. All six
+// C# members are ported in the C# declaration order; MultiStart and MLSL construct the
+// BFGS / NelderMead / Powell / LBFGSB branches (ADAM and GradientDescent throw
+// "Unsupported local method" there, exactly as upstream). Optimizer::polish_best_parameter_set
+// supports BFGS, NelderMead, and Powell.
 #pragma once
 
 namespace corehydro::numerics::math::optimization {
@@ -18,7 +19,10 @@ enum class LocalMethod {
     // The Nelder-Mead downhill simplex algorithm.
     NelderMead,
     // The Powell optimization algorithm.
-    Powell
+    Powell,
+    // The limited-memory BFGS algorithm for bound-constrained optimization (L-BFGS-B).
+    // Supported as the local search of MultiStart and MLSL.
+    LBFGSB
 };
 
 }  // namespace corehydro::numerics::math::optimization

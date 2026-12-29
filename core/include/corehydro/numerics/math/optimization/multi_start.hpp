@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Optimization/Global/MultiStart.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Global/MultiStart.cs @ f97fb00
 //
 // The Multi-Start (MS) global optimization method (Kan, Boender & Timmer 1985): run a local search
 // from the user's initial point, then from MaxIterations - 1 further points drawn uniformly over
@@ -33,6 +33,7 @@
 //    they do in MLSL, even though both classes are now ported (see support/local_method.hpp's
 //    header). That is upstream behavior, not a gap in this port.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
@@ -41,9 +42,11 @@
 
 #include "corehydro/numerics/distributions/uniform.hpp"
 #include "corehydro/numerics/math/optimization/bfgs.hpp"
+#include "corehydro/numerics/math/optimization/lbfgsb.hpp"
 #include "corehydro/numerics/math/optimization/nelder_mead.hpp"
 #include "corehydro/numerics/math/optimization/powell.hpp"
 #include "corehydro/numerics/math/optimization/support/local_method.hpp"
+#include "corehydro/numerics/math/optimization/support/nelder_mead_solver.hpp"
 #include "corehydro/numerics/math/optimization/support/optimizer.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
 
@@ -149,21 +152,24 @@ class MultiStart : public Optimizer {
             solver = get_local_optimizer(values, local_relative_tolerance,
                                          local_absolute_tolerance, cancel);
             solver->minimize();
-            if (cancel) return;
+            // The local search stops on this optimizer's evaluation budget; so does this loop.
+            if (cancel || function_evaluations_ >= max_function_evaluations) return;
 
             iterations_ += 1;
         }
 
-        // Polish the final result
+        // Polish the final result. Completing every start is the normal end, so the run reports
+        // the polish status, or success without a polish.
         if (polish) {
             solver = get_local_optimizer(best_parameter_set_.values, relative_tolerance,
                                          absolute_tolerance, cancel);
             solver->minimize();
-            if (cancel) return;
+            if (cancel || function_evaluations_ >= max_function_evaluations) return;
+            update_status(solver->status());
+            return;
         }
 
-        // If we made it to here, the maximum iterations were reached.
-        update_status(OptimizationStatus::MaximumIterationsReached);
+        update_status(OptimizationStatus::Success);
     }
 
    private:
@@ -171,47 +177,7 @@ class MultiStart : public Optimizer {
     std::vector<double> lower_bounds_;
     std::vector<double> upper_bounds_;
 
-    // Wraps the standalone Phase 0 NelderMead in a real Optimizer subclass for the
-    // GetLocalOptimizer NelderMead branch (mlsl.hpp note 5, which carries the full reasoning and
-    // the two documented residual deviations). mlsl.hpp holds a byte-identical private nested copy.
-    // It is duplicated rather than shared because the C# constructs `new NelderMead(...)` inline in
-    // BOTH files -- the wrapper is a port artifact standing in for that expression, so each file
-    // carrying its own keeps the structural mirroring intact and keeps this header from depending
-    // on an unrelated optimizer. If a third caller ever needs it, promote it to a support header
-    // and update both call sites together.
-    class NelderMeadLocalSolver final : public Optimizer {
-       public:
-        NelderMeadLocalSolver(Objective objective_function, int number_of_parameters,
-                              std::vector<double> initial_values,
-                              std::vector<double> lower_bounds, std::vector<double> upper_bounds)
-            : Optimizer(std::move(objective_function), number_of_parameters),
-              initial_values_(std::move(initial_values)),
-              lower_bounds_(std::move(lower_bounds)),
-              upper_bounds_(std::move(upper_bounds)) {}
-
-       protected:
-        void optimize() override {
-            bool cancel = false;
-            NelderMead solver(
-                // Route every simplex evaluation through the BASE's evaluate() so best-tracking,
-                // evaluation counting, the MaxFunctionEvaluations budget, and the throw-through-
-                // cancel cascade all behave exactly like the real C# NelderMead subclass.
-                [this, &cancel](std::vector<double>& x) { return evaluate(x, cancel); },
-                number_of_parameters_, initial_values_, lower_bounds_, upper_bounds_);
-            solver.max_iterations = max_iterations;
-            solver.relative_tolerance = relative_tolerance;
-            solver.absolute_tolerance = absolute_tolerance;
-            solver.minimize();
-            // The standalone class does not expose converged-vs-max-iterations; Success is
-            // reported unconditionally (documented limitation, mlsl.hpp note 5(a)).
-            update_status(OptimizationStatus::Success);
-        }
-
-       private:
-        std::vector<double> initial_values_;
-        std::vector<double> lower_bounds_;
-        std::vector<double> upper_bounds_;
-    };
+    using NelderMeadLocalSolver = NelderMeadSolver;
 
     // Returns an optimizer for the local search.
     //   initial_values:     initial values copied before bound repair (see hazards 2/3 above).
@@ -232,21 +198,36 @@ class MultiStart : public Optimizer {
                                  lower_bounds_[static_cast<std::size_t>(i)],
                                  upper_bounds_[static_cast<std::size_t>(i)]);
 
+        // A local solver needs at least 10 evaluations. With fewer left, this optimizer's own
+        // cap in evaluate() still stops the search, ending with MaximumFunctionEvaluationsReached.
+        const long long remaining = static_cast<long long>(max_function_evaluations) -
+                                    static_cast<long long>(function_evaluations_);
+        int local_budget = static_cast<int>(std::max<long long>(10, remaining));
+        // evaluate() throws at the cap only when report_failure is true; otherwise it sets
+        // local_cancel. Every later call then stops the local search so no evaluation exceeds cap.
+        Objective objective = [this, local_cancel](std::vector<double>& x) {
+            if (*local_cancel) {
+                throw ArgumentException(
+                    "The maximum number of function evaluations has been reached.",
+                    ArgumentErrorKind::MaxFunctionEvaluations);
+            }
+            return evaluate(x, *local_cancel);
+        };
+
+        // The local solver keeps no trace and computes no Hessian of its own: every evaluation
+        // already reaches this optimizer's trace through evaluate().
         if (method == LocalMethod::BFGS) {
-            solver = std::make_unique<BFGS>(
-                [this, local_cancel](std::vector<double>& x) { return evaluate(x, *local_cancel); },
-                number_of_parameters_, repaired, lower_bounds_, upper_bounds_);
+            solver = std::make_unique<BFGS>(objective, number_of_parameters_, repaired,
+                                            lower_bounds_, upper_bounds_);
         } else if (method == LocalMethod::NelderMead) {
-            // The standalone Phase 0 NelderMead is not an Optimizer subclass; MLSL already carries
-            // the wrapper that makes it one, and it is reused here rather than duplicated (see
-            // mlsl.hpp note 5 for the two documented residual deviations).
-            solver = std::make_unique<NelderMeadLocalSolver>(
-                [this, local_cancel](std::vector<double>& x) { return evaluate(x, *local_cancel); },
-                number_of_parameters_, repaired, lower_bounds_, upper_bounds_);
+            solver = std::make_unique<NelderMeadLocalSolver>(objective, number_of_parameters_,
+                                                             repaired, lower_bounds_, upper_bounds_);
         } else if (method == LocalMethod::Powell) {
-            solver = std::make_unique<Powell>(
-                [this, local_cancel](std::vector<double>& x) { return evaluate(x, *local_cancel); },
-                number_of_parameters_, repaired, lower_bounds_, upper_bounds_);
+            solver = std::make_unique<Powell>(objective, number_of_parameters_, repaired,
+                                              lower_bounds_, upper_bounds_);
+        } else if (method == LocalMethod::LBFGSB) {
+            solver = std::make_unique<LBFGSB>(objective, number_of_parameters_, repaired,
+                                              lower_bounds_, upper_bounds_);
         } else {
             // C# NotSupportedException; a plain std::runtime_error routes through the base
             // minimize()/maximize() catch-all to Failure, exactly like the C# catch-all handles
@@ -255,7 +236,9 @@ class MultiStart : public Optimizer {
         }
         solver->relative_tolerance = relative_tolerance;
         solver->absolute_tolerance = absolute_tolerance;
-        solver->max_function_evaluations = max_function_evaluations - function_evaluations_;
+        solver->max_function_evaluations = local_budget;
+        solver->record_traces = false;
+        solver->compute_hessian = false;
         cancel = cancel || *local_cancel;
         return solver;
     }

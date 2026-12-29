@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Optimization/Local/BFGS.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Local/BFGS.cs @ f97fb00
 //
 // The Broyden-Fletcher-Goldfarb-Shanno (BFGS) local optimizer: an iterative method for
 // unconstrained nonlinear optimization that gradually improves an approximation to the
@@ -106,6 +106,10 @@ class BFGS : public Optimizer {
     // header note 1; C# public field `Gradient`).
     GradientFunction gradient;
 
+    // Whether an identity inverse Hessian is scaled by y's / y'y (Nocedal and Wright 2006,
+    // eq. 6.20) before the first update and after each metric restart. Default = false.
+    bool scale_initial_inverse_hessian = false;
+
    protected:
     const std::vector<double>& parameter_lower_bounds() const override { return lower_bounds_; }
     const std::vector<double>& parameter_upper_bounds() const override { return upper_bounds_; }
@@ -121,6 +125,7 @@ class BFGS : public Optimizer {
         if (cancel) return;
 
         auto inverse_hessian = linalg::Matrix::identity(n);
+        bool identity_metric = true;
         std::vector<double> projected(static_cast<std::size_t>(n));
         std::vector<double> direction(static_cast<std::size_t>(n));
         double stpmax = 100.0 * std::max(std::sqrt(sum_product(x, x)), static_cast<double>(n));
@@ -146,6 +151,7 @@ class BFGS : public Optimizer {
             double slope = sum_product(g, direction);
             if (!is_finite(slope) || slope >= 0.0) {
                 inverse_hessian = linalg::Matrix::identity(n);
+                identity_metric = true;
                 for (int i = 0; i < n; ++i)
                     direction[static_cast<std::size_t>(i)] = -projected[static_cast<std::size_t>(i)];
             }
@@ -159,6 +165,7 @@ class BFGS : public Optimizer {
             bool accepted = line_search(x, f, g, direction, stpmax, next_x, next_f, next_g, cancel);
             if (!accepted && !cancel && can_restart) {
                 inverse_hessian = linalg::Matrix::identity(n);
+                identity_metric = true;
                 for (int i = 0; i < n; ++i)
                     direction[static_cast<std::size_t>(i)] = -projected[static_cast<std::size_t>(i)];
                 accepted = line_search(x, f, g, direction, stpmax, next_x, next_f, next_g, cancel);
@@ -176,7 +183,8 @@ class BFGS : public Optimizer {
                 step[static_cast<std::size_t>(i)] = next_x[static_cast<std::size_t>(i)] - x[static_cast<std::size_t>(i)];
                 change[static_cast<std::size_t>(i)] = next_g[static_cast<std::size_t>(i)] - g[static_cast<std::size_t>(i)];
             }
-            update_inverse_hessian(inverse_hessian, step, change);
+            update_inverse_hessian(inverse_hessian, step, change, scale_initial_inverse_hessian,
+                                   identity_metric);
             x = std::move(next_x);
             f = next_f;
             g = std::move(next_g);
@@ -242,7 +250,7 @@ class BFGS : public Optimizer {
     }
 
     static void update_inverse_hessian(linalg::Matrix& h, const std::vector<double>& s,
-                                       const std::vector<double>& y) {
+                                       const std::vector<double>& y, bool scale, bool& identity) {
         const int n = static_cast<int>(s.size());
         std::vector<double> hy(static_cast<std::size_t>(n), 0.0);
         for (int i = 0; i < n; ++i)
@@ -253,6 +261,14 @@ class BFGS : public Optimizer {
         double floor = std::sqrt(kDoubleMachineEpsilon) * std::sqrt(sum_product(y, y)) *
                        std::sqrt(sum_product(s, s));
         if (!is_finite(ys) || !is_finite(yhy) || yhy <= 0.0 || ys <= floor) return;
+        if (scale && identity) {
+            double gamma = ys / sum_product(y, y);
+            h = linalg::Matrix::identity(n) * gamma;
+            for (int i = 0; i < n; ++i)
+                hy[static_cast<std::size_t>(i)] = gamma * y[static_cast<std::size_t>(i)];
+            yhy = sum_product(y, hy);
+        }
+        identity = false;
         std::vector<double> v(static_cast<std::size_t>(n));
         for (int i = 0; i < n; ++i)
             v[static_cast<std::size_t>(i)] = s[static_cast<std::size_t>(i)] / ys -
@@ -264,6 +280,7 @@ class BFGS : public Optimizer {
                                yhy * v[static_cast<std::size_t>(i)] * v[static_cast<std::size_t>(j)];
                 if (!is_finite(value)) {
                     h = linalg::Matrix::identity(n);
+                    identity = true;
                     return;
                 }
                 h(i, j) = h(j, i) = value;

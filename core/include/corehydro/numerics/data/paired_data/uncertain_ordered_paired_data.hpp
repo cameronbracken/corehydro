@@ -1,4 +1,4 @@
-// ported from: Numerics/Data/Paired Data/UncertainOrderedPairedData.cs @ 7e8e8d1
+// ported from: Numerics/Data/Paired Data/UncertainOrderedPairedData.cs @ f97fb00
 //
 // P4 Task 9: the uncertain twin of Task 8's OrderedPairedData (ordered_paired_data.hpp) -- an
 // x-y curve container whose Y coordinate is a whole continuous distribution (UncertainOrdinate,
@@ -65,8 +65,8 @@
 //    plumbing cull here as a plain bool (`suppress_collection_changed_`, with public
 //    accessors) with the same early-return in `validate()`, rather than being dropped like
 //    the rest of the flag's uses.
-// 2/3. See uncertain_ordinate.hpp's own transcription notes 2 (the OrdinateValid/OrdinateErrors
-//    mean-vs-median probe mismatch) and 3 (operator== exact-X-equality) -- both live on
+// 2/3. See uncertain_ordinate.hpp's own transcription notes 2 (mean-based central-tendency
+//    probes and optional tail probes) and 3 (operator== exact-X-equality) -- both live on
 //    UncertainOrdinate, not here, but are exercised through this class's own Validate/GetErrors/
 //    operator==.
 // 4. `AddRange` (C# lines ~677-690) computes `startIndex = Count - 1` BEFORE adding anything (an
@@ -84,6 +84,8 @@
 //    `insert_range` says plainly that the consequence is real, not severed.
 #pragma once
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -166,6 +168,19 @@ class UncertainOrderedPairedData {
         }
     }
 
+    // C# ValidationTailProbability (lines ~60-70): optional additional tail probe p in (0, 0.5)
+    // tested at p and 1 - p, or NaN (default) for none. Re-validates when changed.
+    double validation_tail_probability() const { return validation_tail_probability_; }
+    void set_validation_tail_probability(double value) {
+        UncertainOrdinate::validate_tail_probability(value);
+        if ((std::isnan(validation_tail_probability_) && std::isnan(value)) ||
+            validation_tail_probability_ == value) {
+            return;
+        }
+        validation_tail_probability_ = value;
+        validate();
+    }
+
     bool is_valid() const { return is_valid_; }
 
     bool strict_x() const { return strict_x_; }
@@ -242,10 +257,13 @@ class UncertainOrderedPairedData {
         return OrderedPairedData(result, strict_x_, order_x_, strict_y_, order_y_);
     }
 
-    // C# Clone() (lines ~382-385).
+    // C# Clone() (lines ~411-417).
     UncertainOrderedPairedData clone() const {
-        return UncertainOrderedPairedData(ordinates_, strict_x_, order_x_, strict_y_, order_y_,
-                                           distribution_, is_valid_);
+        UncertainOrderedPairedData copy(ordinates_, strict_x_, order_x_, strict_y_, order_y_,
+                                        distribution_, is_valid_);
+        copy.validation_tail_probability_ = validation_tail_probability_;
+        copy.allow_different_distribution_types_ = allow_different_distribution_types_;
+        return copy;
     }
 
     // C# Validate() (lines ~390-402). PUBLIC here, unlike the twin's private Validate() (matching
@@ -275,7 +293,7 @@ class UncertainOrderedPairedData {
         for (int i = 0; i < count() - 1; ++i) {
             auto errs = ordinates_[static_cast<std::size_t>(i)].ordinate_errors(
                 ordinates_[static_cast<std::size_t>(i + 1)], strict_x_, strict_y_, order_x_, order_y_,
-                true, allow_different_distribution_types_);
+                true, allow_different_distribution_types_, validation_tail_probability_);
             result.insert(result.end(), errs.begin(), errs.end());
         }
         auto last_errs = ordinates_.back().ordinate_errors();
@@ -401,21 +419,26 @@ class UncertainOrderedPairedData {
         is_valid_ = data_valid;
     }
 
-    // C# private OrdinateValid(int, bool) (lines ~411-429). Returns FALSE for an out-of-range
+    // C# private OrdinateValid(int, bool) (lines ~449-471). Returns FALSE for an out-of-range
     // index -- see the class-level asymmetry note above contrasting this with the twin.
     bool ordinate_valid(int index, bool look_backward = true) const {
         int n = count();
         if (index < 0 || index > n - 1) return false;
+        // The ordinate itself must be valid. The neighbor comparisons check this too, but a single
+        // ordinate or the last ordinate of a forward-only pass has no neighbor to compare with.
+        if (!ordinates_[static_cast<std::size_t>(index)].is_valid) return false;
         if (look_backward && index > 0) {
             if (!ordinates_[static_cast<std::size_t>(index)].ordinate_valid(
                     ordinates_[static_cast<std::size_t>(index - 1)], strict_x_, strict_y_, order_x_,
-                    order_y_, false, allow_different_distribution_types_))
+                    order_y_, false, allow_different_distribution_types_,
+                    validation_tail_probability_))
                 return false;
         }
         if (index < n - 1) {
             if (!ordinates_[static_cast<std::size_t>(index)].ordinate_valid(
                     ordinates_[static_cast<std::size_t>(index + 1)], strict_x_, strict_y_, order_x_,
-                    order_y_, true, allow_different_distribution_types_))
+                    order_y_, true, allow_different_distribution_types_,
+                    validation_tail_probability_))
                 return false;
         }
         return true;
@@ -428,6 +451,7 @@ class UncertainOrderedPairedData {
     SortOrder order_y_ = SortOrder::None;
     bool is_valid_ = true;
     bool allow_different_distribution_types_ = false;
+    double validation_tail_probability_ = std::numeric_limits<double>::quiet_NaN();
     bool suppress_collection_changed_ = false;
     distributions::UnivariateDistributionType distribution_ =
         distributions::UnivariateDistributionType::Deterministic;

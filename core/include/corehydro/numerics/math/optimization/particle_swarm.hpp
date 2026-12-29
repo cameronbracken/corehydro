@@ -1,11 +1,14 @@
-// ported from: Numerics/Mathematics/Optimization/Global/ParticleSwarm.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Global/ParticleSwarm.cs @ f97fb00
 //
 // The Particle Swarm (PSO) global optimizer (Kochenderfer & Wheeler, "Algorithms for
 // Optimization", 2019): a population of particles moves through the search space, each pulled
-// toward its own personal best and the swarm's global best. No gradient needed. Structurally
-// this is DifferentialEvolution's sibling -- same two-independently-seeded-stream population
-// initialization, same RunningStatistics convergence test, same MaximumIterationsReached exit
-// -- so differential_evolution.hpp is the style model here.
+// toward its own personal best and the swarm's global best. No gradient needed.
+//
+// v2.3.0 sync (@ f97fb00):
+// - Adds `polish` (default `false`) and `polish_method` (default `NelderMead`). Default
+//   sequential run stays bit-identical.
+// - C#'s `UseParallel` / `MaxDegreeOfParallelism` synchronous parallel mode is severed to serial
+//   in this single-threaded C++ core.
 //
 // Transcription hazards:
 //
@@ -37,7 +40,9 @@
 #include <vector>
 
 #include "corehydro/numerics/data/running_statistics.hpp"
+#include "corehydro/numerics/math/optimization/support/local_method.hpp"
 #include "corehydro/numerics/math/optimization/support/optimizer.hpp"
+#include "corehydro/numerics/math/optimization/support/optimizer_polish.hpp"
 #include "corehydro/numerics/sampling/latin_hypercube.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
 
@@ -80,6 +85,13 @@ class ParticleSwarm : public Optimizer {
     // The total population size. Default = 30.
     int population_size = 30;
 
+    // Determines whether the best point is refined by a local search when the global search ends.
+    // Default = false.
+    bool polish = false;
+
+    // The local method used to polish: BFGS, NelderMead, or Powell. Default = NelderMead.
+    LocalMethod polish_method = LocalMethod::NelderMead;
+
     // The pseudo random number generator (PRNG) seed.
     int prng_seed = 12345;
 
@@ -89,6 +101,7 @@ class ParticleSwarm : public Optimizer {
 
     void optimize() override {
         if (population_size < 1) throw ArgumentException("The population size must be greater than 0.");
+        if (polish) validate_polish_method(polish_method);
 
         int D = number_of_parameters_;
         bool cancel = false;
@@ -169,6 +182,7 @@ class ParticleSwarm : public Optimizer {
             if (iterations_ >= 10 &&
                 statistics.standard_deviation() <
                     absolute_tolerance + relative_tolerance * std::fabs(statistics.mean())) {
+                if (polish && !polish_best_parameter_set(polish_method)) return;
                 update_status(OptimizationStatus::Success);
                 return;
             }
@@ -176,7 +190,8 @@ class ParticleSwarm : public Optimizer {
             iterations_ += 1;
         }
 
-        // If we made it to here, the maximum iterations were reached.
+        // Reaching this point means the maximum iterations were reached.
+        if (polish && !polish_best_parameter_set(polish_method)) return;
         update_status(OptimizationStatus::MaximumIterationsReached);
     }
 

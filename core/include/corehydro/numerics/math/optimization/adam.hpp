@@ -1,4 +1,4 @@
-// ported from: Numerics/Mathematics/Optimization/Local/ADAM.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Local/ADAM.cs @ f97fb00
 //
 // The Adaptive Movement (Adam) optimization algorithm -- an extension of gradient descent that
 // maintains exponentially decaying first- and second-moment estimates of the gradient and takes
@@ -111,7 +111,15 @@ class ADAM : public Optimizer {
 
         while (iterations_ < max_iterations) {
             // Get gradient with respect to objective function
-            g = gradient ? gradient(p) : numerical_gradient(p, cancel);
+            if (gradient) {
+                // The search minimizes functionScale * f, so a supplied gradient of f is scaled
+                // the same way.
+                g = gradient(p);
+                for (int i = 0; i < D; ++i)
+                    g[static_cast<std::size_t>(i)] *= static_cast<double>(function_scale_);
+            } else {
+                g = numerical_gradient(p, cancel);
+            }
             if (cancel) return;
 
             // Update parameters

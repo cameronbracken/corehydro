@@ -1,26 +1,24 @@
-// ported from: Numerics/Mathematics/Optimization/Support/Optimizer.cs @ 7e8e8d1
+// ported from: Numerics/Mathematics/Optimization/Support/Optimizer.cs @ f97fb00
 //
 // Abstract base class for all optimization methods: inputs (tolerances, iteration/
 // evaluation caps, ReportFailure/RecordTraces/ComputeHessian flags), outputs
 // (Iterations, FunctionEvaluations, BestParameterSet, ParameterSetTrace, Status,
-// Hessian), and the Evaluate/RepairParameter/UpdateStatus/CheckConvergence machinery
-// every concrete optimizer (DifferentialEvolution here; NelderMead/BrentSearch/etc. in
-// later phases) is built on.
+// Hessian), and the Evaluate/RecordEvaluation/RepairParameter/UpdateStatus/CheckConvergence/
+// ValidatePolishMethod/PolishBestParameterSet machinery every concrete optimizer builds on.
 //
-// RELATIONSHIP TO nelder_mead.hpp / brent_search.hpp: Phase 0 shipped GEV's MLE fit
-// against two standalone local optimizers that each fold a SUBSET of this base's
-// best-tracking / bound-repair / convergence-check / minimize-maximize-sign-handling
-// logic directly into their own file (see nelder_mead.hpp's header comment), because at
-// the time the full Optimizer hierarchy didn't exist yet. That was a deliberate,
-// documented shortcut, not an oversight -- this file is the FIRST port of the real base
-// class, added now because DifferentialEvolution (and, via it, the MCMC MAP-init path)
-// needs it. nelder_mead.hpp and brent_search.hpp are DELIBERATELY LEFT UNTOUCHED:
-// refactoring them onto this base would touch code with oracle-locked Phase 0/1 fixtures
-// (GEV MLE, and every distribution whose estimation path uses BrentSearch) for zero
-// behavioral gain, and risks reintroducing the libm-ULP transcendental divergences noted
-// in the Task 3 progress-ledger entry. A future cleanup task may fold them onto this base
-// once there is a concrete reason to (e.g. a caller needing their Hessian/trace output);
-// until then they intentionally stay as-is.
+// v2.3.0 sync (@ f97fb00):
+// - RecordEvaluation maps NaN fitness to +Infinity so NaN objective evaluations rank as the worst
+//   possible fitness rather than failing every comparison.
+// - Adds validate_polish_method(LocalMethod) and polish_best_parameter_set(LocalMethod) (defined
+//   inline in support/optimizer_polish.hpp to avoid circular includes with concrete local solvers).
+// - C# CancellationToken, Progress / ProgressInterval / OptimizationProgress, and EvaluateBatch
+//   (Parallel.For) are .NET-specific threading/UI plumbing severed in this serial C++17 core.
+//
+// RELATIONSHIP TO nelder_mead.hpp: Phase 0 shipped GEV's MLE fit against a standalone
+// NelderMead class (see nelder_mead.hpp's header comment); it stays standalone to keep Phase 0/1
+// callers untouched, with NelderMeadSolver (support/nelder_mead_solver.hpp) adapting it where a
+// polymorphic Optimizer subclass is needed. BrentSearch (brent_search.hpp) now derives from
+// Optimizer as of the v2.3.0 SciPy rewrite while preserving its legacy standalone accessors.
 //
 // Exception-handling fidelity: C# UpdateStatus() throws a plain `ArgumentException`
 // (paramName = nameof(MaxIterations) or nameof(MaxFunctionEvaluations)) for the two
@@ -72,6 +70,7 @@
 
 #include "corehydro/numerics/math/differentiation/numerical_derivative.hpp"
 #include "corehydro/numerics/math/linalg/matrix.hpp"
+#include "corehydro/numerics/math/optimization/support/local_method.hpp"
 #include "corehydro/numerics/math/optimization/support/optimization_status.hpp"
 #include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
 
@@ -283,7 +282,16 @@ class Optimizer {
     // call -- both exactly like the C# base (`BestParameterSet = new ParameterSet(
     // (double[])values.Clone(), fitness)` after `ObjectiveFunction(values)`).
     virtual double evaluate(std::vector<double>& values, bool& cancel) {
-        double fitness = static_cast<double>(function_scale_) * objective_function_(values);
+        return record_evaluation(values, objective_function_(values), cancel);
+    }
+
+    // Records one objective value: scales it (mapping NaN to +Infinity so it ranks worst),
+    // keeps the best parameter set, updates the trace and evaluation counter, and checks the
+    // evaluation budget.
+    double record_evaluation(const std::vector<double>& values, double objective, bool& cancel) {
+        double fitness = static_cast<double>(function_scale_) * objective;
+        // A NaN fails every comparison, so it would never be replaced. Rank it as the worst value.
+        if (std::isnan(fitness)) fitness = std::numeric_limits<double>::infinity();
 
         // Keep track of the best fit parameter set. `values.empty()` stands in for C#'s
         // `BestParameterSet.Values == null` (see parameter_set.hpp's file header).
@@ -303,6 +311,20 @@ class Optimizer {
 
         return fitness;
     }
+
+    // Throws when a local method cannot be used to polish a global search.
+    static void validate_polish_method(LocalMethod method) {
+        if (method != LocalMethod::BFGS && method != LocalMethod::NelderMead &&
+            method != LocalMethod::Powell) {
+            throw std::runtime_error(
+                "The polishing method must be BFGS, Nelder-Mead, or Powell.");
+        }
+    }
+
+    // Refines the best parameter set with a bounded local search (BFGS, Nelder-Mead, or Powell).
+    // Defined inline in `support/optimizer_polish.hpp` to avoid circular includes between
+    // `optimizer.hpp` and the concrete local optimizer headers.
+    inline bool polish_best_parameter_set(LocalMethod method);
 
     // Repair the trial parameter to keep it within bounds.
     virtual double repair_parameter(double value, double lower_bound, double upper_bound) const {

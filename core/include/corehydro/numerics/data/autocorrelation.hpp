@@ -1,32 +1,15 @@
-// ported from: Numerics/Data/Statistics/Autocorrelation.cs @ 2a0357a
+// ported from: Numerics/Data/Statistics/Autocorrelation.cs @ f97fb00
 //
-// Computes the autocovariance, autocorrelation, or partial autocorrelation function, plus the
-// asymptotic confidence band for ACF/PACF rho values. Unported through corehydro's phases 0-10
-// (the port that reached FULL PARITY on every distribution/estimator/model/analysis surface never
-// needed it); this task ports it as the first entry in the Numerics utility-toolbox surface.
+// Computes the autocovariance, autocorrelation, or partial autocorrelation function (about
+// the sample mean or about zero), plus the asymptotic confidence band for ACF/PACF rho values.
 //
-// Only the IList<double> overloads of Function/Covariance/Correlation/Partial are ported. The
-// TimeSeries overloads are NOT a gap: they are the same four bodies with `timeSeries[t].Value`
-// substituted for `data[t]` and `timeSeries.MeanValue()` (which skips missing values) for
-// `Statistics.Mean(data)` (which does not) -- and that one difference is not observable, because
-// the lag-0 autocovariance sums over EVERY observation, so a single missing value makes it NaN
-// under either mean, and correlation and partial both divide by it.
+// v2.3.0 sync (@ f97fb00): added `bool centered = true` parameter (preserving 1/2/3-arg
+// calls) implementing uncentered ACVF/ACF/PACF about zero via 4-lag-blocked
+// `lagged_product_sums`.
 //
-// MEASURED against the real library rather than argued: on a 20-value series, and again with one
-// value replaced by NaN, `Autocorrelation.Function(data, 5, t)` and
-// `Autocorrelation.Function(timeSeries, 5, t)` return identical values for all three types --
-// the clean series to the last digit, the gappy one all-NaN from both. P6 ported the TimeSeries
-// container, so the overloads COULD be added now; they are not, because they would duplicate four
-// bodies to no numerical end and would need this header to include `time_series.hpp`, which
-// includes `hypothesis_tests.hpp`, which includes THIS header. A caller holding a time series
-// passes its values, which is what the R and Python `autocorrelation()` verbs do.
-//
-// C# defaults `lagMax` to `floor(min(10*log10(n), n-1))` when the caller passes -1. n == 0 makes
-// log10(n) == -inf; casting that to int is unspecified in C# but undefined behavior in C++
-// (math/fourier/fourier.hpp's `autocorrelation()` carries the identical guard already -- see that
-// file's header for the full argument), so `default_lag_max` below special-cases n < 1 to a
-// sentinel that the immediate `lag_max < 1 || n < 2` check in every caller discards regardless,
-// matching observable C# behavior bit for bit.
+// Only the std::vector<double> overloads are ported; see prior header note regarding the
+// TimeSeries overloads (which cannot be included here without an include cycle through
+// time_series.hpp -> hypothesis_tests.hpp -> autocorrelation.hpp).
 #pragma once
 #include <algorithm>
 #include <array>
@@ -48,82 +31,156 @@ class Autocorrelation {
         Partial       // Partial autocorrelation
     };
 
-    // Computes the autocovariance, autocorrelation, or partial autocorrelation function.
-    // `lag_max` defaults to `floor(min(10*log10(N), N-1))` where N is the number of
-    // observations, and is automatically limited to one less than N. Returns a vector of
-    // {lag, value} pairs (mirroring the C# n x 2 matrix), or std::nullopt where C# returns
-    // null (lag_max < 1, or n < 2 after defaulting).
-    static std::optional<std::vector<std::array<double, 2>>> function(const std::vector<double>& data,
-                                                                       int lag_max = -1,
-                                                                       Type type = Type::Correlation) {
+    // Computes the autocovariance, autocorrelation, or partial autocorrelation function,
+    // about the sample mean (`centered = true`) or about zero (`centered = false`).
+    // `lag_max` defaults to `floor(min(10*log10(N), N-1))`. Lags >= N yield 0.
+    // Returns {lag, value} pairs, or std::nullopt when lag_max < 1 or n < 2 (or zero variance).
+    static std::optional<std::vector<std::array<double, 2>>> function(
+        const std::vector<double>& data, int lag_max = -1, Type type = Type::Correlation,
+        bool centered = true) {
         if (type == Type::Correlation) {
-            return correlation(data, lag_max);
+            return correlation(data, lag_max, centered);
         } else if (type == Type::Covariance) {
-            return covariance(data, lag_max);
+            return covariance(data, lag_max, centered);
         } else if (type == Type::Partial) {
-            return partial(data, lag_max);
+            return partial(data, lag_max, centered);
         }
         return std::nullopt;
     }
 
     // Get confidence interval for ACF and PACF rho values.
-    static std::vector<double> correlation_confidence_interval(int sample_size, double interval = 0.95) {
-        double alpha = 0.5 * (1.0 - interval);
-        double lo = distributions::Normal::standard_z(alpha) / std::sqrt(static_cast<double>(sample_size));
-        double hi = distributions::Normal::standard_z(1.0 - alpha) / std::sqrt(static_cast<double>(sample_size));
+    static std::vector<double> correlation_confidence_interval(int sample_size,
+                                                               double interval = 0.95) {
+        const double alpha = 0.5 * (1.0 - interval);
+        const double lo =
+            distributions::Normal::standard_z(alpha) / std::sqrt(static_cast<double>(sample_size));
+        const double hi = distributions::Normal::standard_z(1.0 - alpha) /
+                          std::sqrt(static_cast<double>(sample_size));
         return {lo, hi};
     }
 
    private:
     static int default_lag_max(int n) {
-        if (n < 1) return -1;  // see the file header: avoids UB from log10(0) == -inf
-        return static_cast<int>(
-            std::floor(std::min(10.0 * std::log10(static_cast<double>(n)), static_cast<double>(n - 1))));
+        if (n < 1) return -1;  // avoids UB from log10(0) == -inf
+        return static_cast<int>(std::floor(
+            std::min(10.0 * std::log10(static_cast<double>(n)), static_cast<double>(n - 1))));
+    }
+
+    // Returns lagged product sums S_k = sum_{t=k}^{n-1} x_t * x_{t-k} for k = 0..lag_max,
+    // accumulating 4 lags per block in increasing-t order (Autocorrelation.cs:376-411).
+    static std::vector<double> lagged_product_sums(const std::vector<double>& x, int lag_max) {
+        const int n = static_cast<int>(x.size());
+        std::vector<double> sums(static_cast<std::size_t>(lag_max + 1), 0.0);
+        const int last = std::min(lag_max, n - 1);
+        int lag = 0;
+        for (; lag + 3 <= last; lag += 4) {
+            double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+            // Lead-in before every lag of the block has a term.
+            {
+                volatile double p0 = x[static_cast<std::size_t>(lag)] * x[0];
+                s0 += p0;
+                volatile double p1 = x[static_cast<std::size_t>(lag + 1)] * x[1];
+                s0 += p1;
+                volatile double p2 = x[static_cast<std::size_t>(lag + 1)] * x[0];
+                s1 += p2;
+                volatile double p3 = x[static_cast<std::size_t>(lag + 2)] * x[2];
+                s0 += p3;
+                volatile double p4 = x[static_cast<std::size_t>(lag + 2)] * x[1];
+                s1 += p4;
+                volatile double p5 = x[static_cast<std::size_t>(lag + 2)] * x[0];
+                s2 += p5;
+            }
+            for (int t = lag + 3; t < n; ++t) {
+                const double xt = x[static_cast<std::size_t>(t)];
+                volatile double p0 = xt * x[static_cast<std::size_t>(t - lag)];
+                volatile double p1 = xt * x[static_cast<std::size_t>(t - lag - 1)];
+                volatile double p2 = xt * x[static_cast<std::size_t>(t - lag - 2)];
+                volatile double p3 = xt * x[static_cast<std::size_t>(t - lag - 3)];
+                s0 += p0;
+                s1 += p1;
+                s2 += p2;
+                s3 += p3;
+            }
+            sums[static_cast<std::size_t>(lag)] = s0;
+            sums[static_cast<std::size_t>(lag + 1)] = s1;
+            sums[static_cast<std::size_t>(lag + 2)] = s2;
+            sums[static_cast<std::size_t>(lag + 3)] = s3;
+        }
+        for (; lag <= last; ++lag) {
+            double sum = 0.0;
+            for (int t = lag; t < n; ++t) {
+                volatile double p =
+                    x[static_cast<std::size_t>(t)] * x[static_cast<std::size_t>(t - lag)];
+                sum += p;
+            }
+            sums[static_cast<std::size_t>(lag)] = sum;
+        }
+        return sums;
+    }
+
+    static std::vector<std::array<double, 2>> uncentered_covariance(
+        const std::vector<double>& sums, int n) {
+        std::vector<std::array<double, 2>> acvf(sums.size());
+        for (std::size_t lag = 0; lag < sums.size(); ++lag)
+            acvf[lag] = {static_cast<double>(lag), sums[lag] / static_cast<double>(n)};
+        return acvf;
+    }
+
+    static std::optional<std::vector<std::array<double, 2>>> uncentered_correlation(
+        const std::vector<double>& sums) {
+        const double den = sums[0];
+        if (den == 0.0) return std::nullopt;
+        std::vector<std::array<double, 2>> acf(sums.size());
+        for (std::size_t lag = 0; lag < sums.size(); ++lag)
+            acf[lag] = {static_cast<double>(lag), sums[lag] / den};
+        return acf;
     }
 
     // Compute the autocovariance function.
-    static std::optional<std::vector<std::array<double, 2>>> covariance(const std::vector<double>& data,
-                                                                          int lag_max = -1) {
-        int n = static_cast<int>(data.size());
+    static std::optional<std::vector<std::array<double, 2>>> covariance(
+        const std::vector<double>& data, int lag_max, bool centered) {
+        const int n = static_cast<int>(data.size());
         if (lag_max < 0) lag_max = default_lag_max(n);
         if (lag_max < 1 || n < 2) return std::nullopt;
+        if (!centered) return uncentered_covariance(lagged_product_sums(data, lag_max), n);
         std::vector<std::array<double, 2>> acvf(static_cast<std::size_t>(lag_max + 1));
-        double m = numerics::data::mean(data);
+        const double m = numerics::data::mean(data);
         for (int lag = 0; lag <= lag_max; ++lag) {
             double cov = 0.0;
-            for (int t = lag; t < n; ++t)
-                cov += (data[static_cast<std::size_t>(t)] - m) * (data[static_cast<std::size_t>(t - lag)] - m);
-            acvf[static_cast<std::size_t>(lag)] = {static_cast<double>(lag), cov / static_cast<double>(n)};
+            for (int t = lag; t < n; ++t) {
+                volatile double p = (data[static_cast<std::size_t>(t)] - m) *
+                                    (data[static_cast<std::size_t>(t - lag)] - m);
+                cov += p;
+            }
+            acvf[static_cast<std::size_t>(lag)] = {static_cast<double>(lag),
+                                                   cov / static_cast<double>(n)};
         }
         return acvf;
     }
 
     // Compute the autocorrelation function.
-    static std::optional<std::vector<std::array<double, 2>>> correlation(const std::vector<double>& data,
-                                                                           int lag_max = -1) {
-        int n = static_cast<int>(data.size());
+    static std::optional<std::vector<std::array<double, 2>>> correlation(
+        const std::vector<double>& data, int lag_max, bool centered) {
+        const int n = static_cast<int>(data.size());
         if (lag_max < 0) lag_max = default_lag_max(n);
         if (lag_max < 1 || n < 2) return std::nullopt;
-        auto acf = covariance(data, lag_max);
+        if (!centered) return uncentered_correlation(lagged_product_sums(data, lag_max));
+        auto acf = covariance(data, lag_max, centered);
         if (!acf) return std::nullopt;
-        double den = (*acf)[0][1];
+        const double den = (*acf)[0][1];
         if (den == 0.0) return std::nullopt;
         for (auto& row : *acf) row[1] /= den;
         return acf;
     }
 
-    // Compute the partial autocorrelation function via the Durbin-Levinson algorithm. The
-    // result has `lag_max` rows, not `lag_max + 1` (mirrors the C# `new double[lagMax, 2]`):
-    // there is no lag-0 row, since the PACF at lag 0 is trivially 1 by definition.
-    static std::optional<std::vector<std::array<double, 2>>> partial(const std::vector<double>& data,
-                                                                       int lag_max = -1) {
-        int n = static_cast<int>(data.size());
+    // Compute the partial autocorrelation function via the Durbin-Levinson algorithm.
+    static std::optional<std::vector<std::array<double, 2>>> partial(
+        const std::vector<double>& data, int lag_max, bool centered) {
+        const int n = static_cast<int>(data.size());
         if (lag_max < 0) lag_max = default_lag_max(n);
         if (lag_max < 1 || n < 2) return std::nullopt;
-        // First compute the ACVF.
-        auto acvf = covariance(data, lag_max);
+        auto acvf = covariance(data, lag_max, centered);
         if (!acvf) return std::nullopt;
-        // Then compute PACF using the Durbin-Levinson algorithm.
         std::vector<double> phis(static_cast<std::size_t>(lag_max + 1), 0.0);
         std::vector<double> phis2(static_cast<std::size_t>(lag_max + 1), 0.0);
         std::vector<std::array<double, 2>> pacf(static_cast<std::size_t>(lag_max));
@@ -136,13 +193,15 @@ class Autocorrelation {
                 phis2[static_cast<std::size_t>(j)] = phis[static_cast<std::size_t>(i - j - 2)];
             double phinn = (*acvf)[static_cast<std::size_t>(i)][1];
             for (int j = 1; j < i; ++j)
-                phinn -= phis[static_cast<std::size_t>(j - 1)] * (*acvf)[static_cast<std::size_t>(i - j)][1];
+                phinn -= phis[static_cast<std::size_t>(j - 1)] *
+                         (*acvf)[static_cast<std::size_t>(i - j)][1];
             phinn /= vi;
             for (int j = 0; j < i - 1; ++j)
                 phis[static_cast<std::size_t>(j)] -= phinn * phis2[static_cast<std::size_t>(j)];
             vi *= 1.0 - phinn * phinn;
             phis[static_cast<std::size_t>(i - 1)] = phinn;
-            pacf[static_cast<std::size_t>(i - 1)] = {static_cast<double>(i), phis[static_cast<std::size_t>(i - 1)]};
+            pacf[static_cast<std::size_t>(i - 1)] = {static_cast<double>(i),
+                                                     phis[static_cast<std::size_t>(i - 1)]};
         }
         return pacf;
     }

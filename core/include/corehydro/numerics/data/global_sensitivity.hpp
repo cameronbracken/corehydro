@@ -1,4 +1,10 @@
-// ported from: Numerics/Data/Statistics/GlobalSensitivity.cs @ 7e8e8d1
+// ported from: Numerics/Data/Statistics/GlobalSensitivity.cs @ f97fb00
+//
+// v2.3.0 sync (@ f97fb00):
+//   - pawn() delegates to hypothesis_tests::two_sample_kolmogorov_smirnov_sorted() for exact
+//     64-bit integer counts.
+//   - borgonovo_delta() assigns each run of tied output values to the class of the run's
+//     first rank (so constant/discrete outputs do not split ties by sample index).
 #pragma once
 
 #include <algorithm>
@@ -7,6 +13,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "corehydro/numerics/data/hypothesis_tests.hpp"
 #include "corehydro/numerics/data/statistics.hpp"
 #include "corehydro/numerics/tools.hpp"
 
@@ -39,22 +46,6 @@ inline std::vector<std::size_t> sort_indices_by(const std::vector<double>& value
     return order;
 }
 
-inline double two_sample_kolmogorov_smirnov(const std::vector<double>& first,
-                                            const std::vector<double>& second) {
-    std::size_t i = 0;
-    std::size_t j = 0;
-    double supremum = 0.0;
-    while (i < first.size() && j < second.size()) {
-        const double value = std::min(first[i], second[j]);
-        while (i < first.size() && first[i] == value) ++i;
-        while (j < second.size() && second[j] == value) ++j;
-        supremum = std::max(supremum,
-                            std::fabs(static_cast<double>(i) / first.size() -
-                                      static_cast<double>(j) / second.size()));
-    }
-    return supremum;
-}
-
 }  // namespace detail
 
 inline double first_order_sobol(const std::vector<double>& x, const std::vector<double>& y,
@@ -75,8 +66,9 @@ inline double first_order_sobol(const std::vector<double>& x, const std::vector<
 
     double between_variance = 0.0;
     for (int bin = 0; bin < bins; ++bin) {
-        const std::size_t start = static_cast<std::size_t>(bin) * n / bins;
-        const std::size_t end = static_cast<std::size_t>(bin + 1) * n / bins;
+        const std::size_t start = static_cast<std::size_t>(bin) * n / static_cast<std::size_t>(bins);
+        const std::size_t end =
+            static_cast<std::size_t>(bin + 1) * n / static_cast<std::size_t>(bins);
         double bin_mean = 0.0;
         for (std::size_t i = start; i < end; ++i) bin_mean += y[order[i]];
         bin_mean /= static_cast<double>(end - start);
@@ -84,7 +76,7 @@ inline double first_order_sobol(const std::vector<double>& x, const std::vector<
         between_variance += static_cast<double>(end - start) * difference * difference;
     }
     between_variance /= static_cast<double>(n);
-    return std::clamp(between_variance / total_variance, 0.0, 1.0);
+    return corehydro::numerics::clamp(between_variance / total_variance, 0.0, 1.0);
 }
 
 inline std::vector<double> pawn(const std::vector<double>& x, const std::vector<double>& y,
@@ -96,14 +88,15 @@ inline std::vector<double> pawn(const std::vector<double>& x, const std::vector<
     std::sort(sorted_y.begin(), sorted_y.end());
     std::vector<double> result(static_cast<std::size_t>(bins));
     for (int bin = 0; bin < bins; ++bin) {
-        const std::size_t start = static_cast<std::size_t>(bin) * n / bins;
-        const std::size_t end = static_cast<std::size_t>(bin + 1) * n / bins;
+        const std::size_t start = static_cast<std::size_t>(bin) * n / static_cast<std::size_t>(bins);
+        const std::size_t end =
+            static_cast<std::size_t>(bin + 1) * n / static_cast<std::size_t>(bins);
         std::vector<double> bin_y;
         bin_y.reserve(end - start);
         for (std::size_t i = start; i < end; ++i) bin_y.push_back(y[order[i]]);
         std::sort(bin_y.begin(), bin_y.end());
         result[static_cast<std::size_t>(bin)] =
-            detail::two_sample_kolmogorov_smirnov(bin_y, sorted_y);
+            hypothesis_tests::two_sample_kolmogorov_smirnov_sorted(bin_y, sorted_y);
     }
     return result;
 }
@@ -123,19 +116,35 @@ inline double borgonovo_delta(const std::vector<double>& x, const std::vector<do
     }
     const auto x_order = detail::sort_indices_by(x);
     const auto y_order = detail::sort_indices_by(y);
-    std::vector<int> y_class(n);
-    std::vector<int> class_counts(static_cast<std::size_t>(y_bins));
+
+    // Assign each rank its equal-frequency output class.
+    std::vector<int> rank_class(n);
     for (int class_index = 0; class_index < y_bins; ++class_index) {
-        const std::size_t start = static_cast<std::size_t>(class_index) * n / y_bins;
-        const std::size_t end = static_cast<std::size_t>(class_index + 1) * n / y_bins;
-        class_counts[static_cast<std::size_t>(class_index)] = static_cast<int>(end - start);
-        for (std::size_t i = start; i < end; ++i) y_class[y_order[i]] = class_index;
+        const std::size_t start =
+            static_cast<std::size_t>(class_index) * n / static_cast<std::size_t>(y_bins);
+        const std::size_t end =
+            static_cast<std::size_t>(class_index + 1) * n / static_cast<std::size_t>(y_bins);
+        for (std::size_t i = start; i < end; ++i) rank_class[i] = class_index;
     }
+
+    // Tied outputs are one value, so a run of equal outputs takes the class of its first rank.
+    std::vector<int> y_class(n);
+    std::vector<int> class_counts(static_cast<std::size_t>(y_bins), 0);
+    std::size_t run_start = 0;
+    for (std::size_t r = 0; r < n; ++r) {
+        if (y[y_order[r]] != y[y_order[run_start]]) run_start = r;
+        const int c = rank_class[run_start];
+        y_class[y_order[r]] = c;
+        ++class_counts[static_cast<std::size_t>(c)];
+    }
+
     double delta = 0.0;
     std::vector<int> conditional_counts(static_cast<std::size_t>(y_bins));
     for (int bin = 0; bin < x_bins; ++bin) {
-        const std::size_t start = static_cast<std::size_t>(bin) * n / x_bins;
-        const std::size_t end = static_cast<std::size_t>(bin + 1) * n / x_bins;
+        const std::size_t start =
+            static_cast<std::size_t>(bin) * n / static_cast<std::size_t>(x_bins);
+        const std::size_t end =
+            static_cast<std::size_t>(bin + 1) * n / static_cast<std::size_t>(x_bins);
         const std::size_t size = end - start;
         std::fill(conditional_counts.begin(), conditional_counts.end(), 0);
         for (std::size_t i = start; i < end; ++i) {
@@ -144,10 +153,12 @@ inline double borgonovo_delta(const std::vector<double>& x, const std::vector<do
         double total_variation = 0.0;
         for (int class_index = 0; class_index < y_bins; ++class_index) {
             total_variation += std::fabs(
-                static_cast<double>(conditional_counts[static_cast<std::size_t>(class_index)]) / size -
-                static_cast<double>(class_counts[static_cast<std::size_t>(class_index)]) / n);
+                static_cast<double>(conditional_counts[static_cast<std::size_t>(class_index)]) /
+                    static_cast<double>(size) -
+                static_cast<double>(class_counts[static_cast<std::size_t>(class_index)]) /
+                    static_cast<double>(n));
         }
-        delta += static_cast<double>(size) / n * total_variation;
+        delta += static_cast<double>(size) / static_cast<double>(n) * total_variation;
     }
     return 0.5 * delta;
 }
