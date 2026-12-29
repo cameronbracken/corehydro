@@ -37,14 +37,19 @@
 //   transforms and exact Predict() forecast values (the reverse-differencing integration).
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "corehydro/models/support/model_base.hpp"
+#include "corehydro/models/support/prior_component.hpp"
 #include "corehydro/models/support/simulatable.hpp"
 #include "corehydro/models/time_series/arima.hpp"
+#include "corehydro/models/time_series/time_series_prediction_integrator.hpp"
 #include "corehydro/models/time_series/transform_type.hpp"
+#include "corehydro/numerics/data/box_cox.hpp"
 #include "corehydro/numerics/data/time_series/time_series.hpp"
+#include "corehydro/numerics/data/yeo_johnson.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
 #include "corehydro/numerics/tools.hpp"
 #include "check.hpp"
@@ -652,11 +657,15 @@ void test_arima_irregular_interval_validate() {
 // fixtures/estimation/time_series_arima_smoke.json.
 void test_arima_p4_fixed_param_oracles() {
     // ARIMA(1,1,1)+intercept, params [diff-intercept, phi1, theta1, sigma] = [0.0, -0.5, 0.5, 1.3].
+    // v2.0.1 changed the default training window on a 20-point series from 30 (effective 20)
+    // to 16; pin explicit full-20-point training to retain these fixed-param oracles.
     TimeSeries series(TimeInterval::OneDay, kT0,
                       std::vector<double>{10.2, 11.5, 9.8, 12.1, 13.4, 11.9, 10.6, 12.8, 14.0,
                                           13.1, 11.7, 12.5, 13.9, 15.2, 14.1, 12.9, 13.6, 15.0,
                                           16.2, 14.8});
     ARIMA arima(series, 1, 1, 1, true);
+    arima.set_use_default_training_steps(false);
+    arima.set_training_time_steps(20);
     arima.set_transform_type(Transform::None);
     std::vector<double> p{0.0, -0.5, 0.5, 1.3};
     CHECK_NEAR(arima.data_log_likelihood(p), -31.02818097335498, 1e-9);
@@ -664,6 +673,409 @@ void test_arima_p4_fixed_param_oracles() {
     CHECK_NEAR(res[0], 0.0, 1e-9);
     CHECK_NEAR(res[8], -0.9050781250000004, 1e-9);
 }
+
+// ===================== v2.0.1 regression tests =====================
+
+namespace v201_arima {
+
+using corehydro::models::PriorComponentType;
+namespace integrator = corehydro::models::time_series_prediction_integrator;
+using corehydro::numerics::data::BoxCox;
+using corehydro::numerics::data::DateTime;
+using corehydro::numerics::data::YeoJohnson;
+
+TimeSeries make_series_n(int count) {
+    TimeSeries ts(TimeInterval::OneYear, DateTime(1980, 1, 1),
+                  DateTime(1980 + count - 1, 1, 1));
+    for (int i = 0; i < ts.count(); ++i)
+        ts[i].set_value(100.0 + 10.0 * std::sin(i / 2.0) + i);
+    return ts;
+}
+
+TimeSeries make_daily(const std::vector<double>& values, DateTime start = DateTime(2002, 3, 4)) {
+    return TimeSeries(TimeInterval::OneDay, start, values);
+}
+
+template <typename Ex, typename Fn>
+bool throws_type(Fn&& fn) {
+    try {
+        fn();
+    } catch (const Ex&) {
+        return true;
+    } catch (...) {
+        return false;
+    }
+    return false;
+}
+
+void test_prediction_integrator_unit() {
+    TimeSeries levels = make_daily({10.0, 14.0, 15.0, 999.0});
+    CHECK_TRUE(throws_type<std::out_of_range>(
+        [&] { integrator::reconstruct_conditional_levels({2.0, 2.0}, levels, 3, 0); }));
+    CHECK_TRUE(throws_type<std::out_of_range>(
+        [&] { integrator::reconstruct_conditional_levels({2.0, 2.0}, levels, 0, 1); }));
+    CHECK_TRUE(throws_type<std::out_of_range>(
+        [&] { integrator::reconstruct_conditional_levels({2.0, 2.0}, levels, 4, 1); }));
+    CHECK_THROWS(
+        integrator::reconstruct_conditional_levels({2.0, 2.0, 2.0, 2.0}, levels, 5, 1));
+
+    auto d1 = integrator::reconstruct_conditional_levels({2.0, 2.0, 2.0, 2.0}, levels, 3, 1);
+    const std::vector<double> d1_exp = {10.0, 12.0, 16.0, 17.0, 19.0};
+    CHECK_EQ(d1.size(), d1_exp.size());
+    for (std::size_t i = 0; i < d1_exp.size(); ++i) CHECK_NEAR(d1[i], d1_exp[i], 1e-12);
+
+    TimeSeries levels2 = make_daily({1.0, 4.0, 10.0, 999.0});
+    auto d2 = integrator::reconstruct_conditional_levels({2.0, 2.0, 2.0}, levels2, 3, 2);
+    const std::vector<double> d2_exp = {1.0, 4.0, 9.0, 18.0, 28.0};
+    CHECK_EQ(d2.size(), d2_exp.size());
+    for (std::size_t i = 0; i < d2_exp.size(); ++i) CHECK_NEAR(d2[i], d2_exp[i], 1e-12);
+}
+
+void test_arima_default_training_window() {
+    // Floor d + max(p,q) + k + 10 wins on 20-step series.
+    CHECK_EQ(ARIMA(make_series_n(20), 1, 1, 2, true).training_time_steps(), 18);   // 1+2+5+10
+    CHECK_EQ(ARIMA(make_series_n(20), 2, 2, 1, false).training_time_steps(), 18);  // 2+2+4+10
+
+    // Structural setters recompute default window.
+    ARIMA m(make_series_n(20), 2, 0, 0, true);
+    CHECK_EQ(m.training_time_steps(), 16);
+    m.set_d_order(2);
+    CHECK_EQ(m.training_time_steps(), 18);
+
+    // Window assigned while default is on is recomputed by next structural change;
+    // manual window with use_default_training_steps == false is preserved.
+    ARIMA m2(make_series_n(20), 1, 0, 0, true);
+    m2.set_training_time_steps(12);
+    CHECK_TRUE(m2.use_default_training_steps());
+    m2.set_p_order(2);
+    CHECK_EQ(m2.training_time_steps(), 16);
+
+    m2.set_use_default_training_steps(false);
+    m2.set_training_time_steps(12);
+    m2.set_p_order(3);
+    CHECK_EQ(m2.training_time_steps(), 12);
+
+    // 12-step series too short -> validation names minimum (14 for ARIMA(1,0,0)+intercept).
+    auto r12 = ARIMA(make_series_n(12), 1, 0, 0, true).validate();
+    CHECK_TRUE(!r12.is_valid);
+    CHECK_TRUE(messages_contain(r12, "needs at least 14 training steps"));
+}
+
+void test_arima_conditional_likelihood_and_empty_sum() {
+    // Transcribed from ARIMAConditionalLikelihoodTests.cs @ 0d478ef: exact hand-calculated
+    // ARIMA(1,1,1) Logarithmic recurrence + Jacobian over raw indices 2..5.
+    const std::vector<double> diffs = {0.10, -0.05, 0.20, 0.03, -0.08};
+    std::vector<double> transformed(diffs.size() + 1);
+    transformed[0] = std::log(10.0);
+    for (std::size_t i = 0; i < diffs.size(); ++i) transformed[i + 1] = transformed[i] + diffs[i];
+    std::vector<double> raw(transformed.size());
+    for (std::size_t i = 0; i < transformed.size(); ++i) raw[i] = std::exp(transformed[i]);
+
+    TimeSeries ts = make_daily(raw, DateTime(2000, 1, 1));
+    ARIMA model(ts, 1, 1, 1, false);
+    model.set_use_default_training_steps(false);
+    model.set_transform_type(Transform::Logarithmic);
+    model.set_training_time_steps(ts.count());
+    model.set_default_parameters();
+
+    const double phi = 0.4, theta = -0.2, sigma = 0.3;
+    std::vector<double> params = {phi, theta, sigma};
+    std::vector<double> exp_res(diffs.size(), 0.0);
+    for (std::size_t i = 1; i < diffs.size(); ++i)
+        exp_res[i] = diffs[i] - phi * diffs[i - 1] - theta * exp_res[i - 1];
+
+    auto act_res = model.residuals(params);
+    CHECK_EQ(act_res.size(), exp_res.size());
+    for (std::size_t i = 0; i < exp_res.size(); ++i) CHECK_NEAR(act_res[i], exp_res[i], 1e-12);
+
+    double exp_ll = 0.0;
+    for (std::size_t i = 1; i < exp_res.size(); ++i) {
+        double z = exp_res[i] / sigma;
+        exp_ll += -std::log(sigma) - 0.5 * std::log(2.0 * corehydro::numerics::kPi) - 0.5 * z * z;
+    }
+    for (std::size_t raw_i = 2; raw_i < raw.size(); ++raw_i) exp_ll -= std::log(raw[raw_i]);
+    CHECK_NEAR(model.data_log_likelihood(params), exp_ll, 1e-12);
+
+    // Empty conditional sum (trainingDifferenceCount <= maxOrder) -> -inf + validation error.
+    ARIMA empty_sum(make_series_n(20), 2, 1, 1, true);
+    empty_sum.set_use_default_training_steps(false);
+    empty_sum.set_training_time_steps(3);  // 3 - 1 = 2 differences <= max(2, 1) = 2
+    auto ep = empty_sum.parameter_values();
+    CHECK_TRUE(empty_sum.data_log_likelihood(ep) == -std::numeric_limits<double>::infinity());
+    auto ev = empty_sum.validate();
+    CHECK_TRUE(!ev.is_valid);
+    CHECK_TRUE(messages_contain(ev, "differenced model steps, which must exceed the conditional"));
+}
+
+void test_arima_transform_state_pointwise_jacobian_and_clone() {
+    const std::vector<double> raw = {12.0, 15.5, 14.2, 18.9, 21.3, 19.8,
+                                     24.6, 23.1, 27.4, 26.0, 30.2, 29.5};
+    std::vector<double> logged(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) logged[i] = std::log(raw[i]);
+
+    // Logarithmic pointwise Jacobian attribution (first raw index = d + max(p,q) = 2).
+    {
+        ARIMA m_log(make_daily(raw), 1, 1, 1, true);
+        m_log.set_use_default_training_steps(false);
+        m_log.set_transform_type(Transform::Logarithmic);
+        m_log.set_training_time_steps(static_cast<int>(raw.size()));
+
+        ARIMA m_plain(make_daily(logged), 1, 1, 1, true);
+        m_plain.set_use_default_training_steps(false);
+        m_plain.set_training_time_steps(static_cast<int>(raw.size()));
+
+        std::vector<double> p = {0.05, 0.4, -0.2, 0.3};
+        auto pw = m_log.pointwise_data_log_likelihood(p);
+        auto pl = m_plain.pointwise_data_log_likelihood(p);
+        auto comps = m_log.pointwise_data_log_likelihood_components(p);
+        CHECK_EQ(pw.size(), raw.size() - 2);
+        double sum = 0.0;
+        for (std::size_t i = 0; i < pw.size(); ++i) {
+            double expected = pl[i] - std::log(raw[2 + i]);
+            CHECK_NEAR(pw[i], expected, 1e-12);
+            CHECK_NEAR(comps[i].log_likelihood(), expected, 1e-12);
+            sum += pw[i];
+        }
+        CHECK_NEAR(sum, m_log.data_log_likelihood(p), 1e-10);
+    }
+
+    // Box-Cox pointwise Jacobian attribution + manual lambda rebuilds differenced series + clone.
+    {
+        const double lambda = 0.5;
+        std::vector<double> bc(raw.size());
+        for (std::size_t i = 0; i < raw.size(); ++i) bc[i] = BoxCox::transform(raw[i], lambda);
+
+        ARIMA m_bc(make_daily(raw), 1, 1, 1, true);
+        m_bc.set_use_default_training_steps(false);
+        m_bc.set_transform_type(Transform::BoxCox);
+        m_bc.set_training_time_steps(static_cast<int>(raw.size()));
+        m_bc.set_transform_parameters(lambda, std::numeric_limits<double>::quiet_NaN());
+
+        ARIMA m_plain(make_daily(bc), 1, 1, 1, true);
+        m_plain.set_use_default_training_steps(false);
+        m_plain.set_training_time_steps(static_cast<int>(raw.size()));
+
+        std::vector<double> p = {0.05, 0.4, -0.2, 0.3};
+        auto pw = m_bc.pointwise_data_log_likelihood(p);
+        auto pl = m_plain.pointwise_data_log_likelihood(p);
+        for (std::size_t i = 0; i < pw.size(); ++i)
+            CHECK_NEAR(pw[i], pl[i] + (lambda - 1.0) * std::log(raw[2 + i]), 1e-12);
+
+        // Changing manual lambda rebuilds differenced_series().
+        double diff0_before = m_bc.differenced_series()[0].value();
+        m_bc.set_transform_parameters(0.25, std::numeric_limits<double>::infinity());
+        CHECK_NEAR(m_bc.transform_lambda(), 0.25, 1e-12);
+        CHECK_TRUE(std::fabs(m_bc.differenced_series()[0].value() - diff0_before) > 1e-6);
+
+        // Clone preserves manual lambda and independent parameters.
+        m_bc.set_parameter_values(p);
+        ARIMA c = m_bc.clone();
+        CHECK_NEAR(c.transform_lambda(), 0.25, 1e-12);
+        CHECK_EQ(c.training_time_steps(), m_bc.training_time_steps());
+        m_bc.parameters()[0].set_value(99.0);
+        CHECK_NEAR(c.parameters()[0].value(), 0.05, 1e-12);
+
+        CHECK_TRUE(throws_type<std::out_of_range>(
+            [&] { c.set_transform_parameters(std::numeric_limits<double>::quiet_NaN()); }));
+    }
+
+    // Holdout isolation for automatic Box-Cox fit.
+    {
+        std::vector<double> a = {1.1, 1.3, 1.8, 2.7, 5.0, 12.0, 18.0, 31.0, 54.0, 80.0};
+        std::vector<double> b = {1.1, 1.3, 1.8, 2.7, 5.0, 12.0, 18.0, 31.0, 5400.0, 0.031};
+        ARIMA ma(make_daily(a), 1, 0, 0, false);
+        ma.set_use_default_training_steps(false);
+        ma.set_training_time_steps(8);
+        ma.set_transform_type(Transform::BoxCox);
+        ARIMA mb(make_daily(b), 1, 0, 0, false);
+        mb.set_use_default_training_steps(false);
+        mb.set_training_time_steps(8);
+        mb.set_transform_type(Transform::BoxCox);
+        CHECK_NEAR(ma.transform_lambda(), mb.transform_lambda(), 1e-12);
+    }
+}
+
+void test_arima_invalid_scale_and_prior_metadata() {
+    TimeSeries ts = make_daily({1.25, -0.5, 2.0, 0.75, -1.5});
+    ARIMA m(ts, 1, 0, 0, false);
+    m.set_use_jeffreys_rule_for_scale(true);
+
+    std::vector<double> valid_p = {0.0, 1.75};
+    auto valid_pw = m.pointwise_data_log_likelihood(valid_p);
+    auto valid_dc = m.pointwise_data_log_likelihood_components(valid_p);
+    auto valid_pc = m.pointwise_prior_log_likelihood(valid_p);
+
+    int jeff = 0;
+    for (const auto& c : valid_pc)
+        if (c.type() == PriorComponentType::JeffreysScalePrior) ++jeff;
+    CHECK_EQ(jeff, 1);
+
+    for (double bad : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
+                       std::numeric_limits<double>::infinity(),
+                       -std::numeric_limits<double>::infinity()}) {
+        std::vector<double> bad_p = {0.0, bad};
+        CHECK_TRUE(m.data_log_likelihood(bad_p) == -std::numeric_limits<double>::infinity());
+        CHECK_TRUE(m.prior_log_likelihood(bad_p) == -std::numeric_limits<double>::infinity());
+        CHECK_TRUE(m.log_likelihood(bad_p) == -std::numeric_limits<double>::infinity());
+        auto pw = m.pointwise_data_log_likelihood(bad_p);
+        CHECK_EQ(pw.size(), valid_pw.size());
+        for (double v : pw) CHECK_TRUE(v == -std::numeric_limits<double>::infinity());
+        auto dc = m.pointwise_data_log_likelihood_components(bad_p);
+        CHECK_EQ(dc.size(), valid_dc.size());
+        for (const auto& c : dc)
+            CHECK_TRUE(c.log_likelihood() == -std::numeric_limits<double>::infinity());
+        auto pc = m.pointwise_prior_log_likelihood(bad_p);
+        CHECK_EQ(pc.size(), valid_pc.size());
+        CHECK_TRUE(pc[1].log_likelihood() == -std::numeric_limits<double>::infinity());
+        double s = 0.0;
+        for (const auto& c : pc) s += c.log_likelihood();
+        CHECK_TRUE(s == -std::numeric_limits<double>::infinity());
+    }
+}
+
+void test_arima_prediction_reintegration_and_guards() {
+    // d=1 boundary conditioning + component alignment.
+    {
+        ARIMA m(make_daily({10, 14, 15, 999}), 0, 1, 0, true);
+        m.set_use_default_training_steps(false);
+        m.set_training_time_steps(3);
+        auto r = m.predict_components({2.0, 1.0}, 2, -1);
+        const std::vector<double> exp_y = {10.0, 12.0, 16.0, 17.0, 19.0};
+        CHECK_EQ(r.y.size(), exp_y.size());
+        for (std::size_t i = 0; i < exp_y.size(); ++i) CHECK_NEAR(r.y[i], exp_y[i], 1e-12);
+        CHECK_NEAR(r.intercept_part[0], 0.0, 1e-12);
+        for (std::size_t i = 1; i < exp_y.size(); ++i)
+            CHECK_NEAR(r.intercept_part[i], 2.0, 1e-12);
+    }
+
+    // d=2 boundary conditioning + quadratic exact reintegration.
+    {
+        ARIMA m(make_daily({1, 4, 9, 16, 25, 36}), 0, 2, 0, true);
+        m.set_use_default_training_steps(false);
+        m.set_training_time_steps(6);
+        auto r = m.predict_components({2.0, 1.0}, 2, -1);
+        const std::vector<double> exp_y = {1, 4, 9, 16, 25, 36, 49, 64};
+        CHECK_EQ(r.y.size(), exp_y.size());
+        for (std::size_t i = 0; i < exp_y.size(); ++i) CHECK_NEAR(r.y[i], exp_y[i], 1e-12);
+        CHECK_NEAR(r.intercept_part[0], 0.0, 1e-12);
+        CHECK_NEAR(r.intercept_part[1], 0.0, 1e-12);
+        for (std::size_t i = 2; i < exp_y.size(); ++i)
+            CHECK_NEAR(r.intercept_part[i], 2.0, 1e-12);
+    }
+
+    // Log ARIMA(1,1,1) model-scale differences -> single inverse transform.
+    {
+        std::vector<double> raw = {std::exp(1.0), std::exp(1.5), std::exp(1.6), std::exp(9.0)};
+        ARIMA m(make_daily(raw), 1, 1, 1, true);
+        m.set_use_default_training_steps(false);
+        m.set_transform_type(Transform::Logarithmic);
+        m.set_training_time_steps(3);
+        auto y = m.predict_components({0.05, 0.5, 0.25, 0.2}, 2, -1).y;
+        const std::vector<double> exp_t = {1.0, 1.5, 1.775, 1.63125, 1.671875};
+        for (std::size_t i = 0; i < exp_t.size(); ++i)
+            CHECK_NEAR(y[i], std::exp(exp_t[i]), 1e-12);
+    }
+
+    // Negative forecast_steps guard + short generate_random_series clamp on differenced ARIMA(1,1,0).
+    {
+        const std::vector<double> raw = {12.0, 15.5, 14.2, 18.9, 21.3, 19.8,
+                                         24.6, 23.1, 27.4, 26.0, 30.2, 29.5};
+        const std::vector<double> params = {0.5, 0.3, 1.2};
+        ARIMA m(make_daily(raw), 1, 1, 0, true);
+        m.set_use_default_training_steps(false);
+        m.set_training_time_steps(static_cast<int>(raw.size()));
+        m.set_parameter_values(params);
+
+        CHECK_TRUE(throws_type<std::out_of_range>([&] { m.predict_components(params, -1, -1); }));
+        CHECK_TRUE(throws_type<std::out_of_range>([&] { m.predict(-1); }));
+        CHECK_TRUE(throws_type<std::out_of_range>([&] { m.generate_random_series(0); }));
+        CHECK_TRUE(throws_type<std::out_of_range>([&] { m.generate_random_series(-1); }));
+
+        int short_steps = m.training_time_steps() - 5;
+        auto exp_y = m.predict_components(params, 0, 4242).y;
+        auto gen = m.generate_random_series(short_steps, 4242);
+        CHECK_EQ(gen.count(), short_steps);
+        for (int i = 0; i < short_steps; ++i)
+            CHECK_NEAR(gen[i].value(), exp_y[static_cast<std::size_t>(i)], 0.0);
+    }
+}
+
+void test_arima_generation_integration_and_transform() {
+    // Bit-for-bit C# MersenneTwister golden from TimeSeriesGenerationTransformTests.cs @ 0d478ef.
+    const std::vector<double> arima_model_scale = {
+        1.5504888464633453, 2.245464762138672,  0.2062780780166804,
+        0.49593324179260784, 0.9224018499700285, 0.8145819937498172,
+        2.459490777492791,  -0.4843239510513987};
+
+    ARIMA m0;
+    m0.set_p_order(1);
+    m0.set_d_order(0);
+    m0.set_q_order(1);
+    m0.set_include_intercept(true);
+    m0.set_parameter_values({1.1, 0.4, -0.25, 0.7});
+    auto g0 = m0.generate_random_values(8, 13581);
+    for (std::size_t i = 0; i < arima_model_scale.size(); ++i)
+        CHECK_NEAR(g0[i], arima_model_scale[i], 1e-12);
+
+    // Yeo-Johnson d=1 generation: integrates from observed transformed anchor, then inverse-transforms.
+    const double lambda = 0.6;
+    std::vector<double> t_data = {2, 3, 4, 5, 6};
+    std::vector<double> raw_data(t_data.size());
+    for (std::size_t i = 0; i < t_data.size(); ++i)
+        raw_data[i] = YeoJohnson::inverse_transform(t_data[i], lambda);
+    ARIMA m1(make_daily(raw_data), 1, 1, 1, true);
+    m1.set_transform_type(Transform::YeoJohnson);
+    m1.set_transform_parameters(lambda, std::numeric_limits<double>::quiet_NaN());
+    m1.set_parameter_values({1.1, 0.4, -0.25, 0.7});
+
+    std::vector<double> exp_t(8);
+    exp_t[0] = t_data[0];
+    for (std::size_t i = 1; i < exp_t.size(); ++i) exp_t[i] = exp_t[i - 1] + arima_model_scale[i - 1];
+    auto g1 = m1.generate_random_values(8, 13581);
+    for (std::size_t i = 0; i < exp_t.size(); ++i)
+        CHECK_NEAR(g1[i], YeoJohnson::inverse_transform(exp_t[i], lambda), 1e-12);
+
+    // d=2 observed vs zero anchors.
+    ARIMA att(make_daily({4.0, 7.0, 12.0, 19.0, 28.0}), 0, 2, 0, true);
+    att.set_parameter_values({0.5, 1.0});
+    ARIMA unatt;
+    unatt.set_p_order(0);
+    unatt.set_d_order(2);
+    unatt.set_q_order(0);
+    unatt.set_include_intercept(true);
+    unatt.set_parameter_values({0.5, 1.0});
+    auto ga = att.generate_random_values(7, 24680);
+    auto gu = unatt.generate_random_values(7, 24680);
+    for (int i = 0; i < 7; ++i)
+        CHECK_NEAR(ga[static_cast<std::size_t>(i)] - gu[static_cast<std::size_t>(i)],
+                   4.0 + 3.0 * i, 1e-12);
+
+    // sample_size <= d returns requested anchors after inverse transform.
+    std::vector<double> raw_exp = {std::exp(2.0), std::exp(3.0), std::exp(4.0)};
+    ARIMA log_att(make_daily(raw_exp), 0, 2, 0, true);
+    log_att.set_transform_type(Transform::Logarithmic);
+    log_att.set_parameter_values({0.5, 1.0});
+    auto la1 = log_att.generate_random_values(1, 9876);
+    auto la2 = log_att.generate_random_values(2, 9876);
+    CHECK_EQ(la1.size(), 1u);
+    CHECK_NEAR(la1[0], raw_exp[0], 1e-12);
+    CHECK_EQ(la2.size(), 2u);
+    CHECK_NEAR(la2[0], raw_exp[0], 1e-12);
+    CHECK_NEAR(la2[1], raw_exp[1], 1e-12);
+
+    ARIMA log_unatt;
+    log_unatt.set_p_order(0);
+    log_unatt.set_d_order(2);
+    log_unatt.set_q_order(0);
+    log_unatt.set_include_intercept(true);
+    log_unatt.set_transform_type(Transform::Logarithmic);
+    log_unatt.set_parameter_values({0.5, 1.0});
+    auto lu2 = log_unatt.generate_random_values(2, 9876);
+    CHECK_NEAR(lu2[0], 1.0, 1e-12);
+    CHECK_NEAR(lu2[1], 1.0, 1e-12);
+}
+
+}  // namespace v201_arima
 
 int main() {
     test_arima_constructors();
@@ -684,6 +1096,15 @@ int main() {
     test_arima_irregular_interval_validate();
 
     test_arima_p4_fixed_param_oracles();
+
+    // v2.0.1 regressions.
+    v201_arima::test_prediction_integrator_unit();
+    v201_arima::test_arima_default_training_window();
+    v201_arima::test_arima_conditional_likelihood_and_empty_sum();
+    v201_arima::test_arima_transform_state_pointwise_jacobian_and_clone();
+    v201_arima::test_arima_invalid_scale_and_prior_metadata();
+    v201_arima::test_arima_prediction_reintegration_and_guards();
+    v201_arima::test_arima_generation_integration_and_transform();
 
     return chtest::summary("arima");
 }

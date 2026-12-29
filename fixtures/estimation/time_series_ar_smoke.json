@@ -1,7 +1,7 @@
 {
   "target": "MaximumLikelihood",
   "kind": "model_estimation",
-  "source": "Emitter oracle (Task P4): the fitted parameters, log-likelihood, AIC and the seeded ISimulatable draw are dumped from the REAL RMC.BestFit AutoRegressive MLE (Numerics @ a2c4dbf, RMC-BestFit @ fc28c0c) via tools/oracle_emitter and reproduced by tools/verify_oracles.py. Optimizer-dependent fit quantities carry rel 1e-8 (the C++/R/Python port reproduces the C# values to ~1e-13). The seeded draw is taken off the FITTED + pinned model (P3 arm); the fit-independent bit-identity of the MersenneTwister stream is proven separately in time_series_ar_sim.json at rel 1e-9.",
+  "source": "Emitter oracle (Task P4, re-pinned at RMC-BestFit v2.0.1 @ 0d478ef -- DefaultTrainingWindow = 16 on N = 20): the fitted parameters, log-likelihood, AIC and the seeded ISimulatable draw are dumped from the REAL RMC.BestFit AutoRegressive MLE via tools/oracle_emitter and reproduced by tools/verify_oracles.py. Optimizer-dependent fit quantities carry rel 1e-8. The seeded draw is taken off the FITTED + pinned model; the fit-independent bit-identity of the MersenneTwister stream is proven separately in time_series_ar_sim.json at rel 1e-9.",
   "datasets": {
     "series": [10.2, 11.5, 9.8, 12.1, 13.4, 11.9, 10.6, 12.8, 14.0, 13.1, 11.7, 12.5, 13.9, 15.2, 14.1, 12.9, 13.6, 15.0, 16.2, 14.8]
   },
@@ -22,13 +22,13 @@
         "seed": 42
       },
       "assertions": [
-        { "method": "parameter", "args": [0], "expected": 13.490939683928751, "mode": "rel", "tol": 1e-8 },
-        { "method": "parameter", "args": [2], "expected": 1.2206679594612502, "mode": "rel", "tol": 1e-8 },
-        { "method": "max_log_likelihood", "args": [], "expected": -30.74885080460084, "mode": "rel", "tol": 1e-8 },
-        { "method": "aic", "args": [], "expected": 67.49770160920167, "mode": "rel", "tol": 1e-8 },
-        { "method": "simulated_value", "args": [0], "expected": 13.100506116529186, "mode": "rel", "tol": 1e-8 },
-        { "method": "simulated_value", "args": [1], "expected": 14.264583605155542, "mode": "rel", "tol": 1e-8 },
-        { "method": "simulated_value", "args": [4], "expected": 14.503390895514606, "mode": "rel", "tol": 1e-8 }
+        { "method": "parameter", "args": [0], "expected": 12.786422860278249, "mode": "rel", "tol": 1e-8 },
+        { "method": "parameter", "args": [2], "expected": 1.1881872271391318, "mode": "rel", "tol": 1e-8 },
+        { "method": "max_log_likelihood", "args": [], "expected": -23.86947648318343, "mode": "rel", "tol": 1e-8 },
+        { "method": "aic", "args": [], "expected": 53.73895296636686, "mode": "rel", "tol": 1e-8 },
+        { "method": "simulated_value", "args": [0], "expected": 12.406378332825199, "mode": "rel", "tol": 1e-8 },
+        { "method": "simulated_value", "args": [1], "expected": 13.597218691453779, "mode": "rel", "tol": 1e-8 },
+        { "method": "simulated_value", "args": [4], "expected": 13.522076936427904, "mode": "rel", "tol": 1e-8 }
       ]
     }
   ]

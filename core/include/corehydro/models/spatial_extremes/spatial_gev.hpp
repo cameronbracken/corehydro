@@ -1,82 +1,56 @@
-// ported from: upstream/RMC-BestFit/src/RMC.BestFit/Models/SpatialExtremes/SpatialGEV.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/SpatialExtremes/SpatialGEV.cs @ 0d478ef
 //
 // Spatial Generalized Extreme Value (GEV) model following Renard's Bayesian Hierarchical Model
 // framework. Four levels assembled from the earlier Phase-7a leaves:
 //   Level 1 (Data):    Y_ij | theta_j ~ GEV(xi_j, alpha_j, kappa_j) via the ported
-//                      GeneralizedExtremeValue leaf.
+//                      GeneralizedExtremeValue leaf, with optional Gaussian-copula spatial
+//                      dependence marginalized over each row's observed-site subset.
 //   Level 2 (Process): per-parameter spatial trends (GeneralLinearFunction, log-link default for
-//                      location + scale), latent GP spatial errors (S3 SpatialRegressionErrors),
-//                      and optional Gaussian-copula spatial dependence (S2 GaussianCopula).
-//   Level 3 (Priors):  Uniform hyperparameter priors seeded from at-site data moments.
+//                      location + scale) and latent GP spatial errors (SpatialRegressionErrors).
+//   Level 3 (Priors):  Uniform hyperparameter priors seeded from at-site data moments (using
+//                      log-space spread for latent error bounds under log links).
 //
-// Namespace (S3 precedent, C# governs): the C# namespace is RMC.BestFit.Models.SpatialExtremes,
-// and every header this file #includes (correlation models, GaussianCopula,
-// SpatialRegressionErrors, GeneralLinearFunction lives in models::trend_functions) places the
-// spatial-extremes types in corehydro::models::spatial_extremes. SpatialGEV joins them there,
-// correcting the plan/requirements shorthand corehydro::models::SpatialGEV.
-//
-// -------------------------------------------------------------------------------------------
-// PRESERVED NON-CANONICAL SPATIAL-ERROR DECOMPOSITION (C# remarks SpatialGEV.cs:833-866 and
-// 1122-1134, transcribed verbatim below). Do NOT "fix" it:
-//
-//   This model intentionally INCLUDES the Gaussian-process spatial-error log densities
-//   (location / scale / shape errors) in the returned DATA likelihood -- historically they
-//   have been treated as "data" so that the marginal site likelihood plus spatial dependence
-//   is a single integrable quantity. As a consequence:
-//     * pointwise_data_log_likelihood_components does NOT add the spatial-error contributions
-//       (it is per-site, not per-process), so its Sum() does NOT match data_log_likelihood.
-//     * pointwise_prior_log_likelihood DOES emit the spatial-error contributions as
-//       PriorComponentType::SpatialError, so its Sum() does NOT match ModelBase's
-//       prior_log_likelihood (which only sums parameter priors).
-//     * WAIC and LOO-CV (computed from pointwise_data_log_likelihood_components) therefore
-//       EXCLUDE the spatial-error term -- they reflect the marginal site-by-site predictive
-//       performance only, not the joint spatial process.
-//     * A consumer that adds data_log_likelihood + pointwise_prior_log_likelihood.Sum() would
-//       double-count the spatial-error term. Always compute the joint via the inherited
-//       ModelBase::log_likelihood (= data_log_likelihood + prior_log_likelihood) instead.
-//   This asymmetry is a known design tradeoff, deliberately violating the canonical
-//   pointwise-vs-scalar identity to surface the per-error-process contribution to the prior
-//   diagnostics panel.
-// -------------------------------------------------------------------------------------------
+// Canonical hierarchical decomposition (BestFit v2.0.1):
+//   - data_log_likelihood holds ONLY the observation log likelihood (weighted observed-site GEV
+//     log densities plus observed-site copula log density for rows with >= 2 observed sites).
+//   - prior_log_likelihood overrides ModelBase::prior_log_likelihood to sum the independent
+//     parameter priors (Level 3) and the Gaussian-process densities of enabled latent spatial
+//     errors (Level 2).
+//   - Canonical identities hold:
+//       log_likelihood == data_log_likelihood + prior_log_likelihood
+//       data_log_likelihood == sum(pointwise_data_log_likelihood)
+//       prior_log_likelihood == sum(pointwise_prior_log_likelihood)  (when all terms are finite)
 //
 // SIMPLIFICATIONS vs. the C# (documented; not behavior changes):
 //   - Thread-local clones: the C# clones trend/copula/error models per LL evaluation because it
 //     runs parallel MCMC chains. The C++ core is single-threaded by design, so the "thread-safe"
-//     / parallel remarks port as a plain per-call clone. compute_log_likelihood_internal keeps
-//     the clone-into-locals structure (it is what makes the const evaluation side-effect free),
-//     just without the concurrency motivation.
+//     / parallel remarks port as plain per-call clones keeping const evaluations side-effect free.
 //   - pointwise_prior_log_likelihood: the C# mutates `this` (SetParameterValues -> evaluate ->
-//     restore, guarded by Debug.WriteLine best-effort restores). This port computes the same
-//     quantity WITHOUT mutating `this`: parameter priors come from the flat parameters_ list
-//     (their priors are value-copied at set_default_parameters time) evaluated at the supplied
-//     values, and the spatial-error contributions come from CLONED error models set to the
-//     supplied parameter slots. The swallowed-exception restore guards therefore have no port.
-//   - generate_random_values: the C# re-applies SetParameterValues(current values) before
-//     sampling; that call only rebuilds internal MVN state the sampler never reads (the draw
-//     path reads trend Predict + error GetError, i.e. parameter values only), so it is a no-op
-//     for the sampled quantities and is omitted to keep the method const.
+//     restore). This port computes the same quantity WITHOUT mutating `this`, using flat
+//     parameters_ priors and cloned error models.
+//   - generate_random_values: stays const per the ISimulatable contract; mirrors the C#
+//     SetParameterValues(Parameters) step on local clones so dependent copula simulation always
+//     has a populated correlation matrix matching the current flat Parameters list without
+//     mutating `this`.
 //
-// Marshaling order (oracle-visible, C# SetParameterValues SpatialGEV.cs:507-569): the flat
-// parameter vector is consumed as
+// Marshaling order (oracle-visible, C# SetParameterValues): the flat parameter vector is consumed
+// as:
 //   copula -> location -> scale -> shape -> location-errors -> scale-errors -> shape-errors,
-// each block present only when its gate (Use*  &&  non-null child) is on. parameters_ is
-// assembled in exactly this order in set_default_parameters, and set_parameter_values
+// each block present only when its gate (Use* && non-null child) is on. parameters_ is assembled
+// in this order in set_default_parameters() / rebuild_parameter_list(), and set_parameter_values()
 // distributes the incoming vector to the child models in the same order.
 //
 // Aliasing note: in C# the flat Parameters list holds *references* to the child models'
 // ModelParameter objects. std::vector<ModelParameter> holds values, so this port stores VALUE
-// COPIES in parameters_ and keeps them in sync -- set_parameter_values writes each value into
-// BOTH the child model (for Predict / GetError / LogPDF) and parameters_[i] (for the estimators'
-// bounds/prior reads). This is exactly the pattern GaussianCopula (S2) and SpatialRegressionErrors
-// (S3) already use for their delegated parameters.
+// COPIES in parameters_ and keeps them in sync across set_parameter_values(), clone(),
+// create_resampled_model(), and create_reduced_model().
 //
 // Deliberately NOT ported (project-wide conventions): the XElement ctor / ToXElement()
-// (XML serialization), INotifyPropertyChanged / PropertyChanged plumbing, and the
-// SpatialGEVAnalysis wrapper class (separate file, not in S4 scope). The C# ArgumentNullException
-// null-guards on data/coordinates/trends are vacuous here (by-value / const-ref parameters cannot
-// be null); the dimension-mismatch guard IS ported. TryParseBool string-config parsing has no
-// port (it only feeds the XElement ctor).
+// (XML serialization) and INotifyPropertyChanged / PropertyChanged plumbing. The C#
+// ArgumentNullException null-guards on data/coordinates/trends/rowIndices are vacuous here
+// (by-value / const-ref parameters cannot be null); all dimension/range guards are ported.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -90,6 +64,8 @@
 #include "corehydro/models/spatial_extremes/copula_models/gaussian_copula.hpp"
 #include "corehydro/models/spatial_extremes/copula_models/spatial_regression_errors.hpp"
 #include "corehydro/models/spatial_extremes/spatial_correlation/correlation_function_type.hpp"
+#include "corehydro/models/spatial_extremes/spatial_distance_metric.hpp"
+#include "corehydro/models/spatial_extremes/spatial_distances.hpp"
 #include "corehydro/models/support/data_component.hpp"
 #include "corehydro/models/support/model_base.hpp"
 #include "corehydro/models/support/prior_component.hpp"
@@ -101,6 +77,8 @@
 #include "corehydro/numerics/distributions/generalized_extreme_value.hpp"
 #include "corehydro/numerics/distributions/normal.hpp"
 #include "corehydro/numerics/distributions/uniform.hpp"
+#include "corehydro/numerics/math/linalg/cholesky_decomposition.hpp"
+#include "corehydro/numerics/math/linalg/matrix.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
 #include "corehydro/numerics/tools.hpp"
 
@@ -206,6 +184,16 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
     bool use_log_link_for_scale() const { return use_log_link_for_scale_; }
     void set_use_log_link_for_scale(bool v) { use_log_link_for_scale_ = v; }
 
+    // Distance metric of the spatial network (C# DistanceMetric): Cartesian (default) or
+    // Geodesic. Validates coordinates before changing the metric; throws std::invalid_argument
+    // without modifying state if coordinates are invalid for the requested metric.
+    SpatialDistanceMetric distance_metric() const { return distance_metric_; }
+    void set_distance_metric(SpatialDistanceMetric value) {
+        if (distance_metric_ == value) return;
+        SpatialDistances::validate_coordinates(coordinates_, value, "value");
+        distance_metric_ = value;
+    }
+
     // Site-specific weights for weighted likelihood (mutable + const; tests write in place).
     std::vector<double>& site_weights() { return site_weights_; }
     const std::vector<double>& site_weights() const { return site_weights_; }
@@ -304,18 +292,27 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
         append_params(scale_params);
         append_params(shape_params);
 
+        // Add spatial error parameters if enabled. The latent-error bound is three times the
+        // spread of the site statistics in the space in which the error acts: log space under a
+        // log link, raw units under an identity link.
         if (use_location_errors_ && location_errors_ != nullptr) {
-            double max_loc_error = std::ceil((numerics::data::maximum(loc_list) - avg_loc) * 3);
+            double loc_spread = use_log_link_for_location_
+                                    ? log_space_spread(loc_list)
+                                    : numerics::data::maximum(loc_list) - avg_loc;
+            double max_loc_error = std::ceil(loc_spread * 3.0);
             location_errors_->set_default_parameters(std::max(max_loc_error, 1.0));
             append_params(location_errors_->parameters());
         }
         if (use_scale_errors_ && scale_errors_ != nullptr) {
-            double max_scl_error = std::ceil((numerics::data::maximum(scl_list) - avg_scl) * 3);
+            double scl_spread = use_log_link_for_scale_
+                                    ? log_space_spread(scl_list)
+                                    : numerics::data::maximum(scl_list) - avg_scl;
+            double max_scl_error = std::ceil(scl_spread * 3.0);
             scale_errors_->set_default_parameters(std::max(max_scl_error, 1.0));
             append_params(scale_errors_->parameters());
         }
         if (use_shape_errors_ && shape_errors_ != nullptr) {
-            double max_shp_error = std::ceil((numerics::data::maximum(shp_list) - avg_shp) * 3);
+            double max_shp_error = std::ceil((numerics::data::maximum(shp_list) - avg_shp) * 3.0);
             shape_errors_->set_default_parameters(std::max(max_shp_error, 0.5));
             append_params(shape_errors_->parameters());
         }
@@ -363,16 +360,36 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
                                     scale_errors_.get(), shape_errors_.get());
     }
 
-    // --- DataLogLikelihood (C# 868-876): data likelihood only (base combines with priors).
-    // INCLUDES the spatial-error log densities -- see the preserved-decomposition note. ---
+    // --- DataLogLikelihood (C# DataLogLikelihood): observation log likelihood only. The
+    // Gaussian-process densities of the latent location, scale, and shape errors belong to
+    // prior_log_likelihood() so the canonical identities hold. ---
     double data_log_likelihood(std::vector<double>& parameters) const override {
         if (parameters.size() != static_cast<std::size_t>(number_of_parameters()))
             return -std::numeric_limits<double>::infinity();
         return compute_log_likelihood_internal(parameters);
     }
 
-    // --- PointwiseDataLogLikelihood (C# 883-1090): one value per observation (time step across
-    // all sites). Does NOT include the spatial-error term (per-observation, not per-process). ---
+    // --- PriorLogLikelihood (C# PriorLogLikelihood): independent parameter priors (Level 3)
+    // plus the Gaussian-process log densities of enabled latent spatial-error vectors (Level 2).
+    // Side-effect free: evaluates each enabled error model on a local clone. ---
+    double prior_log_likelihood(std::vector<double>& parameters) const override {
+        if (parameters.size() != static_cast<std::size_t>(number_of_parameters()))
+            return -std::numeric_limits<double>::infinity();
+
+        double parameter_priors = ModelBase::prior_log_likelihood(parameters);
+        if (!numerics::is_finite(parameter_priors))
+            return -std::numeric_limits<double>::infinity();
+
+        double process_log_density = compute_spatial_error_log_density(parameters);
+        if (!numerics::is_finite(process_log_density))
+            return -std::numeric_limits<double>::infinity();
+
+        return parameter_priors + process_log_density;
+    }
+
+    // --- PointwiseDataLogLikelihood: one value per observation (row/year across observed sites),
+    // including the observed-site copula density when >= 2 sites are observed. Sums to
+    // data_log_likelihood(). ---
     std::vector<double> pointwise_data_log_likelihood(
         const std::vector<double>& parameters) const override {
         std::vector<double> result(static_cast<std::size_t>(observations()),
@@ -399,19 +416,21 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
                 gev_parameters_local(j, loc, scl, shp, lep, sep, shp_ep);
 
         const bool use_copula = use_copula_dependence_ && cop.has_value();
+        std::vector<int> observed_sites;
+        if (use_copula) observed_sites.reserve(static_cast<std::size_t>(sites()));
+
         for (int i = 0; i < observations(); ++i) {
             double obs_log_lh = 0.0;
             std::vector<double> z(static_cast<std::size_t>(sites()), 0.0);
-            bool has_data = false;
             bool valid = true;
+            if (use_copula) observed_sites.clear();
 
             for (int j = 0; j < sites(); ++j) {
                 double x =
                     at_site_data_[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)];
                 if (std::isnan(x)) continue;
-                has_data = true;
                 const std::vector<double>& gp = gev_cache[static_cast<std::size_t>(j)];
-                if (gp[1] <= 0) {
+                if (!is_valid_site_parameter_set(gp)) {
                     valid = false;
                     break;
                 }
@@ -426,6 +445,7 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
                     double u = local_gev.cdf(x);
                     z[static_cast<std::size_t>(j)] =
                         numerics::distributions::Normal::standard_z(u);
+                    observed_sites.push_back(j);
                 }
             }
 
@@ -433,8 +453,8 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
                 result[static_cast<std::size_t>(i)] = -std::numeric_limits<double>::infinity();
                 continue;
             }
-            if (use_copula && has_data) {
-                double cop_log_lh = cop->log_pdf(z);
+            if (use_copula && observed_sites.size() >= 2) {
+                double cop_log_lh = cop->log_pdf(z, observed_sites);
                 if (!numerics::is_finite(cop_log_lh)) {
                     result[static_cast<std::size_t>(i)] =
                         -std::numeric_limits<double>::infinity();
@@ -469,9 +489,9 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
         return result;
     }
 
-    // --- PointwisePriorLogLikelihood (C# 1135-1210). Emits per-parameter priors AND the
-    // SpatialError components (the deliberately-broken decomposition). Computed WITHOUT mutating
-    // `this` -- see the header simplification note. ---
+    // --- PointwisePriorLogLikelihood: emits per-parameter priors AND one SpatialError component
+    // per enabled latent error process (when finite). Sums to prior_log_likelihood() whenever
+    // every process density is finite. Computed WITHOUT mutating `this`. ---
     std::vector<PriorComponent> pointwise_prior_log_likelihood(
         const std::vector<double>& parameters) const override {
         std::vector<PriorComponent> result;
@@ -565,6 +585,38 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
             result.validation_messages.push_back(
                 "Error: Site weights must be specified for all sites.");
         }
+        if (use_copula_dependence_ && spatial_dependence_ != nullptr &&
+            spatial_dependence_->distance_metric() != distance_metric_) {
+            result.is_valid = false;
+            result.validation_messages.push_back(
+                "Error: The copula uses the " +
+                metric_name(spatial_dependence_->distance_metric()) +
+                " distance metric but the model uses " + metric_name(distance_metric_) + ".");
+        }
+        if (use_location_errors_ && location_errors_ != nullptr &&
+            location_errors_->distance_metric() != distance_metric_) {
+            result.is_valid = false;
+            result.validation_messages.push_back(
+                "Error: The location errors use the " +
+                metric_name(location_errors_->distance_metric()) +
+                " distance metric but the model uses " + metric_name(distance_metric_) + ".");
+        }
+        if (use_scale_errors_ && scale_errors_ != nullptr &&
+            scale_errors_->distance_metric() != distance_metric_) {
+            result.is_valid = false;
+            result.validation_messages.push_back(
+                "Error: The scale errors use the " +
+                metric_name(scale_errors_->distance_metric()) +
+                " distance metric but the model uses " + metric_name(distance_metric_) + ".");
+        }
+        if (use_shape_errors_ && shape_errors_ != nullptr &&
+            shape_errors_->distance_metric() != distance_metric_) {
+            result.is_valid = false;
+            result.validation_messages.push_back(
+                "Error: The shape errors use the " +
+                metric_name(shape_errors_->distance_metric()) +
+                " distance metric but the model uses " + metric_name(distance_metric_) + ".");
+        }
         return result;
     }
 
@@ -611,8 +663,9 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
         return 1.0 + (sites() - 1) * avg_corr;
     }
 
-    // --- ComputeEffectiveSampleSizeWeights (C# 1401-1444). ---
-    void compute_effective_sample_size_weights(const Grid& correlation_matrix = {}) {
+    // --- ComputeCorrelationHeuristicSiteWeights (C# ComputeCorrelationHeuristicSiteWeights):
+    // heuristic relative down-weighting of sites correlated with the rest of the network. ---
+    void compute_correlation_heuristic_site_weights(const Grid& correlation_matrix = {}) {
         const Grid corr = correlation_matrix.empty() ? compute_intersite_correlation()
                                                      : correlation_matrix;
         if (static_cast<int>(corr.size()) != sites() ||
@@ -642,28 +695,38 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
         site_weights_ = weights;
     }
 
-    // --- ConfigureForProperCoverage (C# 1571-1612): the recommended Bayesian configuration. ---
+    // --- ComputeEffectiveSampleSizeWeights: kept forwarding alias for
+    // compute_correlation_heuristic_site_weights (mirrors C# [Obsolete] alias). ---
+    void compute_effective_sample_size_weights(const Grid& correlation_matrix = {}) {
+        compute_correlation_heuristic_site_weights(correlation_matrix);
+    }
+
+    // --- ConfigureForProperCoverage: the recommended Bayesian configuration. Components adopt
+    // the model's distance_metric(). ---
     void configure_for_proper_coverage(
         CorrelationFunctionType correlation_type = CorrelationFunctionType::Exponential,
         bool include_scale_errors = false, bool include_shape_errors = false,
         bool use_weighted_likelihood = false) {
         use_copula_dependence_ = true;
-        set_spatial_dependence(GaussianCopula(coordinates_, correlation_type));
+        set_spatial_dependence(GaussianCopula(coordinates_, correlation_type, distance_metric_));
 
         use_location_errors_ = true;
-        set_location_errors(SpatialRegressionErrors(coordinates_, correlation_type));
+        set_location_errors(
+            SpatialRegressionErrors(coordinates_, correlation_type, 10, distance_metric_));
 
         if (include_scale_errors) {
             use_scale_errors_ = true;
-            set_scale_errors(SpatialRegressionErrors(coordinates_, correlation_type));
+            set_scale_errors(
+                SpatialRegressionErrors(coordinates_, correlation_type, 10, distance_metric_));
         }
         if (include_shape_errors) {
             use_shape_errors_ = true;
-            set_shape_errors(SpatialRegressionErrors(coordinates_, correlation_type));
+            set_shape_errors(
+                SpatialRegressionErrors(coordinates_, correlation_type, 10, distance_metric_));
         }
 
         if (use_weighted_likelihood) {
-            compute_effective_sample_size_weights();
+            compute_correlation_heuristic_site_weights();
         } else {
             for (int i = 0; i < sites(); ++i) site_weights_[static_cast<std::size_t>(i)] = 1.0;
         }
@@ -721,9 +784,12 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
                                                                 gev_params[2]);
     }
 
-    // --- GenerateRandomValues (C# 1748-1782): seeded per-site GEV sampling. The returned array
-    // groups samples by site (site-0 samples, then site-1, ...); length = sampleSize * Sites.
-    // Const per the ISimulatable contract (see header note on the omitted SetParameterValues). ---
+    // --- GenerateRandomValues (C# GenerateRandomValues): seeded per-site GEV sampling. The
+    // returned array groups samples by site (site-0 samples, then site-1, ...); length =
+    // sample_size * sites(). When copula dependence is enabled, draws correlated standard-normal
+    // vectors via the Cholesky factor of the fitted copula correlation matrix so sample i of
+    // every site belongs to the same simulated event; otherwise simulates sites independently.
+    // Const per the ISimulatable contract (distributes current parameters_ into local clones). ---
     std::vector<double> generate_random_values(int sample_size, int seed = -1) const override {
         if (sample_size <= 0)
             throw std::out_of_range("Sample size must be positive.");
@@ -735,11 +801,35 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
             seed > 0 ? numerics::sampling::MersenneTwister(static_cast<std::uint32_t>(seed))
                      : numerics::sampling::MersenneTwister();
 
+        std::vector<double> param_values;
+        param_values.reserve(parameters_.size());
+        for (const ModelParameter& p : parameters_) param_values.push_back(p.value());
+        if (param_values.size() != canonical_parameter_count()) {
+            throw std::runtime_error(
+                "Model parameters are out of sync with enabled components; call "
+                "set_default_parameters().");
+        }
+
+        auto loc = location_;
+        auto scl = scale_;
+        auto shp = shape_;
+        std::optional<GaussianCopula> cop;
+        std::optional<SpatialRegressionErrors> le, se, she;
+        distribute_locals(param_values, loc, scl, shp, cop, le, se, she);
+        const SpatialRegressionErrors* lep = le ? &*le : nullptr;
+        const SpatialRegressionErrors* sep = se ? &*se : nullptr;
+        const SpatialRegressionErrors* shp_ep = she ? &*she : nullptr;
+
+        if (use_copula_dependence_ && cop.has_value()) {
+            return generate_dependent_random_values(sample_size, rng, *cop, loc, scl, shp, lep,
+                                                    sep, shp_ep);
+        }
+
         std::vector<double> result(static_cast<std::size_t>(sample_size) *
                                    static_cast<std::size_t>(sites()));
         std::size_t result_index = 0;
         for (int s = 0; s < sites(); ++s) {
-            std::vector<double> gp = get_gev_parameters(s);
+            std::vector<double> gp = gev_parameters_local(s, loc, scl, shp, lep, sep, shp_ep);
             numerics::distributions::GeneralizedExtremeValue gev(gp[0], gp[1], gp[2]);
             for (int i = 0; i < sample_size; ++i)
                 result[result_index++] = gev.inverse_cdf(rng.next_double());
@@ -747,10 +837,198 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
         return result;
     }
 
-    // --- Clone (C# 1249-1282): deep, independent copy. Preserves the source's current parameter
-    // values (does NOT re-run set_default_parameters). ---
-    SpatialGEV clone() const {
-        SpatialGEV c(at_site_data_, coordinates_, clone_trend(location_), clone_trend(scale_),
+    // --- Clone (C# Clone): deep, independent copy reproducing components, flags, weights,
+    // distance metric, parameter structure, values, bounds, and priors without re-running
+    // set_default_parameters() over the final values. ---
+    SpatialGEV clone() const { return clone_with_data(at_site_data_); }
+
+    // --- CreateResampledModel (C# CreateResampledModel): bootstrap replicate model with the
+    // same network, components, flags, weights, distance metric, and parameter settings, over
+    // the supplied observation row indices (rows may repeat). ---
+    SpatialGEV create_resampled_model(const std::vector<int>& row_indices) const {
+        if (row_indices.empty()) {
+            throw std::invalid_argument("At least one row is required.");
+        }
+        Grid data(row_indices.size(), std::vector<double>(static_cast<std::size_t>(sites()), 0.0));
+        for (std::size_t i = 0; i < row_indices.size(); ++i) {
+            const int source = row_indices[i];
+            if (source < 0 || source >= observations()) {
+                throw std::invalid_argument("Row index " + std::to_string(source) +
+                                            " is outside the observation range.");
+            }
+            for (int j = 0; j < sites(); ++j) {
+                data[i][static_cast<std::size_t>(j)] =
+                    at_site_data_[static_cast<std::size_t>(source)][static_cast<std::size_t>(j)];
+            }
+        }
+        return clone_with_data(data);
+    }
+
+    // --- CreateReducedModel (C# CreateReducedModel): leave-one-site-out training model dropping
+    // `excluded_site` from the data columns, coordinates, covariate rows, site weights, copula
+    // dimension, and latent error blocks while preserving flags, link settings, distance metric,
+    // and every remaining parameter's value, bounds, and prior. ---
+    SpatialGEV create_reduced_model(int excluded_site) const {
+        if (excluded_site < 0 || excluded_site >= sites()) {
+            throw std::out_of_range("excluded_site");
+        }
+        if (sites() < 2) {
+            throw std::runtime_error("At least two sites are required to leave one out.");
+        }
+
+        const int kept = sites() - 1;
+        Grid data(static_cast<std::size_t>(observations()),
+                  std::vector<double>(static_cast<std::size_t>(kept), 0.0));
+        Grid coords(static_cast<std::size_t>(kept), std::vector<double>(2, 0.0));
+        std::vector<double> weights(static_cast<std::size_t>(kept), 0.0);
+        for (int j = 0, r = 0; j < sites(); ++j) {
+            if (j == excluded_site) continue;
+            for (int i = 0; i < observations(); ++i) {
+                data[static_cast<std::size_t>(i)][static_cast<std::size_t>(r)] =
+                    at_site_data_[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)];
+            }
+            coords[static_cast<std::size_t>(r)][0] =
+                coordinates_[static_cast<std::size_t>(j)][0];
+            coords[static_cast<std::size_t>(r)][1] =
+                coordinates_[static_cast<std::size_t>(j)][1];
+            weights[static_cast<std::size_t>(r)] = site_weights_[static_cast<std::size_t>(j)];
+            ++r;
+        }
+
+        SpatialGEV reduced(std::move(data), coords,
+                           reduce_trend_model(location_, excluded_site),
+                           reduce_trend_model(scale_, excluded_site),
+                           reduce_trend_model(shape_, excluded_site));
+        reduced.use_copula_dependence_ = use_copula_dependence_;
+        reduced.use_location_errors_ = use_location_errors_;
+        reduced.use_scale_errors_ = use_scale_errors_;
+        reduced.use_shape_errors_ = use_shape_errors_;
+        reduced.use_log_link_for_location_ = use_log_link_for_location_;
+        reduced.use_log_link_for_scale_ = use_log_link_for_scale_;
+        reduced.site_weights_ = std::move(weights);
+        reduced.distance_metric_ = distance_metric_;
+
+        // Read authoritative parameter settings (values, bounds, priors) from the flat
+        // parameters_ list for enabled blocks when in canonical sync (mirroring C#'s
+        // reference-aliased Parameters), falling back to each component's own parameters
+        // for attached-but-disabled components.
+        const bool use_flat = (parameters_.size() == canonical_parameter_count());
+        std::size_t flat_idx = 0;
+
+        if (spatial_dependence_ != nullptr) {
+            if (use_copula_dependence_ && use_flat) {
+                std::size_t n =
+                    static_cast<std::size_t>(spatial_dependence_->number_of_parameters());
+                reduced.spatial_dependence_ = std::make_unique<GaussianCopula>(
+                    reduce_copula(*spatial_dependence_, coords, parameters_, flat_idx));
+                flat_idx += n;
+            } else {
+                reduced.spatial_dependence_ = std::make_unique<GaussianCopula>(
+                    reduce_copula(*spatial_dependence_, coords, spatial_dependence_->parameters(),
+                                  0));
+            }
+        }
+
+        // Restore source trend parameter settings (constructor's SetDefaultParameters assigned
+        // data-derived intercepts to the reduced trend models).
+        if (use_flat) {
+            copy_parameter_settings_slice(parameters_, flat_idx, reduced.location_.parameters());
+            flat_idx += reduced.location_.parameters().size();
+            copy_parameter_settings_slice(parameters_, flat_idx, reduced.scale_.parameters());
+            flat_idx += reduced.scale_.parameters().size();
+            copy_parameter_settings_slice(parameters_, flat_idx, reduced.shape_.parameters());
+            flat_idx += reduced.shape_.parameters().size();
+        } else {
+            copy_parameter_settings(location_.parameters(), reduced.location_.parameters());
+            copy_parameter_settings(scale_.parameters(), reduced.scale_.parameters());
+            copy_parameter_settings(shape_.parameters(), reduced.shape_.parameters());
+        }
+
+        if (location_errors_ != nullptr) {
+            if (use_location_errors_ && use_flat) {
+                std::size_t n =
+                    static_cast<std::size_t>(location_errors_->number_of_parameters());
+                reduced.location_errors_ = std::make_unique<SpatialRegressionErrors>(
+                    reduce_errors(*location_errors_, coords, excluded_site, parameters_,
+                                  flat_idx));
+                flat_idx += n;
+            } else {
+                reduced.location_errors_ = std::make_unique<SpatialRegressionErrors>(
+                    reduce_errors(*location_errors_, coords, excluded_site,
+                                  location_errors_->parameters(), 0));
+            }
+        }
+        if (scale_errors_ != nullptr) {
+            if (use_scale_errors_ && use_flat) {
+                std::size_t n = static_cast<std::size_t>(scale_errors_->number_of_parameters());
+                reduced.scale_errors_ = std::make_unique<SpatialRegressionErrors>(
+                    reduce_errors(*scale_errors_, coords, excluded_site, parameters_, flat_idx));
+                flat_idx += n;
+            } else {
+                reduced.scale_errors_ = std::make_unique<SpatialRegressionErrors>(
+                    reduce_errors(*scale_errors_, coords, excluded_site,
+                                  scale_errors_->parameters(), 0));
+            }
+        }
+        if (shape_errors_ != nullptr) {
+            if (use_shape_errors_ && use_flat) {
+                std::size_t n = static_cast<std::size_t>(shape_errors_->number_of_parameters());
+                reduced.shape_errors_ = std::make_unique<SpatialRegressionErrors>(
+                    reduce_errors(*shape_errors_, coords, excluded_site, parameters_, flat_idx));
+                flat_idx += n;
+            } else {
+                reduced.shape_errors_ = std::make_unique<SpatialRegressionErrors>(
+                    reduce_errors(*shape_errors_, coords, excluded_site,
+                                  shape_errors_->parameters(), 0));
+            }
+        }
+
+        reduced.rebuild_parameter_list();
+        return reduced;
+    }
+
+   private:
+    // Appends value copies of a child model's parameters to the flat list.
+    void append_params(const std::vector<ModelParameter>& src) {
+        for (const ModelParameter& p : src) parameters_.push_back(p);
+    }
+
+    // Rebuilds the flat parameter list from attached components in canonical order without
+    // modifying any parameter value, bound, or prior (C# RebuildParameterList).
+    void rebuild_parameter_list() {
+        parameters_.clear();
+        if (use_copula_dependence_ && spatial_dependence_ != nullptr)
+            append_params(spatial_dependence_->parameters());
+        append_params(location_.parameters());
+        append_params(scale_.parameters());
+        append_params(shape_.parameters());
+        if (use_location_errors_ && location_errors_ != nullptr)
+            append_params(location_errors_->parameters());
+        if (use_scale_errors_ && scale_errors_ != nullptr)
+            append_params(scale_errors_->parameters());
+        if (use_shape_errors_ && shape_errors_ != nullptr)
+            append_params(shape_errors_->parameters());
+    }
+
+    // Number of parameters expected across currently enabled blocks in canonical order.
+    std::size_t canonical_parameter_count() const {
+        std::size_t count = static_cast<std::size_t>(location_.number_of_parameters() +
+                                                     scale_.number_of_parameters() +
+                                                     shape_.number_of_parameters());
+        if (use_copula_dependence_ && spatial_dependence_ != nullptr)
+            count += static_cast<std::size_t>(spatial_dependence_->number_of_parameters());
+        if (use_location_errors_ && location_errors_ != nullptr)
+            count += static_cast<std::size_t>(location_errors_->number_of_parameters());
+        if (use_scale_errors_ && scale_errors_ != nullptr)
+            count += static_cast<std::size_t>(scale_errors_->number_of_parameters());
+        if (use_shape_errors_ && shape_errors_ != nullptr)
+            count += static_cast<std::size_t>(shape_errors_->number_of_parameters());
+        return count;
+    }
+
+    // Builds a copy of this model over `data` (C# CloneWithData).
+    SpatialGEV clone_with_data(const Grid& data) const {
+        SpatialGEV c(data, coordinates_, clone_trend(location_), clone_trend(scale_),
                      clone_trend(shape_));
         c.use_copula_dependence_ = use_copula_dependence_;
         c.use_location_errors_ = use_location_errors_;
@@ -759,6 +1037,7 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
         c.use_log_link_for_location_ = use_log_link_for_location_;
         c.use_log_link_for_scale_ = use_log_link_for_scale_;
         c.site_weights_ = site_weights_;
+        c.distance_metric_ = distance_metric_;
 
         if (spatial_dependence_ != nullptr)
             c.spatial_dependence_ = std::make_unique<GaussianCopula>(spatial_dependence_->clone());
@@ -770,22 +1049,256 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
         if (shape_errors_ != nullptr)
             c.shape_errors_ = std::make_unique<SpatialRegressionErrors>(shape_errors_->clone());
 
-        // The trend Clone()s already deep-copied the parameter values; rebuild the flat list to
-        // reflect this clone's (possibly copula/error-augmented) configuration, then restore the
-        // source's current values so Clone() preserves them (C# 1274-1281 rationale).
-        std::vector<double> values;
-        values.reserve(parameters_.size());
-        for (const ModelParameter& p : parameters_) values.push_back(p.value());
-        c.set_default_parameters();
-        if (values.size() == static_cast<std::size_t>(c.number_of_parameters()))
-            c.set_parameter_values(values);
+        c.rebuild_parameter_list();
+        if (c.parameters_.size() == parameters_.size()) {
+            copy_parameter_settings(parameters_, c.parameters_);
+            c.sync_children_from_parameters();
+        }
         return c;
     }
 
-   private:
-    // Appends value copies of a child model's parameters to the flat list.
-    void append_params(const std::vector<ModelParameter>& src) {
-        for (const ModelParameter& p : src) parameters_.push_back(p);
+    // Syncs value, bounds, and prior from parameters_ back into enabled child components (and
+    // refreshes copula/error internal state). Mirrors C#'s reference-aliased Parameters list.
+    void sync_children_from_parameters() {
+        std::size_t index = 0;
+        if (use_copula_dependence_ && spatial_dependence_ != nullptr) {
+            std::size_t n = spatial_dependence_->parameters().size();
+            copy_parameter_settings_slice(parameters_, index, spatial_dependence_->parameters());
+            std::vector<double> vals;
+            vals.reserve(n);
+            for (std::size_t i = 0; i < n; ++i) vals.push_back(parameters_[index + i].value());
+            spatial_dependence_->set_parameter_values(vals);
+            index += n;
+        }
+        copy_parameter_settings_slice(parameters_, index, location_.parameters());
+        index += location_.parameters().size();
+        copy_parameter_settings_slice(parameters_, index, scale_.parameters());
+        index += scale_.parameters().size();
+        copy_parameter_settings_slice(parameters_, index, shape_.parameters());
+        index += shape_.parameters().size();
+
+        auto sync_errors = [&](SpatialRegressionErrors& err) {
+            std::size_t n = err.parameters().size();
+            copy_parameter_settings_slice(parameters_, index, err.parameters());
+            std::vector<double> vals;
+            vals.reserve(n);
+            for (std::size_t i = 0; i < n; ++i) vals.push_back(parameters_[index + i].value());
+            err.set_parameter_values(vals);
+            index += n;
+        };
+        if (use_location_errors_ && location_errors_ != nullptr) sync_errors(*location_errors_);
+        if (use_scale_errors_ && scale_errors_ != nullptr) sync_errors(*scale_errors_);
+        if (use_shape_errors_ && shape_errors_ != nullptr) sync_errors(*shape_errors_);
+    }
+
+    static void copy_parameter_settings(const ModelParameter& source, ModelParameter& target) {
+        target.set_value(source.value());
+        target.set_lower_bound(source.lower_bound());
+        target.set_upper_bound(source.upper_bound());
+        target.set_prior_distribution(source.prior_distribution().clone());
+    }
+
+    static void copy_parameter_settings(const std::vector<ModelParameter>& source,
+                                        std::vector<ModelParameter>& target) {
+        for (std::size_t i = 0; i < source.size() && i < target.size(); ++i) {
+            copy_parameter_settings(source[i], target[i]);
+        }
+    }
+
+    static void copy_parameter_settings_slice(const std::vector<ModelParameter>& source,
+                                              std::size_t offset,
+                                              std::vector<ModelParameter>& target) {
+        for (std::size_t i = 0; i < target.size() && (offset + i) < source.size(); ++i) {
+            copy_parameter_settings(source[offset + i], target[i]);
+        }
+    }
+
+    // Clones a trend model without the excluded site's covariate row (C# ReduceTrendModel).
+    static trend_functions::GeneralLinearFunction reduce_trend_model(
+        const trend_functions::GeneralLinearFunction& trend, int excluded_site) {
+        trend_functions::GeneralLinearFunction reduced = trend;
+        if (trend.covariates().has_value()) {
+            const numerics::math::linalg::Matrix& cov = *trend.covariates();
+            const int rows = cov.number_of_rows();
+            const int cols = cov.number_of_columns();
+            numerics::math::linalg::Matrix reduced_cov(rows - 1, cols);
+            for (int j = 0, r = 0; j < rows; ++j) {
+                if (j == excluded_site) continue;
+                for (int k = 0; k < cols; ++k) reduced_cov(r, k) = cov(j, k);
+                ++r;
+            }
+            reduced.set_covariates(std::move(reduced_cov));
+            copy_parameter_settings(trend.parameters(), reduced.parameters());
+        }
+        return reduced;
+    }
+
+    // Builds the copula of the reduced network with source correlation parameters (C# ReduceCopula).
+    static GaussianCopula reduce_copula(const GaussianCopula& copula, const Grid& coordinates,
+                                        const std::vector<ModelParameter>& src_params,
+                                        std::size_t offset) {
+        GaussianCopula reduced(coordinates, copula.correlation_function().type(),
+                               copula.distance_metric());
+        copy_parameter_settings_slice(src_params, offset, reduced.parameters());
+        std::vector<double> vals;
+        vals.reserve(reduced.parameters().size());
+        for (const ModelParameter& p : reduced.parameters()) vals.push_back(p.value());
+        reduced.set_parameter_values(vals);
+        return reduced;
+    }
+
+    // Builds the latent-error model of the reduced network (C# ReduceErrors).
+    static SpatialRegressionErrors reduce_errors(const SpatialRegressionErrors& errors,
+                                                 const Grid& coordinates, int excluded_site,
+                                                 const std::vector<ModelParameter>& src_params,
+                                                 std::size_t offset) {
+        SpatialRegressionErrors reduced(coordinates, errors.correlation_function().type(),
+                                        src_params[offset].upper_bound(),
+                                        errors.distance_metric());
+        const int hyperparameters = errors.number_of_parameters() - errors.sites();
+        for (int i = 0; i < hyperparameters; ++i) {
+            copy_parameter_settings(src_params[offset + static_cast<std::size_t>(i)],
+                                    reduced.parameters()[static_cast<std::size_t>(i)]);
+        }
+        auto reduced_err_params = reduced.error_parameters();
+        for (int j = 0, r = 0; j < errors.sites(); ++j) {
+            if (j == excluded_site) continue;
+            copy_parameter_settings(
+                src_params[offset + static_cast<std::size_t>(hyperparameters + j)],
+                *reduced_err_params[static_cast<std::size_t>(r)]);
+            ++r;
+        }
+        std::vector<double> vals;
+        vals.reserve(reduced.parameters().size());
+        for (const ModelParameter& p : reduced.parameters()) vals.push_back(p.value());
+        reduced.set_parameter_values(vals);
+        return reduced;
+    }
+
+    // Spread of positive finite site statistics in log space: max(log) - mean(log), >= 0
+    // (C# LogSpaceSpread).
+    static double log_space_spread(const std::vector<double>& values) {
+        std::vector<double> logs;
+        for (double value : values) {
+            if (value > 0.0 && numerics::is_finite(value)) logs.push_back(std::log(value));
+        }
+        if (logs.empty()) return 0.0;
+        double sum = 0.0;
+        double max_val = logs[0];
+        for (double v : logs) {
+            sum += v;
+            if (v > max_val) max_val = v;
+        }
+        const double mean = sum / static_cast<double>(logs.size());
+        return std::max(max_val - mean, 0.0);
+    }
+
+    // Returns true iff [xi, alpha, kappa] are all finite with alpha > 0 (C# IsValidSiteParameterSet).
+    static bool is_valid_site_parameter_set(const std::vector<double>& gev_params) {
+        return numerics::is_finite(gev_params[0]) && numerics::is_finite(gev_params[1]) &&
+               gev_params[1] > 0.0 && numerics::is_finite(gev_params[2]);
+    }
+
+    static std::string metric_name(SpatialDistanceMetric metric) {
+        return metric == SpatialDistanceMetric::Geodesic ? "Geodesic" : "Cartesian";
+    }
+
+    // Evaluates the Gaussian-process log densities of enabled latent spatial-error vectors
+    // (C# ComputeSpatialErrorLogDensity).
+    double compute_spatial_error_log_density(const std::vector<double>& parameters) const {
+        const bool any_errors = (use_location_errors_ && location_errors_ != nullptr) ||
+                                (use_scale_errors_ && scale_errors_ != nullptr) ||
+                                (use_shape_errors_ && shape_errors_ != nullptr);
+        if (!any_errors) return 0.0;
+
+        int index = 0;
+        if (use_copula_dependence_ && spatial_dependence_ != nullptr)
+            index += spatial_dependence_->number_of_parameters();
+        index += location_.number_of_parameters() + scale_.number_of_parameters() +
+                 shape_.number_of_parameters();
+
+        double total = 0.0;
+        if (use_location_errors_ && location_errors_ != nullptr) {
+            total += evaluate_error_model_log_density(*location_errors_, parameters, index);
+            if (!numerics::is_finite(total)) return -std::numeric_limits<double>::infinity();
+        }
+        if (use_scale_errors_ && scale_errors_ != nullptr) {
+            total += evaluate_error_model_log_density(*scale_errors_, parameters, index);
+            if (!numerics::is_finite(total)) return -std::numeric_limits<double>::infinity();
+        }
+        if (use_shape_errors_ && shape_errors_ != nullptr) {
+            total += evaluate_error_model_log_density(*shape_errors_, parameters, index);
+            if (!numerics::is_finite(total)) return -std::numeric_limits<double>::infinity();
+        }
+        return total;
+    }
+
+    // Evaluates the GP log density of one latent error model on a local clone
+    // (C# EvaluateErrorModelLogDensity).
+    static double evaluate_error_model_log_density(const SpatialRegressionErrors& errors,
+                                                   const std::vector<double>& parameters,
+                                                   int& index) {
+        SpatialRegressionErrors local = errors.clone();
+        std::vector<double> values;
+        values.reserve(static_cast<std::size_t>(local.number_of_parameters()));
+        for (int i = 0; i < local.number_of_parameters(); ++i)
+            values.push_back(parameters[static_cast<std::size_t>(index++)]);
+        local.set_parameter_values(values);
+        return local.log_pdf();
+    }
+
+    // Simulates spatially dependent rows through the Gaussian copula (C# GenerateDependentRandomValues).
+    std::vector<double> generate_dependent_random_values(
+        int sample_size, numerics::sampling::MersenneTwister& rng, const GaussianCopula& copula,
+        const trend_functions::GeneralLinearFunction& loc,
+        const trend_functions::GeneralLinearFunction& scl,
+        const trend_functions::GeneralLinearFunction& shp, const SpatialRegressionErrors* lep,
+        const SpatialRegressionErrors* sep, const SpatialRegressionErrors* shp_ep) const {
+        std::optional<GaussianCopula::Matrix2D> correlation = copula.get_correlation_matrix();
+        if (!correlation.has_value()) {
+            throw std::runtime_error(
+                "The copula parameters must be set before simulating dependent values.");
+        }
+
+        numerics::math::linalg::Matrix l(0);
+        try {
+            numerics::math::linalg::Matrix corr_matrix(*correlation);
+            numerics::math::linalg::CholeskyDecomposition cholesky(corr_matrix);
+            l = cholesky.l();
+        } catch (const std::exception&) {
+            throw std::runtime_error(
+                "The fitted copula correlation matrix is not positive definite; dependent "
+                "simulation is unavailable.");
+        }
+
+        const int n_sites = sites();
+        std::vector<numerics::distributions::GeneralizedExtremeValue> distributions;
+        distributions.reserve(static_cast<std::size_t>(n_sites));
+        for (int s = 0; s < n_sites; ++s) {
+            std::vector<double> gp = gev_parameters_local(s, loc, scl, shp, lep, sep, shp_ep);
+            distributions.emplace_back(gp[0], gp[1], gp[2]);
+        }
+
+        std::vector<double> result(static_cast<std::size_t>(sample_size) *
+                                   static_cast<std::size_t>(n_sites));
+        std::vector<double> z(static_cast<std::size_t>(n_sites), 0.0);
+        for (int i = 0; i < sample_size; ++i) {
+            for (int s = 0; s < n_sites; ++s) {
+                z[static_cast<std::size_t>(s)] =
+                    numerics::distributions::Normal::standard_z(rng.next_double());
+            }
+            for (int s = 0; s < n_sites; ++s) {
+                double w = 0.0;
+                for (int k = 0; k <= s; ++k) {
+                    w += l(s, k) * z[static_cast<std::size_t>(k)];
+                }
+                const double u = numerics::distributions::Normal::standard_cdf(w);
+                result[static_cast<std::size_t>(s) * static_cast<std::size_t>(sample_size) +
+                       static_cast<std::size_t>(i)] =
+                    distributions[static_cast<std::size_t>(s)].inverse_cdf(u);
+            }
+        }
+        return result;
     }
 
     // Distributes a slice of `parameters` to a trend child; returns the advanced index.
@@ -878,8 +1391,9 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
         if (she) index = set_error_values(*she, parameters, index);
     }
 
-    // ComputeLogLikelihoodInternal (C# 639-831): data likelihood on cloned locals, INCLUDING the
-    // spatial-error log densities (preserved non-canonical decomposition).
+    // ComputeLogLikelihoodInternal: observation log likelihood on cloned locals (weighted
+    // observed-site GEV log densities plus observed-site copula log density for rows with >= 2
+    // observed sites). Latent spatial-error GP densities belong to prior_log_likelihood().
     double compute_log_likelihood_internal(const std::vector<double>& parameters) const {
         std::vector<double> weights = site_weights_snapshot();
         auto loc = location_;
@@ -896,17 +1410,18 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
         double log_lh = 0.0;
         const double neg_inf = -std::numeric_limits<double>::infinity();
         const bool use_copula = use_copula_dependence_ && cop.has_value();
+        std::vector<int> observed_sites;
+        if (use_copula) observed_sites.reserve(static_cast<std::size_t>(sites()));
 
         for (int i = 0; i < observations(); ++i) {
             std::vector<double> z(static_cast<std::size_t>(sites()), 0.0);
-            bool has_data = false;
+            if (use_copula) observed_sites.clear();
             for (int j = 0; j < sites(); ++j) {
                 double x =
                     at_site_data_[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)];
                 if (std::isnan(x)) continue;
-                has_data = true;
                 std::vector<double> gp = gev_parameters_local(j, loc, scl, shp, lep, sep, shp_ep);
-                if (gp[1] <= 0) return neg_inf;
+                if (!is_valid_site_parameter_set(gp)) return neg_inf;
                 local_gev.set_parameters(gp);
                 double marg = local_gev.log_pdf(x);
                 if (!numerics::is_finite(marg)) return neg_inf;
@@ -915,32 +1430,18 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
                     double u = local_gev.cdf(x);
                     z[static_cast<std::size_t>(j)] =
                         numerics::distributions::Normal::standard_z(u);
+                    observed_sites.push_back(j);
                 }
             }
-            if (use_copula && has_data) {
-                double cop_log_lh = cop->log_pdf(z);
+            if (use_copula && observed_sites.size() >= 2) {
+                double cop_log_lh = cop->log_pdf(z, observed_sites);
                 if (!numerics::is_finite(cop_log_lh)) return neg_inf;
                 log_lh += cop_log_lh;
             }
         }
 
-        // Spatial error contributions (Gaussian process priors) -- counted in the DATA likelihood
-        // by the preserved non-canonical decomposition (see file header).
-        if (lep != nullptr) {
-            double v = le->log_pdf();
-            if (!numerics::is_finite(v)) return neg_inf;
-            log_lh += v;
-        }
-        if (sep != nullptr) {
-            double v = se->log_pdf();
-            if (!numerics::is_finite(v)) return neg_inf;
-            log_lh += v;
-        }
-        if (shp_ep != nullptr) {
-            double v = she->log_pdf();
-            if (!numerics::is_finite(v)) return neg_inf;
-            log_lh += v;
-        }
+        // Gaussian-process densities of latent spatial errors are prior structure (Level 2) and
+        // are evaluated by prior_log_likelihood().
         return log_lh;
     }
 
@@ -973,6 +1474,7 @@ class SpatialGEV : public ModelBase, public ISimulatable<std::vector<double>> {
     bool use_shape_errors_ = false;
     bool use_log_link_for_location_ = true;
     bool use_log_link_for_scale_ = true;
+    SpatialDistanceMetric distance_metric_ = SpatialDistanceMetric::Cartesian;
     std::vector<double> site_weights_;
 };
 

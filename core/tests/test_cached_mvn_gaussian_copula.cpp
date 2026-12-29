@@ -36,6 +36,8 @@
 #include "corehydro/models/spatial_extremes/copula_models/cached_multivariate_normal.hpp"
 #include "corehydro/models/spatial_extremes/copula_models/gaussian_copula.hpp"
 #include "corehydro/models/spatial_extremes/spatial_correlation/correlation_function_type.hpp"
+#include "corehydro/models/spatial_extremes/spatial_distance_metric.hpp"
+#include "corehydro/models/spatial_extremes/spatial_distances.hpp"
 #include "corehydro/numerics/tools.hpp"
 #include "check.hpp"
 
@@ -44,6 +46,8 @@ namespace {
 using corehydro::models::spatial_extremes::CachedMultivariateNormal;
 using corehydro::models::spatial_extremes::CorrelationFunctionType;
 using corehydro::models::spatial_extremes::GaussianCopula;
+using corehydro::models::spatial_extremes::SpatialDistanceMetric;
+using corehydro::models::spatial_extremes::SpatialDistances;
 
 using Cov = std::vector<std::vector<double>>;
 
@@ -513,6 +517,182 @@ void gc_small_range_weak_spatial_correlation() {
     CHECK_TRUE(pdf > 0);
 }
 
+// =====================================================================================
+// BestFit v2.0.1: Observed-Subset Evaluation, Correlation Matrix Accessor,
+// SpatialDistances, and Distance Metric Tests
+// =====================================================================================
+
+double hand_haversine(double lat1, double lon1, double lat2, double lon2) {
+    const double rad = corehydro::numerics::kPi / 180.0;
+    const double d_phi = (lat2 - lat1) * rad;
+    const double d_lam = (lon2 - lon1) * rad;
+    const double a = std::sin(d_phi / 2.0) * std::sin(d_phi / 2.0) +
+                     std::cos(lat1 * rad) * std::cos(lat2 * rad) * std::sin(d_lam / 2.0) *
+                         std::sin(d_lam / 2.0);
+    return 2.0 * 6371.0088 * std::asin(std::sqrt(a));
+}
+
+void gc_log_pdf_observed_subset_all_sites_observed_equals_full_evaluation() {
+    GaussianCopula copula(create_river_coordinates(), CorrelationFunctionType::Exponential);
+    copula.set_parameter_values({25.0});
+    std::vector<double> z{0.4, -1.1, 0.7, 1.9, -0.3};
+
+    double full = copula.log_pdf(z);
+    double subset = copula.log_pdf(z, {0, 1, 2, 3, 4});
+
+    CHECK_TRUE(std::isfinite(full));
+    CHECK_NEAR(full, subset, 0.0);
+}
+
+void gc_log_pdf_observed_subset_fewer_than_two_sites_is_zero() {
+    GaussianCopula copula(create_river_coordinates(), CorrelationFunctionType::Exponential);
+    copula.set_parameter_values({25.0});
+    std::vector<double> z{0.4, -1.1, 0.7, 1.9, -0.3};
+
+    CHECK_NEAR(copula.log_pdf(z, {2}), 0.0, 0.0);
+    CHECK_NEAR(copula.log_pdf(z, {}), 0.0, 0.0);
+}
+
+void gc_log_pdf_observed_subset_before_parameters_set_returns_neg_inf() {
+    GaussianCopula copula(create_river_coordinates(), CorrelationFunctionType::Exponential);
+    std::vector<double> z{0.4, -1.1, 0.7, 1.9, -0.3};
+
+    CHECK_EQ(copula.log_pdf(z, {0, 2}), -std::numeric_limits<double>::infinity());
+    CHECK_NEAR(copula.log_pdf(z, {0}), 0.0, 0.0);
+}
+
+void gc_log_pdf_observed_subset_equals_copula_built_on_observed_sites() {
+    Cov coords = create_river_coordinates();
+    GaussianCopula full(coords, CorrelationFunctionType::Exponential);
+    full.set_parameter_values({25.0});
+    std::vector<int> observed{0, 2, 4};
+    Cov obs_coords{coords[0], coords[2], coords[4]};
+    GaussianCopula reduced(obs_coords, CorrelationFunctionType::Exponential);
+    reduced.set_parameter_values({25.0});
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    std::vector<double> z{0.4, nan, 0.7, nan, -0.3};
+    double expected = reduced.log_pdf({0.4, 0.7, -0.3});
+    double actual = full.log_pdf(z, observed);
+
+    CHECK_TRUE(std::isfinite(expected));
+    CHECK_TRUE(expected != 0.0);
+    CHECK_NEAR(actual, expected, 1e-12);
+}
+
+void gc_log_pdf_observed_subset_tracks_parameter_changes() {
+    GaussianCopula copula(create_river_coordinates(), CorrelationFunctionType::Exponential);
+    std::vector<int> observed{1, 2, 3};
+    std::vector<double> z{0.2, 0.9, -0.4, 1.3, 0.0};
+
+    copula.set_parameter_values({10.0});
+    double first = copula.log_pdf(z, observed);
+    double first_again = copula.log_pdf(z, observed);
+    copula.set_parameter_values({60.0});
+    double second = copula.log_pdf(z, observed);
+
+    GaussianCopula fresh(create_river_coordinates(), CorrelationFunctionType::Exponential);
+    fresh.set_parameter_values({60.0});
+
+    CHECK_NEAR(first, first_again, 0.0);
+    CHECK_TRUE(first != second);
+    CHECK_NEAR(fresh.log_pdf(z, observed), second, 0.0);
+}
+
+void gc_log_pdf_observed_subset_invalid_arguments_throw() {
+    GaussianCopula copula(create_river_coordinates(), CorrelationFunctionType::Exponential);
+    copula.set_parameter_values({25.0});
+    std::vector<double> z(5, 0.0);
+
+    CHECK_THROWS(copula.log_pdf(std::vector<double>(4, 0.0), {0, 1}));
+    CHECK_THROWS(copula.log_pdf(z, {-1, 0}));
+    CHECK_THROWS(copula.log_pdf(z, {0, 5}));
+    CHECK_THROWS(copula.log_pdf(z, {2, 1}));
+    CHECK_THROWS(copula.log_pdf(z, {1, 1}));
+    CHECK_THROWS(copula.log_pdf(z, {0, 1, 2, 3, 4, 4}));
+}
+
+void gc_get_correlation_matrix_returns_copy_of_fitted_matrix() {
+    Cov coords = create_river_coordinates();
+    GaussianCopula copula(coords, CorrelationFunctionType::Exponential);
+    CHECK_TRUE(!copula.get_correlation_matrix().has_value());
+
+    copula.set_parameter_values({25.0});
+    auto matrix = copula.get_correlation_matrix();
+    CHECK_TRUE(matrix.has_value());
+    CHECK_EQ(static_cast<int>(matrix->size()), 5);
+    for (int i = 0; i < 5; ++i) {
+        CHECK_NEAR((*matrix)[i][i], 1.0, 0.0);
+        for (int j = 0; j < 5; ++j) {
+            double h = corehydro::numerics::distance(coords[i][0], coords[i][1], coords[j][0],
+                                                     coords[j][1]);
+            double expected = (i == j) ? 1.0 : std::exp(-h / 25.0);
+            CHECK_NEAR((*matrix)[i][j], expected, 1e-12);
+        }
+    }
+    (*matrix)[0][1] = 99.0;
+    CHECK_TRUE((*copula.get_correlation_matrix())[0][1] != 99.0);
+}
+
+void gc_geodesic_metric_builds_correlation_from_great_circle_kilometres() {
+    Cov lat_lon{{38.90, -77.04}, {39.29, -76.61}, {40.44, -79.99}};
+    GaussianCopula copula(lat_lon, CorrelationFunctionType::Exponential,
+                          SpatialDistanceMetric::Geodesic);
+    copula.set_parameter_values({150.0});
+
+    auto correlation = copula.get_correlation_matrix();
+    CHECK_TRUE(correlation.has_value());
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            double expected =
+                (i == j) ? 1.0
+                         : std::exp(-hand_haversine(lat_lon[i][0], lat_lon[i][1], lat_lon[j][0],
+                                                    lat_lon[j][1]) /
+                                    150.0);
+            CHECK_NEAR((*correlation)[i][j], expected, 1e-12);
+        }
+    }
+    CHECK_TRUE(copula.distance_metric() == SpatialDistanceMetric::Geodesic);
+    CHECK_TRUE(copula.clone().distance_metric() == SpatialDistanceMetric::Geodesic);
+    GaussianCopula cartesian(create_river_coordinates(), CorrelationFunctionType::Exponential);
+    CHECK_TRUE(cartesian.distance_metric() == SpatialDistanceMetric::Cartesian);
+
+    CHECK_THROWS(GaussianCopula(Cov{{95.0, 10.0}, {0.0, 0.0}},
+                                CorrelationFunctionType::Exponential,
+                                SpatialDistanceMetric::Geodesic));
+    CHECK_THROWS(GaussianCopula(Cov{{10.0, 190.0}, {0.0, 0.0}},
+                                CorrelationFunctionType::Exponential,
+                                SpatialDistanceMetric::Geodesic));
+    CHECK_THROWS(GaussianCopula(
+        Cov{{std::numeric_limits<double>::quiet_NaN(), 0.0}, {0.0, 0.0}},
+        CorrelationFunctionType::Exponential, SpatialDistanceMetric::Cartesian));
+}
+
+void spatial_distances_haversine_and_validation() {
+    CHECK_NEAR(SpatialDistances::kEarthRadiusKilometres, 6371.0088, 0.0);
+    // R oracle (geodesic-distance-oracle.json): Washington (38.9, -77.04) -> Baltimore (39.29, -76.61)
+    CHECK_NEAR(SpatialDistances::haversine(38.9, -77.04, 39.29, -76.61), 57.0756845738, 1e-9);
+    CHECK_NEAR(SpatialDistances::distance(SpatialDistanceMetric::Geodesic, 38.9, -77.04, 39.29,
+                                          -76.61),
+               57.0756845738, 1e-9);
+    CHECK_NEAR(SpatialDistances::distance(SpatialDistanceMetric::Cartesian, 0.0, 0.0, 3.0, 4.0),
+               5.0, 1e-12);
+    // Antipodal clamp: should not return NaN.
+    CHECK_NEAR(SpatialDistances::haversine(0.0, 0.0, 0.0, 180.0),
+               corehydro::numerics::kPi * SpatialDistances::kEarthRadiusKilometres, 1e-9);
+
+    // Boundary lat/lon accepted under Geodesic; out-of-range and non-finite rejected.
+    SpatialDistances::validate_coordinates(Cov{{-90.0, -180.0}, {90.0, 180.0}},
+                                           SpatialDistanceMetric::Geodesic, "coords");
+    CHECK_THROWS(SpatialDistances::validate_coordinates(
+        Cov{{-90.01, 0.0}}, SpatialDistanceMetric::Geodesic, "coords"));
+    CHECK_THROWS(SpatialDistances::validate_coordinates(
+        Cov{{0.0, -180.01}}, SpatialDistanceMetric::Geodesic, "coords"));
+    CHECK_THROWS(SpatialDistances::validate_coordinates(
+        Cov{{std::numeric_limits<double>::infinity(), 0.0}}, SpatialDistanceMetric::Cartesian,
+        "coords"));
+}
+
 }  // namespace
 
 int main() {
@@ -578,5 +758,15 @@ int main() {
     gc_colocated_sites_high_correlation();
     gc_large_range_strong_spatial_correlation();
     gc_small_range_weak_spatial_correlation();
+    // BestFit v2.0.1 additions
+    gc_log_pdf_observed_subset_all_sites_observed_equals_full_evaluation();
+    gc_log_pdf_observed_subset_fewer_than_two_sites_is_zero();
+    gc_log_pdf_observed_subset_before_parameters_set_returns_neg_inf();
+    gc_log_pdf_observed_subset_equals_copula_built_on_observed_sites();
+    gc_log_pdf_observed_subset_tracks_parameter_changes();
+    gc_log_pdf_observed_subset_invalid_arguments_throw();
+    gc_get_correlation_matrix_returns_copy_of_fitted_matrix();
+    gc_geodesic_metric_builds_correlation_from_great_circle_kilometres();
+    spatial_distances_haversine_and_validation();
     return chtest::summary("test_cached_mvn_gaussian_copula");
 }

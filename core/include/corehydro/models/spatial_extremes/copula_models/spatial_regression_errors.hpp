@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/SpatialExtremes/CopulaModels/SpatialRegressionErrors.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/SpatialExtremes/CopulaModels/SpatialRegressionErrors.cs @ 0d478ef
 //
 // Spatial regression errors using the Gaussian-Process (GP) framework (Renard BHM). Models
 // spatially correlated errors ε ~ MVN(0, Σ) with Σ_ij = σ²·ρ(h_ij). Parameter layout is
@@ -61,6 +61,8 @@
 #include "corehydro/models/spatial_extremes/spatial_correlation/i_correlation_model.hpp"
 #include "corehydro/models/spatial_extremes/spatial_correlation/powered_exponential.hpp"
 #include "corehydro/models/spatial_extremes/spatial_correlation/spherical.hpp"
+#include "corehydro/models/spatial_extremes/spatial_distance_metric.hpp"
+#include "corehydro/models/spatial_extremes/spatial_distances.hpp"
 #include "corehydro/models/support/model_parameter.hpp"
 #include "corehydro/models/support/subscript_formatter.hpp"
 #include "corehydro/numerics/distributions/uniform.hpp"
@@ -72,18 +74,26 @@ class SpatialRegressionErrors {
    public:
     using Matrix2D = std::vector<std::vector<double>>;
 
-    // Creates a new spatial regression errors model (C# ctor). The C# null guard on coordinates
-    // is vacuous (vector cannot be null); the n×2 guard is ported. Selects the S1 correlation
-    // impl by enum, sizes _mvn to Sites, precomputes the distance matrix, and sets defaults.
-    SpatialRegressionErrors(const std::vector<std::vector<double>>& coordinates,
-                            CorrelationFunctionType correlation_type, double max_error = 10)
+    // Creates a new spatial regression errors model (C# ctors) with an optional distance metric
+    // (defaults to Cartesian). The C# null guard on coordinates is vacuous (vector cannot be
+    // null); the n×2 guard and SpatialDistances::validate_coordinates are ported. Selects the S1
+    // correlation impl by enum, sizes _mvn to Sites, precomputes the distance matrix, and sets
+    // defaults.
+    SpatialRegressionErrors(
+        const std::vector<std::vector<double>>& coordinates,
+        CorrelationFunctionType correlation_type, double max_error = 10,
+        SpatialDistanceMetric distance_metric = SpatialDistanceMetric::Cartesian)
         : coordinates_(coordinates),
           correlation_function_type_(correlation_type),
+          distance_metric_(distance_metric),
           mvn_(static_cast<int>(coordinates.size())) {
         std::size_t cols = coordinates.empty() ? 0 : coordinates[0].size();
         if (cols != 2) {
-            throw std::invalid_argument("Coordinates must be n×2 array (X,Y) or (Lat,Lon).");
+            throw std::invalid_argument(
+                "Coordinates must be an n×2 array: (X, Y) for the Cartesian metric or "
+                "(latitude, longitude) for the geodesic metric.");
         }
+        SpatialDistances::validate_coordinates(coordinates, distance_metric_, "coordinates");
 
         // Initialize correlation function.
         if (correlation_function_type_ == CorrelationFunctionType::Exponential)
@@ -101,6 +111,10 @@ class SpatialRegressionErrors {
 
     // Gets the number of sites in the spatial model (C# Sites).
     int sites() const { return static_cast<int>(coordinates_.size()); }
+
+    // Gets the distance metric that builds the site separations and prediction distances
+    // (C# DistanceMetric).
+    SpatialDistanceMetric distance_metric() const { return distance_metric_; }
 
     // Gets the spatial correlation function (C# CorrelationFunction).
     const ICorrelationModel& correlation_function() const { return *correlation_function_; }
@@ -250,8 +264,9 @@ class SpatialRegressionErrors {
         // Distances from the new location to all existing sites.
         std::vector<double> dist_to_new(static_cast<std::size_t>(n));
         for (int i = 0; i < n; ++i) {
-            dist_to_new[i] = numerics::distance(new_coordinates[0], new_coordinates[1],
-                                                coordinates_[i][0], coordinates_[i][1]);
+            dist_to_new[i] = SpatialDistances::distance(distance_metric_, new_coordinates[0],
+                                                        new_coordinates[1], coordinates_[i][0],
+                                                        coordinates_[i][1]);
         }
 
         // k* (covariance between the new location and existing sites).
@@ -316,8 +331,9 @@ class SpatialRegressionErrors {
         double sigma2 = parameters_[0].value() * parameters_[0].value();
 
         for (int i = 0; i < sites(); ++i) {
-            double dist = numerics::distance(new_coordinates[0], new_coordinates[1],
-                                             coordinates_[i][0], coordinates_[i][1]);
+            double dist = SpatialDistances::distance(distance_metric_, new_coordinates[0],
+                                                     new_coordinates[1], coordinates_[i][0],
+                                                     coordinates_[i][1]);
             dist = std::max(dist, 1e-10);  // Avoid division by zero.
 
             double weight = 1.0 / (dist * dist);  // IDW with p=2.
@@ -338,7 +354,7 @@ class SpatialRegressionErrors {
     // the clone's MVN is rebuilt. Mutating the original afterward must not affect the clone.
     SpatialRegressionErrors clone() const {
         SpatialRegressionErrors result(coordinates_, correlation_function_type_,
-                                       parameters_[0].upper_bound());
+                                       parameters_[0].upper_bound(), distance_metric_);
 
         for (std::size_t i = 0; i < parameters_.size(); ++i) {
             result.parameters_[i].set_value(parameters_[i].value());
@@ -360,7 +376,7 @@ class SpatialRegressionErrors {
 
    private:
     // Precomputes the distance matrix between all site pairs (C# ComputeDistanceMatrix): 0 on the
-    // diagonal, else the Euclidean distance between coordinate rows i and j.
+    // diagonal, else the distance under distance_metric_ between coordinate rows i and j.
     void compute_distance_matrix() {
         int n = sites();
         distance_matrix_.assign(static_cast<std::size_t>(n),
@@ -370,9 +386,9 @@ class SpatialRegressionErrors {
                 if (i == j) {
                     distance_matrix_[i][j] = 0.0;
                 } else {
-                    distance_matrix_[i][j] = numerics::distance(
-                        coordinates_[i][0], coordinates_[i][1], coordinates_[j][0],
-                        coordinates_[j][1]);
+                    distance_matrix_[i][j] = SpatialDistances::distance(
+                        distance_metric_, coordinates_[i][0], coordinates_[i][1],
+                        coordinates_[j][0], coordinates_[j][1]);
                 }
             }
         }
@@ -458,6 +474,7 @@ class SpatialRegressionErrors {
 
     std::vector<std::vector<double>> coordinates_;
     CorrelationFunctionType correlation_function_type_;
+    SpatialDistanceMetric distance_metric_;
     std::unique_ptr<ICorrelationModel> correlation_function_;
     CachedMultivariateNormal mvn_;
     Matrix2D distance_matrix_;

@@ -1,22 +1,21 @@
-// ported from: RMC.BestFit/Models/TimeSeries/MovingAverage.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/TimeSeries/MovingAverage.cs @ 0d478ef
 //
-// v2.0.0 (upstream-sync Task 16, f140c4d + 0d6821d): SetTrainingData's BoxCox/YeoJohnson
-// branches now guard against a non-finite fitted lambda (Task 2's hardened fit_lambda already
-// returns NaN instead of throwing for a degenerate/unsupported sample -- see box_cox.hpp /
-// yeo_johnson.hpp). On failure: lambda_/log_jacobian_ reset to 0, training_time_series_
-// replaced with an empty series, transform_fit_validation_message_ set to the C#-exact message
-// text, and the branch returns early (the happy-path subset/transform loop never runs). Validate
-// appends that message (and flips is_valid false) as the LAST check, mirroring the C# ordering.
-// Deliberately NOT ported: the C# `catch (ArithmeticException)` branch around FitLambda (with
-// its "Solver message: ..." suffix) has no C++ analog -- the ported fit_lambda never throws, it
-// always returns a double (possibly NaN), so only the C# `!double.IsFinite(_lambda)` branch
-// (the plain message, no solver-text suffix) is reachable here. Also SKIPPED (XML/GUI-only, no
-// oracle-visible C++ surface, not in this task's scope): the XElement ctor's
-// TrainingTimeSteps/UseDefaultTrainingSteps attribute restoration + explicit SetTrainingData()
-// call. Task 21 CLOSED the two v2.0.0 deltas this note previously deferred:
-// ResetDefaultTrainingStepsForNewTimeSeries (the TimeSeries-setter training-window reset) and the
-// TimeInterval.Irregular Validate guard are both ported below -- both are model-layer library
-// surface reachable from the public setters, not GUI/XML.
+// v2.0.1 (0d478ef):
+//   - Default training window switched to default_training_window::steps(N, 0, 0, k) =
+//     max(k + 10, floor(0.8 * N)), refreshed on Order / IncludeIntercept changes (rebuilding
+//     training data only when the window moves) and reported via
+//     default_training_window::exceeds_series_message().
+//   - Atomic transform state: automatic Box-Cox / Yeo-Johnson lambda is fitted ONLY on the
+//     training prefix [0 .. effectiveTrainingSteps - 1], full transformed_time_series_ is kept,
+//     transform_lambda() exposes the effective exponent, and set_transform_parameters(lambda1,
+//     lambda2) rejects non-finite lambda1, ignores lambda2, and marks manual state.
+//   - Per-observation log-Jacobian terms in pointwise_data_log_likelihood() and
+//     pointwise_data_log_likelihood_components() (exact change-of-variables attribution).
+//   - Non-finite or non-positive scale (sigma <= 0 || !is_finite(sigma)) returns -inf across all
+//     five likelihood and prior methods; Jeffreys component classified as JeffreysScalePrior.
+//   - predict() / predict_components() throw std::out_of_range on forecast_steps < 0;
+//     generate_random_series() added (throws on time_steps < 1, clamps forecast steps to >= 0);
+//     generate_random_values() applies inverse_transform_generated_series(); clone() added.
 //
 // Moving-average MA(q) time-series model:
 //   Y(t) = mu + eps(t) + theta_1*eps(t-1) + ... + theta_q*eps(t-q),  eps(t) ~ N(0, sigma^2)
@@ -24,17 +23,11 @@
 // None/Logarithmic/Box-Cox/Yeo-Johnson data transforms, a training/forecasting split, and the
 // optional Jeffreys (1/sigma) scale prior.
 //
-// Structural mirroring: the class/member/method layout follows MovingAverage.cs. The property
-// setters that re-run SetDefaultParameters()/SetTrainingData() on change (Order/IncludeIntercept/
-// TransformType/TimeSeries/TrainingTimeSteps) preserve that effective behavior; the never-mutate
-// rule is RELAXED for these stateful model objects (per .claude/CLAUDE.md), matching the upstream
-// mutable WPF-binding design.
-//
 // KEY DIFFERENCES FROM AutoRegressive (C# governs, verified against MovingAverage.cs):
 //   - Error recursion eps[t] = y[t] - (mu + sum theta_q*eps[t-q]) with CSS warm-up
 //     (min(t, Order)), NOT the AR mean-centered residual recursion.
-//   - DataLogLikelihood sums ALL t = 0..N (no t >= Order skip; MovingAverage.cs:551); the training
-//     guard is Count == 0 (not Count <= Order).
+//   - DataLogLikelihood sums ALL t = 0..N (conditioning order K = 0); the training guard is
+//     Count == 0 (not Count <= Order).
 //   - Pointwise count == TrainingTimeSteps (all observations), not TrainingTimeSteps - Order.
 //   - SetDefaultParameters uses the data-driven bounds when Count > 0 (not Count > Order).
 //   - SetTrainingData's transform subset starts at index 0 (AR starts at Order).
@@ -44,9 +37,8 @@
 //     Normal(0,1) and scales by sigma (AR draws from Normal(0,sigma) directly).
 //
 // Deliberately NOT ported (same rationale as auto_regressive.hpp): XML, INotifyPropertyChanged,
-// IModel Clone(), GenerateRandomSeries. RNG deviation (Predict): C# System.Random has no ported
-// equivalent; the ported MersenneTwister is substituted (determinism/divergence hold; exact
-// seeded forecast values are a P4 concern). See task-T1-report.md.
+// catch (ArithmeticException) around FitLambda. RNG deviation (Predict): C# System.Random has no
+// ported equivalent; the ported MersenneTwister is substituted.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -65,6 +57,7 @@
 #include "corehydro/models/support/simulatable.hpp"
 #include "corehydro/models/support/subscript_formatter.hpp"
 #include "corehydro/models/support/validation_result.hpp"
+#include "corehydro/models/time_series/default_training_window.hpp"
 #include "corehydro/models/time_series/transform_type.hpp"
 #include "corehydro/numerics/data/box_cox.hpp"
 #include "corehydro/numerics/data/time_series/time_series.hpp"
@@ -108,6 +101,7 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
     const TimeSeries& time_series() const { return *time_series_; }
     void set_time_series(const TimeSeries& value) {
         // C# unsubscribes/subscribes CollectionChanged here -> no-op in this port.
+        use_persisted_transform_lambda_ = false;
         time_series_ = value;
         reset_default_training_steps_for_new_time_series();
         set_training_data();
@@ -118,6 +112,8 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
     void set_order(int value) {
         if (order_ != value) {
             order_ = value;
+            bool window_changed = refresh_default_training_window();
+            if (window_changed) set_training_data();
             set_default_parameters();
         }
     }
@@ -126,6 +122,8 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
     void set_include_intercept(bool value) {
         if (include_intercept_ != value) {
             include_intercept_ = value;
+            bool window_changed = refresh_default_training_window();
+            if (window_changed) set_training_data();
             set_default_parameters();
         }
     }
@@ -134,13 +132,18 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
     void set_transform_type(Transform value) {
         if (transform_type_ != value) {
             transform_type_ = value;
+            transform_lambda_is_manual_ = false;
+            use_persisted_transform_lambda_ = false;
             set_training_data();
-            set_default_parameters();
+            if (use_default_flat_priors()) set_default_parameters();
         }
     }
 
     bool has_training_time_series() const { return training_time_series_.has_value(); }
     const TimeSeries& training_time_series() const { return *training_time_series_; }
+
+    // Effective Box-Cox or Yeo-Johnson transformation exponent (C# TransformLambda).
+    double transform_lambda() const { return lambda_; }
 
     int training_time_steps() const { return training_time_steps_; }
     void set_training_time_steps(int value) {
@@ -168,9 +171,23 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
         if (use_jeffreys_rule_for_scale_ != value) use_jeffreys_rule_for_scale_ = value;
     }
 
-    void set_transform_parameters(double lambda1 = 0, double lambda2 = 0) {
-        lambda_ = lambda1;
-        lambda2_ = lambda2;
+    // Sets the transform parameters manually (C# SetTransformParameters).
+    // lambda2 is ignored (compatibility parameter; single-parameter transforms).
+    void set_transform_parameters(double lambda1 = 0, double /*lambda2*/ = 0) {
+        if (!numerics::is_finite(lambda1))
+            throw std::out_of_range("The transformation exponent must be finite.");
+
+        use_persisted_transform_lambda_ = false;
+        if (transform_type_ == Transform::None || transform_type_ == Transform::Logarithmic) {
+            lambda_ = 0;
+            transform_lambda_is_manual_ = false;
+        } else {
+            lambda_ = lambda1;
+            transform_lambda_is_manual_ = true;
+        }
+
+        set_training_data();
+        if (use_default_flat_priors()) set_default_parameters();
     }
 
     std::vector<double> parameter_values() const {
@@ -231,9 +248,8 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
 
     // --- Residuals (C#:493): MA error recursion, CSS warm-up eps=0 (min(t, Order)). ---
     std::vector<double> residuals(const std::vector<double>& parameters) const {
-        int effective = training_time_series_
-                            ? std::min(training_time_steps_, training_time_series_->count())
-                            : training_time_steps_;
+        if (!training_time_series_) return {};
+        int effective = std::min(training_time_steps_, training_time_series_->count());
         if (effective < 0) effective = 0;
         std::vector<double> epsilon(static_cast<std::size_t>(effective), 0.0);
 
@@ -263,7 +279,8 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
 
         std::vector<double> res = residuals(parameters);
         double sigma = parameters.back();
-        if (sigma <= 0) return -std::numeric_limits<double>::infinity();
+        if (!numerics::is_finite(sigma) || sigma <= 0)
+            return -std::numeric_limits<double>::infinity();
         numerics::distributions::Normal norm(0.0, sigma);
         double log_lh = 0.0;
         for (int t = 0; t < static_cast<int>(res.size()); ++t)
@@ -271,7 +288,7 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
         return log_lh + log_jacobian_;
     }
 
-    // --- PointwiseDataLogLikelihood (C#:560): one entry per training observation. ---
+    // --- PointwiseDataLogLikelihood: one entry per training observation. ---
     std::vector<double> pointwise_data_log_likelihood(
         const std::vector<double>& parameters) const override {
         if (!training_time_series_ || training_time_series_->count() == 0) return {};
@@ -287,17 +304,21 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
 
         std::vector<double> res = residuals(parameters);
         double sigma = parameters.back();
+        if (!numerics::is_finite(sigma) || sigma <= 0)
+            return std::vector<double>(static_cast<std::size_t>(n),
+                                       -std::numeric_limits<double>::infinity());
         numerics::distributions::Normal norm(0.0, sigma);
         std::vector<double> result(static_cast<std::size_t>(n));
 
-        double jacobian_per_obs = log_jacobian_ / n;
+        std::vector<double> jacobian_terms = get_log_jacobian_terms(n);
         for (int t = 0; t < n; ++t)
             result[static_cast<std::size_t>(t)] =
-                norm.log_pdf(res[static_cast<std::size_t>(t)]) + jacobian_per_obs;
+                norm.log_pdf(res[static_cast<std::size_t>(t)]) +
+                jacobian_terms[static_cast<std::size_t>(t)];
         return result;
     }
 
-    // --- PointwiseDataLogLikelihoodComponents (C#:594). ---
+    // --- PointwiseDataLogLikelihoodComponents. ---
     std::vector<DataComponent> pointwise_data_log_likelihood_components(
         const std::vector<double>& parameters) const override {
         if (!training_time_series_ || training_time_series_->count() == 0) return {};
@@ -326,11 +347,23 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
 
         std::vector<double> res = residuals(parameters);
         double sigma = parameters.back();
+        if (!numerics::is_finite(sigma) || sigma <= 0) {
+            for (int j = 0; j < n; ++j) {
+                double value = j < static_cast<int>(response.size())
+                                   ? response[static_cast<std::size_t>(j)]
+                                   : 0.0;
+                result.emplace_back(j, -std::numeric_limits<double>::infinity(), value,
+                                    DataComponentType::Exact, 1,
+                                    std::string("t=") + std::to_string(j));
+            }
+            return result;
+        }
         numerics::distributions::Normal norm(0.0, sigma);
-        double jacobian_per_obs = log_jacobian_ / n;
+        std::vector<double> jacobian_terms = get_log_jacobian_terms(n);
 
         for (int t = 0; t < n; ++t) {
-            double log_lh = norm.log_pdf(res[static_cast<std::size_t>(t)]) + jacobian_per_obs;
+            double log_lh = norm.log_pdf(res[static_cast<std::size_t>(t)]) +
+                            jacobian_terms[static_cast<std::size_t>(t)];
             double value = t < static_cast<int>(response.size())
                                ? response[static_cast<std::size_t>(t)]
                                : 0.0;
@@ -340,12 +373,14 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
         return result;
     }
 
-    // --- PriorLogLikelihood (C#:635): parameter priors + optional Jeffreys 1/sigma. ---
+    // --- PriorLogLikelihood: parameter priors + optional Jeffreys 1/sigma. ---
     double prior_log_likelihood(std::vector<double>& parameters) const override {
-        if (parameters.size() < parameters_.size())
+        if (parameters.size() < parameters_.size() || parameters.empty())
             return -std::numeric_limits<double>::infinity();
 
         double sigma = parameters.back();
+        if (!numerics::is_finite(sigma) || sigma <= 0)
+            return -std::numeric_limits<double>::infinity();
         double log_lh = 0.0;
         for (std::size_t i = 0; i < parameters_.size(); ++i)
             log_lh += parameters_[i].prior_distribution().log_pdf(parameters[i]);
@@ -357,12 +392,18 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
         return log_lh;
     }
 
-    // --- PointwisePriorLogLikelihood (C#:660). ---
+    // --- PointwisePriorLogLikelihood. ---
     std::vector<PriorComponent> pointwise_prior_log_likelihood(
         const std::vector<double>& parameters) const override {
         std::vector<PriorComponent> result;
+        double sigma =
+            parameters.empty() ? std::numeric_limits<double>::quiet_NaN() : parameters.back();
+        bool is_valid_scale = numerics::is_finite(sigma) && sigma > 0;
+
         for (std::size_t i = 0; i < parameters_.size(); ++i) {
-            double ll = parameters_[i].prior_distribution().log_pdf(parameters[i]);
+            double ll = (i == parameters_.size() - 1 && !is_valid_scale)
+                            ? -std::numeric_limits<double>::infinity()
+                            : parameters_[i].prior_distribution().log_pdf(parameters[i]);
             const std::string& param_name = parameters_[i].owner_name().empty()
                                                 ? parameters_[i].name()
                                                 : parameters_[i].owner_name();
@@ -370,23 +411,21 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
                                 PriorComponentType::ParameterPrior);
         }
         if (use_jeffreys_rule_for_scale_) {
-            double sigma = parameters.back();
-            double ll = sigma > 0 ? -std::log(sigma) : -std::numeric_limits<double>::infinity();
+            double ll = is_valid_scale ? -std::log(sigma) : -std::numeric_limits<double>::infinity();
             result.emplace_back("Jeffreys' rule for \xCF\x83", ll,
-                                PriorComponentType::ParameterPrior);
+                                PriorComponentType::JeffreysScalePrior);
         }
         return result;
     }
 
-    // --- Predict (C#:688). Returns Y + component decomposition. ---
+    // --- Predict. Returns Y + component decomposition. ---
     PredictResult predict_components(const std::vector<double>& parameters, int forecast_steps = 0,
                                      int seed = -1) const {
+        if (forecast_steps < 0)
+            throw std::out_of_range("Forecast steps must be zero or positive.");
         if (!time_series_) throw std::runtime_error("TimeSeries must be set.");
 
         int total_steps = training_time_steps_ + forecast_steps;
-        // Deliberate deviation from C#: a negative total (an invalid negative forecast_steps)
-        // returns empty component vectors here, where C#'s `new double[totalSteps]` would throw
-        // on the negative allocation. Unreachable on normal paths (total_steps >= 0).
         if (total_steps < 0) total_steps = 0;
 
         std::vector<double> y(static_cast<std::size_t>(total_steps), 0.0);
@@ -447,7 +486,63 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
     }
 
     std::vector<double> predict(int forecast_steps = 0, int seed = -1) const {
+        if (forecast_steps < 0)
+            throw std::out_of_range("Forecast steps must be zero or positive.");
         return predict_components(parameter_values(), forecast_steps, seed).y;
+    }
+
+    // Generates a random date-stamped time series using current parameter values (C#
+    // GenerateRandomSeries). Requests shorter than training_time_steps_ clamp forecast steps to 0
+    // and return the leading time_steps values.
+    TimeSeries generate_random_series(int time_steps, int seed = 12345) const {
+        if (time_steps < 1)
+            throw std::out_of_range("Time steps must be at least one.");
+        if (!time_series_) throw std::runtime_error("TimeSeries must be set.");
+
+        numerics::data::DateTime start_date = time_series_->start_date();
+        numerics::data::DateTime end_date = start_date;
+        for (int i = 0; i < time_steps - 1; ++i)
+            end_date = TimeSeries::add_time_interval(end_date, time_series_->time_interval());
+
+        TimeSeries result(time_series_->time_interval(), start_date, end_date);
+        std::vector<double> params = parameter_values();
+        PredictResult prediction =
+            predict_components(params, std::max(0, time_steps - training_time_steps_), seed);
+
+        for (int i = 0; i < time_steps; ++i)
+            result[i].set_value(prediction.y[static_cast<std::size_t>(i)]);
+        return result;
+    }
+
+    // Deep copy preserving manual/persisted transform_lambda, training window, and parameters
+    // (C# Clone). Cloned parameters are assigned last so attaching the series does not clobber
+    // customized parameter values, bounds, or priors.
+    MovingAverage clone() const {
+        std::vector<ModelParameter> parms;
+        parms.reserve(parameters_.size());
+        for (const auto& p : parameters_) parms.push_back(p.clone());
+
+        MovingAverage result;
+        result.order_ = order_;
+        result.include_intercept_ = include_intercept_;
+        result.use_default_flat_priors_ = use_default_flat_priors_;
+        result.use_jeffreys_rule_for_scale_ = use_jeffreys_rule_for_scale_;
+        result.transform_type_ = transform_type_;
+        result.lambda_ = lambda_;
+        result.transform_lambda_is_manual_ = transform_lambda_is_manual_;
+        result.training_time_steps_ = training_time_steps_;
+        result.use_default_training_steps_ = use_default_training_steps_;
+
+        if (time_series_) result.set_time_series(time_series_->clone());
+        result.training_time_steps_ = training_time_steps_;
+        result.use_default_training_steps_ = use_default_training_steps_;
+        result.lambda_ = lambda_;
+        result.transform_lambda_is_manual_ = transform_lambda_is_manual_;
+        result.use_persisted_transform_lambda_ = true;
+        result.set_training_data();
+        result.use_persisted_transform_lambda_ = false;
+        result.parameters_ = std::move(parms);
+        return result;
     }
 
     // --- IsInvertible (C#:852). ---
@@ -503,8 +598,9 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
         }
         if (training_time_steps_ > time_series_->count()) {
             result.is_valid = false;
-            result.validation_messages.push_back(
-                "Error: Training time steps cannot exceed time series length.");
+            result.validation_messages.push_back(default_training_window::exceeds_series_message(
+                use_default_training_steps_, time_series_->count(), 0, 0,
+                expected_parameter_count()));
         }
 
         for (const auto& p : parameters_) {
@@ -566,26 +662,45 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
                          epsilon[static_cast<std::size_t>(t - 1 - j)];
             result[static_cast<std::size_t>(t)] = value;
         }
-        return result;
+        return inverse_transform_generated_series(std::move(result));
     }
 
    private:
-    // --- ResetDefaultTrainingStepsForNewTimeSeries (MovingAverage.cs:347) -----------------------------------
-    //
-    // v2.0.0: attaching a DIFFERENT response series is a new calibration problem, so the setter
-    // discards any manual training-window edit and restores the default split. An empty series
-    // zeroes the window (the C# `TimeSeries = null` arm -- this port holds the series BY VALUE in
-    // a std::optional, so "no usable series" is the empty series, never a null reference).
-    // C# RaisePropertyChange calls -> no-ops here.
-    //
-    // Divergence, unavoidable and inert for this port: C# short-circuits the whole setter on
-    // `ReferenceEquals(_timeSeries, value)`, so re-assigning the SAME object preserves a manual
-    // window. Value semantics have no object identity to test, so re-assigning an equal series
-    // here resets. The public surface never re-assigns the same series (the fixture/binding
-    // builders assign once at construction), and C#'s companion CollectionChanged hook -- which
-    // preserves the manual window when the ATTACHED series is edited in place -- has no analog
-    // either, since this port hands out the series by const reference and cannot be edited in
-    // place.
+    // Converts a completed model-scale simulation to the raw response scale.
+    std::vector<double> inverse_transform_generated_series(std::vector<double> values) const {
+        if (transform_type_ == Transform::None) return values;
+        for (double& v : values) {
+            v = transform_type_ == Transform::YeoJohnson
+                    ? numerics::data::YeoJohnson::inverse_transform(v, lambda_)
+                    : numerics::data::BoxCox::inverse_transform(v, lambda_);
+        }
+        return values;
+    }
+
+    // Computes one log-Jacobian term per raw observation in the likelihood window.
+    std::vector<double> compute_log_jacobian_terms(const std::vector<double>& values) const {
+        std::vector<double> terms(values.size());
+        std::vector<double> single(1);
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            single[0] = values[i];
+            terms[i] = transform_type_ == Transform::YeoJohnson
+                           ? numerics::data::YeoJohnson::log_jacobian(single, lambda_)
+                           : numerics::data::BoxCox::log_jacobian(single, lambda_);
+        }
+        return terms;
+    }
+
+    // Gets per-observation log-Jacobian terms aligned with the evaluated model steps.
+    std::vector<double> get_log_jacobian_terms(int count) const {
+        if (log_jacobian_terms_ && static_cast<int>(log_jacobian_terms_->size()) == count)
+            return *log_jacobian_terms_;
+
+        std::vector<double> terms(static_cast<std::size_t>(std::max(0, count)), 0.0);
+        if (count > 0 && log_jacobian_ != 0.0)
+            std::fill(terms.begin(), terms.end(), log_jacobian_ / count);
+        return terms;
+    }
+
     void reset_default_training_steps_for_new_time_series() {
         use_default_training_steps_ = true;
         if (!time_series_ || time_series_->count() == 0) {
@@ -597,69 +712,96 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
 
     void set_default_training_steps() {
         if (!time_series_ || time_series_->count() == 0) return;
-        int min_steps = std::max(30, static_cast<int>(parameters_.size()));
-        set_training_time_steps(
-            std::max(min_steps, static_cast<int>(std::floor(0.8 * time_series_->count()))));
+        set_training_time_steps(default_training_window::steps(
+            time_series_->count(), 0, 0, expected_parameter_count()));
     }
 
-    // SetTrainingData (C#:333). MA transform subset starts at index 0 (AR starts at Order).
+    bool refresh_default_training_window() {
+        if (!use_default_training_steps_ || !time_series_ || time_series_->count() == 0)
+            return false;
+        int steps = default_training_window::steps(time_series_->count(), 0, 0,
+                                                   expected_parameter_count());
+        if (steps == training_time_steps_) return false;
+        training_time_steps_ = steps;
+        return true;
+    }
+
+    int expected_parameter_count() const {
+        return (include_intercept_ ? 1 : 0) + order_ + 1;
+    }
+
+    // SetTrainingData: atomic transform state + training-prefix lambda fit (MA subset starts at 0).
     void set_training_data() {
         transform_fit_validation_message_.reset();
-        if (!time_series_ || training_time_steps_ == 0) return;
+        log_jacobian_ = 0;
+        log_jacobian_terms_.reset();
+        if (transform_type_ == Transform::None || transform_type_ == Transform::Logarithmic) {
+            lambda_ = 0;
+            transform_lambda_is_manual_ = false;
+            use_persisted_transform_lambda_ = false;
+        }
+        if (!time_series_) {
+            transformed_time_series_.reset();
+            training_time_series_.reset();
+            return;
+        }
 
+        TimeSeries transformed(time_series_->time_interval());
+        TimeSeries training(time_series_->time_interval());
         int effective = std::min(training_time_steps_, time_series_->count());
-        TimeSeries tts(time_series_->time_interval());
 
-        if (transform_type_ == Transform::None) {
+        if (transform_type_ == Transform::None || transform_type_ == Transform::Logarithmic) {
             lambda_ = 0;
-            log_jacobian_ = 0;
-            for (int i = 0; i < effective; ++i) tts.add((*time_series_)[i].clone());
-        } else if (transform_type_ == Transform::Logarithmic) {
+            transform_lambda_is_manual_ = false;
+            use_persisted_transform_lambda_ = false;
+        } else if (effective <= 0) {
             lambda_ = 0;
-            std::vector<double> data = subset(time_series_->values_to_array(), 0, effective - 1);
-            log_jacobian_ = numerics::data::BoxCox::log_jacobian(data, lambda_);
-            for (int i = 0; i < effective; ++i) {
-                tts.add((*time_series_)[i].clone());
-                tts[i].set_value(numerics::data::BoxCox::transform((*time_series_)[i].value(), lambda_));
-            }
-        } else if (transform_type_ == Transform::BoxCox) {
-            lambda_ = numerics::data::BoxCox::fit_lambda(time_series_->values_to_list());
+            transformed_time_series_ = std::move(transformed);
+            training_time_series_ = std::move(training);
+            return;
+        } else if (!transform_lambda_is_manual_ && !use_persisted_transform_lambda_) {
+            std::vector<double> fitting_values =
+                subset(time_series_->values_to_array(), 0, effective - 1);
+            lambda_ = transform_type_ == Transform::BoxCox
+                          ? numerics::data::BoxCox::fit_lambda(fitting_values)
+                          : numerics::data::YeoJohnson::fit_lambda(fitting_values);
             if (!numerics::is_finite(lambda_)) {
                 lambda_ = 0;
-                log_jacobian_ = 0;
-                training_time_series_ = TimeSeries(time_series_->time_interval());
+                std::string transform_name =
+                    transform_type_ == Transform::BoxCox ? "Box-Cox" : "Yeo-Johnson";
                 transform_fit_validation_message_ =
-                    "Error: Box-Cox lambda estimation failed. Select a different transform or "
-                    "revise the time-series data.";
+                    "Error: " + transform_name +
+                    " lambda estimation failed. Select a different transform or revise the "
+                    "time-series data.";
+                transformed_time_series_ = std::move(transformed);
+                training_time_series_ = std::move(training);
                 return;
-            }
-            std::vector<double> data = subset(time_series_->values_to_array(), 0, effective - 1);
-            log_jacobian_ = numerics::data::BoxCox::log_jacobian(data, lambda_);
-            for (int i = 0; i < effective; ++i) {
-                tts.add((*time_series_)[i].clone());
-                tts[i].set_value(numerics::data::BoxCox::transform((*time_series_)[i].value(), lambda_));
-            }
-        } else if (transform_type_ == Transform::YeoJohnson) {
-            lambda_ = numerics::data::YeoJohnson::fit_lambda(time_series_->values_to_list());
-            if (!numerics::is_finite(lambda_)) {
-                lambda_ = 0;
-                log_jacobian_ = 0;
-                training_time_series_ = TimeSeries(time_series_->time_interval());
-                transform_fit_validation_message_ =
-                    "Error: Yeo-Johnson lambda estimation failed. Select a different transform "
-                    "or revise the time-series data.";
-                return;
-            }
-            std::vector<double> data = subset(time_series_->values_to_array(), 0, effective - 1);
-            log_jacobian_ = numerics::data::YeoJohnson::log_jacobian(data, lambda_);
-            for (int i = 0; i < effective; ++i) {
-                tts.add((*time_series_)[i].clone());
-                tts[i].set_value(
-                    numerics::data::YeoJohnson::transform((*time_series_)[i].value(), lambda_));
             }
         }
 
-        training_time_series_ = std::move(tts);
+        for (int i = 0; i < time_series_->count(); ++i) {
+            TimeSeries::Ordinate ordinate = (*time_series_)[i].clone();
+            if (transform_type_ == Transform::Logarithmic || transform_type_ == Transform::BoxCox)
+                ordinate.set_value(numerics::data::BoxCox::transform(ordinate.value(), lambda_));
+            else if (transform_type_ == Transform::YeoJohnson)
+                ordinate.set_value(
+                    numerics::data::YeoJohnson::transform(ordinate.value(), lambda_));
+            transformed.add(ordinate);
+        }
+
+        for (int i = 0; i < effective; ++i) training.add(transformed[i].clone());
+
+        transformed_time_series_ = std::move(transformed);
+        training_time_series_ = std::move(training);
+
+        if (transform_type_ != Transform::None && effective > 0) {
+            std::vector<double> likelihood_values =
+                subset(time_series_->values_to_array(), 0, effective - 1);
+            log_jacobian_ = transform_type_ == Transform::YeoJohnson
+                                ? numerics::data::YeoJohnson::log_jacobian(likelihood_values, lambda_)
+                                : numerics::data::BoxCox::log_jacobian(likelihood_values, lambda_);
+            log_jacobian_terms_ = compute_log_jacobian_terms(likelihood_values);
+        }
     }
 
     static std::vector<double> subset(const std::vector<double>& v, int start, int end) {
@@ -671,16 +813,17 @@ class MovingAverage : public ModelBase, public ISimulatable<std::vector<double>>
     }
 
     std::optional<TimeSeries> time_series_;
+    std::optional<TimeSeries> transformed_time_series_;
     std::optional<TimeSeries> training_time_series_;
     int order_ = 1;
     bool include_intercept_ = true;
 
     Transform transform_type_ = Transform::None;
     double lambda_ = 0;
-    double lambda2_ = 0;
+    bool transform_lambda_is_manual_ = false;
+    bool use_persisted_transform_lambda_ = false;
     double log_jacobian_ = 0;
-    // v2.0.0: set by set_training_data() when BoxCox/YeoJohnson FitLambda returns a non-finite
-    // lambda; surfaced by validate() (C# _transformFitValidationMessage).
+    std::optional<std::vector<double>> log_jacobian_terms_;
     std::optional<std::string> transform_fit_validation_message_;
 
     int training_time_steps_ = 0;
