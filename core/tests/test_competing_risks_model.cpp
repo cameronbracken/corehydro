@@ -908,13 +908,104 @@ void test_jeffreys_prior_nonpositive_scale_returns_negative_infinity() {
 // Edge cases.
 // ===========================================================================================
 
-// Numerics v2.2 rejects a one-observation sample before a positive scale can be initialized.
+// BestFit v2.0.1: a one-observation sample fails automatic parameter initialization, which is
+// deferred to Validate() (rather than throwing during construction), preserves any previously
+// initialized parameters, and is suppressed when UseDefaultFlatPriors is disabled.
 void test_competing_risks_single_data_point() {
     DataFrame df;
     df.set_exact_series(ExactSeries(std::vector<ExactData>{ExactData(2000, 1000)}));
     std::vector<UnivariateDistributionType> types{UnivariateDistributionType::Normal};
 
-    CHECK_THROWS(CompetingRisksModel(std::move(df), types));
+    CompetingRisksModel model(std::move(df), types);
+    ValidationResult invalid = model.validate();
+    CHECK_TRUE(!invalid.is_valid);
+    CHECK_TRUE(any_message_contains(invalid, "Automatic parameter initialization"));
+
+    // Replacing a valid model's data frame with a failing sample preserves existing parameters.
+    CompetingRisksModel populated(create_sample_data_frame(), types);
+    CHECK_EQ(populated.number_of_parameters(), 2);
+    double saved_mu = populated.parameters()[0].value();
+    double saved_sigma = populated.parameters()[1].value();
+
+    DataFrame bad_df;
+    bad_df.set_exact_series(ExactSeries(std::vector<ExactData>{ExactData(2000, 1000)}));
+    populated.set_data_frame(std::move(bad_df));
+    CHECK_EQ(populated.number_of_parameters(), 2);
+    CHECK_NEAR(populated.parameters()[0].value(), saved_mu, 1e-12);
+    CHECK_NEAR(populated.parameters()[1].value(), saved_sigma, 1e-12);
+    ValidationResult after = populated.validate();
+    CHECK_TRUE(!after.is_valid);
+    CHECK_TRUE(any_message_contains(after, "Automatic parameter initialization"));
+
+    // Disabling UseDefaultFlatPriors suppresses the automatic-initialization validation error.
+    populated.set_use_default_flat_priors(false);
+    ValidationResult manual = populated.validate();
+    CHECK_TRUE(!any_message_contains(manual, "Automatic parameter initialization"));
+}
+
+void test_v201_validate_parameter_count_mismatch_and_correlation_matrix() {
+    using corehydro::numerics::data::probability::DependencyType;
+
+    // 1. Parameter count mismatch rejected by validate().
+    {
+        CompetingRisksModel model(create_sample_data_frame(),
+                                  {UnivariateDistributionType::Normal,
+                                   UnivariateDistributionType::Gumbel});
+        CHECK_EQ(model.number_of_parameters(), 4);
+        model.parameters().pop_back();
+        ValidationResult r = model.validate();
+        CHECK_TRUE(!r.is_valid);
+        CHECK_TRUE(any_message_contains(r, "Model parameter count (3)"));
+        CHECK_TRUE(any_message_contains(r, "parameter count (4)"));
+    }
+
+    // 2. CorrelationMatrix dependency: missing, wrong-dim, non-PD, and valid matrices.
+    {
+        std::vector<std::unique_ptr<UnivariateDistributionBase>> comps;
+        comps.push_back(std::make_unique<Normal>(100.0, 10.0));
+        comps.push_back(std::make_unique<Normal>(120.0, 15.0));
+        CompetingRisks dist(std::move(comps));
+        dist.set_dependency(DependencyType::CorrelationMatrix);
+        dist.minimum_of_random_variables = false;
+        dist.set_correlation_matrix({{1.0, 0.6}, {0.6, 1.0}});
+
+        CompetingRisksModel model(create_sample_data_frame(), dist);
+        CHECK_TRUE(model.validate().is_valid);
+
+        // Valid matrix simulates deterministically.
+        auto s1 = model.generate_random_values(16, 12345);
+        auto s2 = model.generate_random_values(16, 12345);
+        CHECK_EQ(s1.size(), static_cast<std::size_t>(16));
+        for (std::size_t i = 0; i < s1.size(); ++i) CHECK_TRUE(s1[i] == s2[i]);
+
+        // Missing (empty) matrix -> validate fails + generate_random_values throws.
+        model.competing_risks()->set_correlation_matrix({});
+        ValidationResult missing = model.validate();
+        CHECK_TRUE(!missing.is_valid);
+        CHECK_TRUE(any_message_contains(missing, "requires a correlation matrix"));
+        CHECK_THROWS(model.generate_random_values(10, 12345));
+
+        // Dimension mismatch -> validate fails + generate_random_values throws.
+        model.competing_risks()->set_correlation_matrix({{1.0}});
+        ValidationResult mismatched = model.validate();
+        CHECK_TRUE(!mismatched.is_valid);
+        CHECK_TRUE(any_message_contains(mismatched, "number of components"));
+        CHECK_THROWS(model.generate_random_values(10, 12345));
+
+        // Non-positive-definite matrix -> validate fails + generate_random_values throws
+        // std::runtime_error mentioning "positive definite".
+        model.competing_risks()->set_correlation_matrix({{1.0, 1.0}, {1.0, 1.0}});
+        ValidationResult non_pd = model.validate();
+        CHECK_TRUE(!non_pd.is_valid);
+        CHECK_TRUE(any_message_contains(non_pd, "positive definite"));
+        bool threw_pd = false;
+        try {
+            (void)model.generate_random_values(10, 12345);
+        } catch (const std::runtime_error& ex) {
+            threw_pd = std::string(ex.what()).find("positive definite") != std::string::npos;
+        }
+        CHECK_TRUE(threw_pd);
+    }
 }
 
 // Test_CompetingRisks_LargeValues
@@ -1062,6 +1153,7 @@ int main() {
 
     // Edge cases.
     test_competing_risks_single_data_point();
+    test_v201_validate_parameter_count_mismatch_and_correlation_matrix();
     test_competing_risks_large_values();
     test_competing_risks_small_values();
     test_competing_risks_with_interval_data();

@@ -96,6 +96,7 @@
 #include "corehydro/models/support/i_quantile_priors.hpp"
 #include "corehydro/models/support/model_base.hpp"
 #include "corehydro/models/support/quantile_prior.hpp"
+#include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
 
@@ -221,6 +222,92 @@ class UnivariateDistributionModelBase : public ModelBase, public IQuantilePriors
 
         scale_name = parameter_names[scale_index];
         return true;
+    }
+
+    // BestFit v2.0.1: shared sample-validation wrapper for SetDefaultParameters across
+    // UnivariateDistributionModel, CompetingRisksModel, MixtureModel, and PointProcessModel
+    // (C# UnivariateDistribution.TryGetDefaultParameterConstraints, line 582). Catches only
+    // sample-argument validation failures (std::out_of_range / std::invalid_argument) and
+    // defers them to Validate() via validation_error; other exceptions propagate.
+    static bool try_get_default_parameter_constraints(
+        const numerics::distributions::UnivariateDistributionBase& distribution,
+        const std::vector<double>& sample, std::vector<double>& initials,
+        std::vector<double>& lowers, std::vector<double>& uppers,
+        std::string& validation_error) {
+        validation_error.clear();
+        const auto* mle =
+            dynamic_cast<const numerics::distributions::IMaximumLikelihoodEstimation*>(&distribution);
+        if (mle == nullptr) {
+            throw std::runtime_error(
+                "Distribution does not implement IMaximumLikelihoodEstimation for default "
+                "parameter constraints.");
+        }
+        try {
+            mle->get_parameter_constraints(sample, initials, lowers, uppers);
+            return true;
+        } catch (const std::out_of_range& ex) {
+            initials.clear();
+            lowers.clear();
+            uppers.clear();
+            validation_error = "Error: Automatic parameter initialization for " +
+                               distribution_display_name(distribution.type()) + " failed. " +
+                               ex.what();
+            return false;
+        } catch (const std::invalid_argument& ex) {
+            initials.clear();
+            lowers.clear();
+            uppers.clear();
+            validation_error = "Error: Automatic parameter initialization for " +
+                               distribution_display_name(distribution.type()) + " failed. " +
+                               ex.what();
+            return false;
+        }
+    }
+
+    static std::string distribution_display_name(
+        numerics::distributions::UnivariateDistributionType type) {
+        using T = numerics::distributions::UnivariateDistributionType;
+        switch (type) {
+            case T::Normal: return "Normal";
+            case T::LogNormal: return "Log-Normal";
+            case T::LnNormal: return "Ln-Normal";
+            case T::Exponential: return "Exponential";
+            case T::GammaDistribution: return "Gamma";
+            case T::GeneralizedExtremeValue: return "Generalized Extreme Value";
+            case T::GeneralizedLogistic: return "Generalized Logistic";
+            case T::GeneralizedNormal: return "Generalized Normal";
+            case T::GeneralizedPareto: return "Generalized Pareto";
+            case T::Gumbel: return "Gumbel";
+            case T::KappaFour: return "Kappa Four";
+            case T::Logistic: return "Logistic";
+            case T::LogPearsonTypeIII: return "Log-Pearson Type III";
+            case T::PearsonTypeIII: return "Pearson Type III";
+            case T::Weibull: return "Weibull";
+            case T::Uniform: return "Uniform";
+            case T::Triangular: return "Triangular";
+            case T::Pert: return "PERT";
+            case T::TruncatedNormal: return "Truncated Normal";
+            case T::StudentT: return "Student's t";
+            case T::Beta: return "Beta";
+            case T::GeneralizedBeta: return "Generalized Beta";
+            case T::Pareto: return "Pareto";
+            case T::Rayleigh: return "Rayleigh";
+            case T::Cauchy: return "Cauchy";
+            case T::InverseGamma: return "Inverse Gamma";
+            case T::ChiSquared: return "Chi-Squared";
+            case T::InverseChiSquared: return "Inverse Chi-Squared";
+            case T::Poisson: return "Poisson";
+            case T::Binomial: return "Binomial";
+            case T::Geometric: return "Geometric";
+            case T::Bernoulli: return "Bernoulli";
+            case T::UniformDiscrete: return "Uniform Discrete";
+            case T::Deterministic: return "Deterministic";
+            case T::Empirical: return "Empirical";
+            case T::KernelDensity: return "Kernel Density";
+            case T::Mixture: return "Mixture";
+            case T::CompetingRisks: return "Competing Risks";
+            default: return "Distribution";
+        }
     }
 
     std::optional<DataFrame> data_frame_;          // C# _dataFrame (line 43)

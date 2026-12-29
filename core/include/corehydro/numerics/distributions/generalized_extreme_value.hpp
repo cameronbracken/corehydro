@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "corehydro/numerics/data/statistics.hpp"
+#include "corehydro/numerics/distributions/base/distribution_numerics.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_linear_moment_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
@@ -191,6 +192,7 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
     void get_parameter_constraints(const std::vector<double>& sample, std::vector<double>& initials,
                                    std::vector<double>& lowers,
                                    std::vector<double>& uppers) const override {
+        distribution_numerics::validate_sample(sample, 4);
         initials = parameters_from_linear_moments(data::linear_moments(sample));
         lowers.assign(3, 0.0);
         uppers.assign(3, 0.0);

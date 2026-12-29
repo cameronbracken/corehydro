@@ -1,6 +1,8 @@
 // ported from: RMC-BestFit/src/RMC.BestFit/Models/UnivariateDistribution/UnivariateDistribution.cs
-// @ c2e6192 -- stationary path (Phase 5, M8) + nonstationary trends, quantile priors,
-// Clone, and seeded simulation (M9). The Phase 4 T6 slice was exact-data-only.
+// @ 0d478ef -- stationary path (Phase 5, M8) + nonstationary trends, quantile priors,
+// Clone, and seeded simulation (M9) + BestFit v2.0.1 updates (deferred sample-init error
+// via TryGetDefaultParameterConstraints, midpoint clamping of out-of-bounds initials,
+// Reciprocal/Sinusoidal trend defaults, and LogAbsQuantileJacobian for multi-quantile priors).
 //
 // The univariate distribution model: a parent distribution plus a DataFrame of exact /
 // uncertain / interval / threshold observations, with the FULL censored likelihood --
@@ -150,6 +152,7 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -166,11 +169,13 @@
 #include "corehydro/models/trend_functions/trend_model_factory.hpp"
 #include "corehydro/models/univariate_distribution/base/univariate_distribution_model_base.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_standard_error.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_factory.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
 #include "corehydro/numerics/distributions/gamma_distribution.hpp"
 #include "corehydro/numerics/distributions/ln_normal.hpp"
+#include "corehydro/numerics/distributions/uncertainty_analysis/standard_error_extensions.hpp"
 #include "corehydro/numerics/distributions/uniform.hpp"
 #include "corehydro/numerics/math/integration/integration.hpp"
 #include "corehydro/numerics/tools.hpp"
@@ -692,7 +697,7 @@ class UnivariateDistributionModel : public UnivariateDistributionModelBase,
             log_lh -= std::log(scale_param);
         }
 
-        // Quantile priors (C# 1853-1875).
+        // Quantile priors (C# 2024-2046, BestFit v2.0.1).
         if (enable_quantile_priors() && use_single_quantile() &&
             quantile_priors_true_.size() == 1) {
             log_lh += quantile_priors_true_[0].distribution().log_pdf(
@@ -700,14 +705,29 @@ class UnivariateDistributionModel : public UnivariateDistributionModelBase,
         } else if (enable_quantile_priors() && !use_single_quantile() &&
                    static_cast<int>(quantile_priors_true_.size()) ==
                        distribution_->number_of_parameters()) {
-            // DEFERRED (C# 1858-1875): the difference-prior terms are portable but the
-            // branch's Jacobian term calls IStandardError.QuantileJacobian, which is not on
-            // the ported distribution base. Omitting the Jacobian would silently misfit, so
-            // the whole branch throws until QuantileJacobian is ported (file-header note).
-            throw std::logic_error(
-                "UnivariateDistributionModel: the multi-quantile prior branch requires "
-                "IStandardError::QuantileJacobian, which is not ported yet; use a single "
-                "quantile prior (use_single_quantile) or disable quantile priors.");
+            const auto* std_err =
+                dynamic_cast<const numerics::distributions::IStandardError*>(&model);
+            if (std_err == nullptr) {
+                throw std::logic_error(
+                    "UnivariateDistributionModel: multi-quantile priors require "
+                    "IStandardError on the distribution family; use a single quantile prior "
+                    "(use_single_quantile) or a family implementing IStandardError.");
+            }
+
+            log_lh += quantile_priors_true_[0].distribution().log_pdf(
+                model.inverse_cdf(1.0 - quantile_priors_true_[0].alpha()));
+
+            std::vector<double> p_vals(quantile_priors_true_.size());
+            p_vals[0] = 1.0 - quantile_priors_true_[0].alpha();
+
+            for (std::size_t i = 1; i < quantile_priors_true_.size(); ++i) {
+                p_vals[i] = 1.0 - quantile_priors_true_[i].alpha();
+                double q_curr = model.inverse_cdf(1.0 - quantile_priors_true_[i].alpha());
+                double q_prev = model.inverse_cdf(1.0 - quantile_priors_true_[i - 1].alpha());
+                log_lh += quantile_priors_true_[i].distribution().log_pdf(q_curr - q_prev);
+            }
+
+            log_lh += numerics::distributions::log_abs_quantile_jacobian(*std_err, p_vals);
         }
 
         if (!numerics::is_finite(log_lh)) return -std::numeric_limits<double>::infinity();
@@ -791,12 +811,44 @@ class UnivariateDistributionModel : public UnivariateDistributionModelBase,
             } else if (!use_single_quantile() &&
                        static_cast<int>(quantile_priors_true_.size()) ==
                            distribution_->number_of_parameters()) {
-                // DEFERRED: same IStandardError::QuantileJacobian gap as the scalar
-                // Prior_LogLikelihood branch (file-header note).
-                throw std::logic_error(
-                    "UnivariateDistributionModel: the multi-quantile prior branch requires "
-                    "IStandardError::QuantileJacobian, which is not ported yet; use a single "
-                    "quantile prior (use_single_quantile) or disable quantile priors.");
+                const auto* std_err =
+                    dynamic_cast<const numerics::distributions::IStandardError*>(model.get());
+                if (std_err == nullptr) {
+                    throw std::logic_error(
+                        "UnivariateDistributionModel: multi-quantile priors require "
+                        "IStandardError on the distribution family; use a single quantile prior "
+                        "(use_single_quantile) or a family implementing IStandardError.");
+                }
+
+                // First quantile prior
+                double q0 = model->inverse_cdf(1.0 - quantile_priors_true_[0].alpha());
+                double ll0 = quantile_priors_true_[0].distribution().log_pdf(q0);
+                char alpha_buf[64];
+                std::snprintf(alpha_buf, sizeof alpha_buf, "%.4g",
+                              quantile_priors_true_[0].alpha());
+                result.emplace_back(std::string("Quantile Prior: p=") + alpha_buf, ll0,
+                                    PriorComponentType::QuantilePrior);
+
+                // Remaining quantile priors (on differences)
+                std::vector<double> p_vals(quantile_priors_true_.size());
+                p_vals[0] = 1.0 - quantile_priors_true_[0].alpha();
+
+                for (std::size_t i = 1; i < quantile_priors_true_.size(); ++i) {
+                    p_vals[i] = 1.0 - quantile_priors_true_[i].alpha();
+                    double q_curr = model->inverse_cdf(1.0 - quantile_priors_true_[i].alpha());
+                    double q_prev = model->inverse_cdf(1.0 - quantile_priors_true_[i - 1].alpha());
+                    double ll = quantile_priors_true_[i].distribution().log_pdf(q_curr - q_prev);
+                    std::snprintf(alpha_buf, sizeof alpha_buf, "%.4g",
+                                  quantile_priors_true_[i].alpha());
+                    result.emplace_back(std::string("Quantile Prior: p=") + alpha_buf + " (diff)",
+                                        ll, PriorComponentType::QuantilePrior);
+                }
+
+                // Jacobian term (BestFit v2.0.1: LogAbsQuantileJacobian)
+                double jacobian_ll =
+                    numerics::distributions::log_abs_quantile_jacobian(*std_err, p_vals);
+                result.emplace_back("Quantile Jacobian", jacobian_ll,
+                                    PriorComponentType::Jacobian);
             }
         }
 
@@ -932,9 +984,15 @@ class UnivariateDistributionModel : public UnivariateDistributionModelBase,
         return result;
     }
 
-    // C# `Validate` override (line 2127), including the nonstationary checks (2274-2293).
+    // C# `Validate` override (line 2283, BestFit v2.0.1), including deferred sample-init
+    // error and the nonstationary checks.
     ValidationResult validate() const override {
         ValidationResult result;
+
+        if (use_default_flat_priors() && default_parameter_initialization_error_.has_value()) {
+            result.is_valid = false;
+            result.validation_messages.push_back(*default_parameter_initialization_error_);
+        }
 
         // DataFrame checks (C# null -> error + early return; the C++ "null" is the
         // never-set optional -- see the base header's nullability note).
@@ -1345,7 +1403,18 @@ class UnivariateDistributionModel : public UnivariateDistributionModelBase,
         return result;
     }
 
+    // BestFit v2.0.1 trend-default helpers (defined out-of-line in
+    // univariate_distribution_model_trends.hpp).
+    static void configure_reciprocal_trend_defaults(ITrendModel& model, double response_initial,
+                                                    double response_lower_bound,
+                                                    double response_upper_bound,
+                                                    double time_range);
+    static void configure_sinusoidal_amplitude_default(ITrendModel& model, double response_initial,
+                                                       double response_lower_bound,
+                                                       double response_upper_bound);
+
     std::unique_ptr<DistributionBase> distribution_;
+    std::optional<std::string> default_parameter_initialization_error_;
     std::vector<std::unique_ptr<ITrendModel>> trend_models_;  // C# TrendModels (line 386)
     bool is_nonstationary_ = false;                           // C# _isNonstationary (line 270)
     int parameter_time_index_ = 0;                            // C# _parameterTimeIndex (line 271)

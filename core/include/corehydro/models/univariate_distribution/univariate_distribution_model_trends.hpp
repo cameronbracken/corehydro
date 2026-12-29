@@ -1,7 +1,8 @@
 // ported from: RMC-BestFit/src/RMC.BestFit/Models/UnivariateDistribution/UnivariateDistribution.cs
-// @ fc28c0c (the trend-driven surfaces: SetDefaultParameters line 571, SetTrendModel line
-// 794, NonstationaryData_LogLikelihood line 1256, NonstationaryPointwiseLogLikelihood-
-// Components line 1509, NonstationaryPointwiseLogLikelihood line 1716)
+// @ 0d478ef (the trend-driven surfaces: SetDefaultParameters line 601, SetTrendModel line
+// 846, ConfigureReciprocalTrendDefaults line 1114, ConfigureSinusoidalAmplitudeDefault line
+// 1183, NonstationaryData_LogLikelihood, NonstationaryPointwiseLogLikelihoodComponents,
+// NonstationaryPointwiseLogLikelihood)
 //
 // Out-of-line definitions of UnivariateDistributionModel's trend-driven members, split
 // from univariate_distribution_model.hpp purely for file size (the data_frame_plotting.hpp
@@ -25,6 +26,7 @@
 //     derive from Data directly).
 //   - Parameter-validity checks probe on a throwaway clone (see the model file header).
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -38,35 +40,40 @@
 
 namespace corehydro::models {
 
-// C# `SetDefaultParameters` (line 571), both paths.
+// C# `SetDefaultParameters` (line 601, BestFit v2.0.1), both paths.
 inline void UnivariateDistributionModel::set_default_parameters() {
+    default_parameter_initialization_error_.reset();
     if (distribution_ == nullptr) return;
 
     // (Handler removal for Parameters and the TrendModels is INPC plumbing, skipped.)
 
     try {
         // Get default parameter values. C# guard: DataFrame != null &&
-        // DataFrame.Validate().IsValid && ExactSeries != null && ExactSeries.Count > 0.
-        if (has_data_frame() && data_frame().validate().is_valid &&
-            data_frame().exact_series().count() > 0) {
-            auto* ml_estimator =
-                dynamic_cast<numerics::distributions::IMaximumLikelihoodEstimation*>(
-                    distribution_.get());
-            if (ml_estimator == nullptr) {
-                // C# would fail the (IMaximumLikelihoodEstimation) cast, wrapped by the
-                // catch into InvalidOperationException.
-                throw std::runtime_error(
-                    "UnivariateDistributionModel: distribution does not implement "
-                    "IMaximumLikelihoodEstimation (GetParameterConstraints unavailable)");
+        // DataFrame.Validate().IsValid && ExactSeries != null && ExactSeries.Count > 0 &&
+        // TryGetDefaultParameterConstraints(...).
+        std::vector<double> initials;
+        std::vector<double> lowers;
+        std::vector<double> uppers;
+        std::string init_error;
+        bool initialized_from_data =
+            has_data_frame() && data_frame().validate().is_valid &&
+            data_frame().exact_series().count() > 0 &&
+            try_get_default_parameter_constraints(
+                *distribution_, data_frame().exact_series().values_to_list(), initials, lowers,
+                uppers, init_error);
+        if (!init_error.empty()) {
+            default_parameter_initialization_error_ = std::move(init_error);
+        }
+
+        if (initialized_from_data) {
+            // Clamp any out-of-bounds initial value to the bound midpoint, matching the
+            // Bulletin 17C initializer (BestFit v2.0.1).
+            for (std::size_t i = 0; i < initials.size(); ++i) {
+                if (initials[i] < lowers[i] || initials[i] > uppers[i])
+                    initials[i] = 0.5 * (lowers[i] + uppers[i]);
             }
 
-            std::vector<double> initials;
-            std::vector<double> lowers;
-            std::vector<double> uppers;
-            ml_estimator->get_parameter_constraints(
-                data_frame().exact_series().values_to_list(), initials, lowers, uppers);
-
-            // Make sure the full time series exists (C# 609). The C++ lazy getter below
+            // Make sure the full time series exists (C# 649). The C++ lazy getter below
             // also rebuilds when stale; this explicit call mirrors the C# guard.
             if (is_nonstationary_ &&
                 static_cast<int>(data_frame().full_time_series().size()) !=
@@ -74,7 +81,7 @@ inline void UnivariateDistributionModel::set_default_parameters() {
                 data_frame().create_full_time_series();
             }
 
-            // If no time series, use default constraints (C# 613-616).
+            // If no time series, use default constraints (C# 653-656).
             const std::vector<std::unique_ptr<Data>>& fts = data_frame().full_time_series();
             double tmin = fts.size() > 2 ? fts.front()->index() : 1;
             double tmax = fts.size() > 2 ? fts.back()->index() : 2;
@@ -82,26 +89,26 @@ inline void UnivariateDistributionModel::set_default_parameters() {
             double tmid = (tmin + tmax) / 2.0;
 
             for (int i = 0; i < distribution_->number_of_parameters(); ++i) {
-                ITrendModel& trend = *trend_models_[static_cast<std::size_t>(i)];
+                std::size_t si = static_cast<std::size_t>(i);
+                ITrendModel& trend = *trend_models_[si];
                 trend.set_default_parameters();
                 trend.set_start_index(static_cast<int>(tmin));
 
-                // Set location parameters (C# 625-629): IsPositive flags scale-type
-                // parameters positive off the constraint lower bound (C# line 628).
+                // Set location parameters (C# 665-670): IsPositive flags scale-type
+                // parameters positive off the constraint lower bound.
                 ModelParameter& p0 = trend.parameters()[0];
-                p0.set_value(initials[static_cast<std::size_t>(i)]);
-                p0.set_lower_bound(lowers[static_cast<std::size_t>(i)]);
-                p0.set_upper_bound(uppers[static_cast<std::size_t>(i)]);
-                p0.set_is_positive(lowers[static_cast<std::size_t>(i)] ==
-                                   numerics::kDoubleMachineEpsilon);
-                p0.set_prior_distribution(std::make_unique<numerics::distributions::Uniform>(
-                    lowers[static_cast<std::size_t>(i)], uppers[static_cast<std::size_t>(i)]));
+                p0.set_value(initials[si]);
+                p0.set_lower_bound(lowers[si]);
+                p0.set_upper_bound(uppers[si]);
+                p0.set_is_positive(lowers[si] == numerics::kDoubleMachineEpsilon);
+                p0.set_prior_distribution(
+                    std::make_unique<numerics::distributions::Uniform>(lowers[si], uppers[si]));
 
                 // (The C# xmin/xmax computation here is dead -- see the header note.)
-                double xrange = uppers[static_cast<std::size_t>(i)];
+                double xrange = uppers[si];
 
                 double beta = 5.0 / trange;
-                // Guard against zero/very small beta (C# 656-658).
+                // Guard against zero/very small beta (C# 696-698).
                 double abs_beta = std::abs(beta);
                 double scale = abs_beta > 1e-15
                                    ? std::pow(10.0, std::floor(std::log10(abs_beta)))
@@ -111,7 +118,7 @@ inline void UnivariateDistributionModel::set_default_parameters() {
                 double tdelta1 = xrange / trange;
                 double tdelta2 = xrange / std::pow(trange / 2.0, 2);
                 double tdelta3 = xrange / std::pow(trange / 2.0, 3);
-                // Guard against zero/very small tdelta values (C# 664-666).
+                // Guard against zero/very small tdelta values (C# 704-706).
                 tdelta1 = std::abs(tdelta1) > 1e-15
                               ? std::pow(10.0, std::floor(std::log10(std::abs(tdelta1)) + 1))
                               : 1e-15;
@@ -124,7 +131,12 @@ inline void UnivariateDistributionModel::set_default_parameters() {
 
                 std::vector<ModelParameter>& tp = trend.parameters();
                 switch (trend.type()) {
-                    // Linear Trend (C# 669-675).
+                    // Reciprocal Trend (BestFit v2.0.1, C# 710-714).
+                    case TrendModelType::Reciprocal:
+                        configure_reciprocal_trend_defaults(trend, initials[si], lowers[si],
+                                                            uppers[si], trange);
+                        break;
+                    // Linear Trend (C# 716-722).
                     case TrendModelType::Linear:
                         tp[1].set_value(0.0);
                         tp[1].set_lower_bound(-tdelta1);
@@ -133,7 +145,7 @@ inline void UnivariateDistributionModel::set_default_parameters() {
                             std::make_unique<numerics::distributions::Uniform>(-tdelta1,
                                                                                tdelta1));
                         break;
-                    // Quadratic Trend (C# 677-688).
+                    // Quadratic Trend (C# 724-735).
                     case TrendModelType::Quadratic:
                         tp[1].set_value(0.0);
                         tp[1].set_lower_bound(-tdelta1);
@@ -148,7 +160,7 @@ inline void UnivariateDistributionModel::set_default_parameters() {
                             std::make_unique<numerics::distributions::Uniform>(-tdelta2,
                                                                                tdelta2));
                         break;
-                    // Cubic Trend (C# 690-706).
+                    // Cubic Trend (C# 737-753).
                     case TrendModelType::Cubic:
                         tp[1].set_value(0.0);
                         tp[1].set_lower_bound(-tdelta1);
@@ -169,7 +181,7 @@ inline void UnivariateDistributionModel::set_default_parameters() {
                             std::make_unique<numerics::distributions::Uniform>(-tdelta3,
                                                                                tdelta3));
                         break;
-                    // Exponential and Logistic Trend (C# 708-714).
+                    // Exponential and Logistic Trend (C# 755-761).
                     case TrendModelType::Exponential:
                     case TrendModelType::Logistic:
                         tp[1].set_value(0.0);
@@ -178,28 +190,23 @@ inline void UnivariateDistributionModel::set_default_parameters() {
                         tp[1].set_prior_distribution(
                             std::make_unique<numerics::distributions::Uniform>(-beta, beta));
                         break;
-                    // Sinusoidal (C# 716-721; the C# sets bounds but not Value here).
+                    // Sinusoidal (BestFit v2.0.1, C# 763-766).
                     case TrendModelType::Sinusoidal:
-                        tp[1].set_lower_bound(0.0);
-                        tp[1].set_upper_bound(uppers[static_cast<std::size_t>(i)] / 2.0);
-                        tp[1].set_prior_distribution(
-                            std::make_unique<numerics::distributions::Uniform>(
-                                0.0, uppers[static_cast<std::size_t>(i)] / 2.0));
+                        configure_sinusoidal_amplitude_default(trend, initials[si], lowers[si],
+                                                               uppers[si]);
                         break;
-                    // Step Function (C# 723-736).
+                    // Step Function (C# 768-781).
                     case TrendModelType::StepFunction:
-                        tp[1].set_value(initials[static_cast<std::size_t>(i)]);
-                        tp[1].set_lower_bound(lowers[static_cast<std::size_t>(i)]);
-                        tp[1].set_upper_bound(uppers[static_cast<std::size_t>(i)]);
-                        // >>> C# line 728 (the M8 review ledger item): the step LEVEL is
+                        tp[1].set_value(initials[si]);
+                        tp[1].set_lower_bound(lowers[si]);
+                        tp[1].set_upper_bound(uppers[si]);
+                        // >>> C# line 773 (the M8 review ledger item): the step LEVEL is
                         // flagged positive off the constraint lower bound, like the
                         // location parameter above.
-                        tp[1].set_is_positive(lowers[static_cast<std::size_t>(i)] ==
-                                              numerics::kDoubleMachineEpsilon);
+                        tp[1].set_is_positive(lowers[si] == numerics::kDoubleMachineEpsilon);
                         tp[1].set_prior_distribution(
-                            std::make_unique<numerics::distributions::Uniform>(
-                                lowers[static_cast<std::size_t>(i)],
-                                uppers[static_cast<std::size_t>(i)]));
+                            std::make_unique<numerics::distributions::Uniform>(lowers[si],
+                                                                               uppers[si]));
                         // Change point.
                         tp[2].set_value(tmid);
                         tp[2].set_lower_bound(tmin);
@@ -208,7 +215,7 @@ inline void UnivariateDistributionModel::set_default_parameters() {
                             std::make_unique<numerics::distributions::Uniform>(tmin, tmax));
                         break;
                     default:
-                        break;  // Constant / Power / Reciprocal: no extra defaults in C#.
+                        break;  // Constant / Power: no extra defaults in C#.
                 }
             }
 
@@ -288,14 +295,20 @@ inline void UnivariateDistributionModel::set_trend_model(int index, TrendModelTy
             ml_estimator->get_parameter_constraints(
                 data_frame().exact_series().values_to_list(), initials, lowers, uppers);
 
-            // Make sure the full time series exists (C# 868).
+            // Clamp any out-of-bounds initial value to the bound midpoint (BestFit v2.0.1).
+            for (std::size_t i = 0; i < initials.size(); ++i) {
+                if (initials[i] < lowers[i] || initials[i] > uppers[i])
+                    initials[i] = 0.5 * (lowers[i] + uppers[i]);
+            }
+
+            // Make sure the full time series exists (C# 930).
             if (is_nonstationary_ &&
                 static_cast<int>(data_frame().full_time_series().size()) !=
                     data_frame().total_record_length()) {
                 data_frame().create_full_time_series();
             }
 
-            // Get time constraints (C# 872-875).
+            // Get time constraints (C# 934-937).
             const std::vector<std::unique_ptr<Data>>& fts = data_frame().full_time_series();
             double tmin = fts.size() > 2 ? fts.front()->index() : 1;
             double tmax = fts.size() > 2 ? fts.back()->index() : 2;
@@ -305,22 +318,21 @@ inline void UnivariateDistributionModel::set_trend_model(int index, TrendModelTy
             model->set_default_parameters();
             model->set_start_index(static_cast<int>(tmin));
 
-            // Set location parameters (C# 881-885).
+            // Set location parameters (C# 943-947).
+            std::size_t sindex = static_cast<std::size_t>(index);
             std::vector<ModelParameter>& mp = model->parameters();
-            mp[0].set_value(initials[static_cast<std::size_t>(index)]);
-            mp[0].set_lower_bound(lowers[static_cast<std::size_t>(index)]);
-            mp[0].set_upper_bound(uppers[static_cast<std::size_t>(index)]);
-            mp[0].set_is_positive(lowers[static_cast<std::size_t>(index)] ==
-                                  numerics::kDoubleMachineEpsilon);
-            mp[0].set_prior_distribution(std::make_unique<numerics::distributions::Uniform>(
-                lowers[static_cast<std::size_t>(index)],
-                uppers[static_cast<std::size_t>(index)]));
+            mp[0].set_value(initials[sindex]);
+            mp[0].set_lower_bound(lowers[sindex]);
+            mp[0].set_upper_bound(uppers[sindex]);
+            mp[0].set_is_positive(lowers[sindex] == numerics::kDoubleMachineEpsilon);
+            mp[0].set_prior_distribution(
+                std::make_unique<numerics::distributions::Uniform>(lowers[sindex], uppers[sindex]));
 
             // (The C# xmin/xmax computation here is dead -- see the header note.)
-            double xrange = uppers[static_cast<std::size_t>(index)];
+            double xrange = uppers[sindex];
 
             double beta = 5.0 / trange;
-            // Guard against zero/very small beta (C# 911-914).
+            // Guard against zero/very small beta (C# 973-976).
             double abs_beta = std::abs(beta);
             double scale =
                 abs_beta > 1e-15 ? std::pow(10.0, std::floor(std::log10(abs_beta))) : 1e-15;
@@ -329,7 +341,7 @@ inline void UnivariateDistributionModel::set_trend_model(int index, TrendModelTy
             double tdelta1 = xrange / trange;
             double tdelta2 = xrange / std::pow(trange / 2.0, 2);
             double tdelta3 = xrange / std::pow(trange / 2.0, 3);
-            // Guard against zero/very small tdelta values (C# 920-922).
+            // Guard against zero/very small tdelta values (C# 982-984).
             tdelta1 = std::abs(tdelta1) > 1e-15
                           ? std::pow(10.0, std::floor(std::log10(std::abs(tdelta1)) + 1))
                           : 1e-15;
@@ -341,7 +353,12 @@ inline void UnivariateDistributionModel::set_trend_model(int index, TrendModelTy
                           : 1e-15;
 
             switch (model->type()) {
-                // Linear Trend (C# 926-932).
+                // Reciprocal Trend (BestFit v2.0.1, C# 987-991).
+                case TrendModelType::Reciprocal:
+                    configure_reciprocal_trend_defaults(*model, initials[sindex], lowers[sindex],
+                                                        uppers[sindex], trange);
+                    break;
+                // Linear Trend (C# 993-999).
                 case TrendModelType::Linear:
                     mp[1].set_value(0.0);
                     mp[1].set_lower_bound(-tdelta1);
@@ -349,7 +366,7 @@ inline void UnivariateDistributionModel::set_trend_model(int index, TrendModelTy
                     mp[1].set_prior_distribution(
                         std::make_unique<numerics::distributions::Uniform>(-tdelta1, tdelta1));
                     break;
-                // Quadratic Trend (C# 934-945).
+                // Quadratic Trend (C# 1001-1012).
                 case TrendModelType::Quadratic:
                     mp[1].set_value(0.0);
                     mp[1].set_lower_bound(-tdelta1);
@@ -362,7 +379,7 @@ inline void UnivariateDistributionModel::set_trend_model(int index, TrendModelTy
                     mp[2].set_prior_distribution(
                         std::make_unique<numerics::distributions::Uniform>(-tdelta2, tdelta2));
                     break;
-                // Cubic Trend (C# 947-963).
+                // Cubic Trend (C# 1014-1030).
                 case TrendModelType::Cubic:
                     mp[1].set_value(0.0);
                     mp[1].set_lower_bound(-tdelta1);
@@ -380,7 +397,7 @@ inline void UnivariateDistributionModel::set_trend_model(int index, TrendModelTy
                     mp[3].set_prior_distribution(
                         std::make_unique<numerics::distributions::Uniform>(-tdelta3, tdelta3));
                     break;
-                // Exponential and Logistic Trend (C# 965-971).
+                // Exponential and Logistic Trend (C# 1032-1038).
                 case TrendModelType::Exponential:
                 case TrendModelType::Logistic:
                     mp[1].set_value(0.0);
@@ -389,29 +406,22 @@ inline void UnivariateDistributionModel::set_trend_model(int index, TrendModelTy
                     mp[1].set_prior_distribution(
                         std::make_unique<numerics::distributions::Uniform>(-beta, beta));
                     break;
-                // Sinusoidal (C# 973-978; unlike SetDefaultParameters, the C# also sets
-                // Value = the bound midpoint here).
+                // Sinusoidal (BestFit v2.0.1, C# 1040-1043).
                 case TrendModelType::Sinusoidal:
-                    mp[1].set_lower_bound(0.0);
-                    mp[1].set_upper_bound(uppers[static_cast<std::size_t>(index)] / 2.0);
-                    mp[1].set_value(0.5 * (mp[1].lower_bound() + mp[1].upper_bound()));
-                    mp[1].set_prior_distribution(
-                        std::make_unique<numerics::distributions::Uniform>(
-                            0.0, uppers[static_cast<std::size_t>(index)] / 2.0));
+                    configure_sinusoidal_amplitude_default(*model, initials[sindex], lowers[sindex],
+                                                           uppers[sindex]);
                     break;
-                // Step Function (C# 981-994).
+                // Step Function (C# 1045-1058).
                 case TrendModelType::StepFunction:
-                    mp[1].set_value(initials[static_cast<std::size_t>(index)]);
-                    mp[1].set_lower_bound(lowers[static_cast<std::size_t>(index)]);
-                    mp[1].set_upper_bound(uppers[static_cast<std::size_t>(index)]);
-                    // >>> C# line 986 (the M8 review ledger item): IsPositive off the
+                    mp[1].set_value(initials[sindex]);
+                    mp[1].set_lower_bound(lowers[sindex]);
+                    mp[1].set_upper_bound(uppers[sindex]);
+                    // >>> C# line 1050 (the M8 review ledger item): IsPositive off the
                     // constraint lower bound on the step level.
-                    mp[1].set_is_positive(lowers[static_cast<std::size_t>(index)] ==
-                                          numerics::kDoubleMachineEpsilon);
+                    mp[1].set_is_positive(lowers[sindex] == numerics::kDoubleMachineEpsilon);
                     mp[1].set_prior_distribution(
-                        std::make_unique<numerics::distributions::Uniform>(
-                            lowers[static_cast<std::size_t>(index)],
-                            uppers[static_cast<std::size_t>(index)]));
+                        std::make_unique<numerics::distributions::Uniform>(lowers[sindex],
+                                                                           uppers[sindex]));
                     // Change point.
                     mp[2].set_value(tmid);
                     mp[2].set_lower_bound(tmin);
@@ -420,7 +430,7 @@ inline void UnivariateDistributionModel::set_trend_model(int index, TrendModelTy
                         std::make_unique<numerics::distributions::Uniform>(tmin, tmax));
                     break;
                 default:
-                    break;  // Constant / Power / Reciprocal: no extra defaults in C#.
+                    break;  // Constant / Power: no extra defaults in C#.
             }
         }
     } catch (const std::exception&) {
@@ -446,6 +456,90 @@ inline void UnivariateDistributionModel::set_trend_model(int index, TrendModelTy
     }
 
     // (Handler re-adds, C# 1014-1018: INPC plumbing, skipped.)
+}
+
+// C# `ConfigureReciprocalTrendDefaults` (BestFit v2.0.1, line 1114): configures
+// reciprocal-trend coefficients in reciprocal space from a stationary response-scale
+// initializer so f(t) = 1 / (a + b * (t - t0)) preserves responseInitial at t0 and stays
+// inside a safe same-sign response interval across the fitted time range.
+inline void UnivariateDistributionModel::configure_reciprocal_trend_defaults(
+    ITrendModel& model, double response_initial, double response_lower_bound,
+    double response_upper_bound, double time_range) {
+    if (!numerics::is_finite(response_initial) || std::fabs(response_initial) <= 1e-12 ||
+        !numerics::is_finite(time_range) || time_range <= 0.0) {
+        throw std::runtime_error(
+            "Reciprocal trend defaults require a finite, nonzero stationary response and a "
+            "positive time range. Supply explicit priors for this parameter.");
+    }
+
+    double response_lower =
+        response_initial > 0.0 ? response_initial / 10.0 : response_initial * 10.0;
+    double response_upper =
+        response_initial > 0.0 ? response_initial * 10.0 : response_initial / 10.0;
+    if (numerics::is_finite(response_lower_bound))
+        response_lower = std::max(response_lower, response_lower_bound);
+    if (numerics::is_finite(response_upper_bound))
+        response_upper = std::min(response_upper, response_upper_bound);
+
+    auto sign_of = [](double v) { return (v > 0.0) ? 1 : ((v < 0.0) ? -1 : 0); };
+    bool has_safe_interval = response_lower < response_initial &&
+                             response_initial < response_upper &&
+                             std::fabs(response_lower) > 1e-12 &&
+                             std::fabs(response_upper) > 1e-12 &&
+                             sign_of(response_lower) == sign_of(response_initial) &&
+                             sign_of(response_upper) == sign_of(response_initial);
+    if (!has_safe_interval) {
+        throw std::runtime_error(
+            "Reciprocal trend defaults could not construct a finite same-sign response interval. "
+            "Supply explicit priors for this parameter.");
+    }
+
+    double a_initial = 1.0 / response_initial;
+    double reciprocal_at_lower_response = 1.0 / response_lower;
+    double reciprocal_at_upper_response = 1.0 / response_upper;
+    double a_lower = std::min(reciprocal_at_lower_response, reciprocal_at_upper_response);
+    double a_upper = std::max(reciprocal_at_lower_response, reciprocal_at_upper_response);
+    double b_at_lower_response = (reciprocal_at_lower_response - a_initial) / time_range;
+    double b_at_upper_response = (reciprocal_at_upper_response - a_initial) / time_range;
+    double b_lower = std::min(b_at_lower_response, b_at_upper_response);
+    double b_upper = std::max(b_at_lower_response, b_at_upper_response);
+
+    std::vector<ModelParameter>& params = model.parameters();
+    params[0].set_value(a_initial);
+    params[0].set_lower_bound(a_lower);
+    params[0].set_upper_bound(a_upper);
+    params[0].set_is_positive(a_lower > 0.0);
+    params[0].set_prior_distribution(
+        std::make_unique<numerics::distributions::Uniform>(a_lower, a_upper));
+
+    params[1].set_value(0.0);
+    params[1].set_lower_bound(b_lower);
+    params[1].set_upper_bound(b_upper);
+    params[1].set_is_positive(false);
+    params[1].set_prior_distribution(
+        std::make_unique<numerics::distributions::Uniform>(b_lower, b_upper));
+}
+
+// C# `ConfigureSinusoidalAmplitudeDefault` (BestFit v2.0.1, line 1183): constrains a
+// sinusoidal amplitude so responseInitial +/- amplitude stays inside the parent distribution
+// parameter bounds.
+inline void UnivariateDistributionModel::configure_sinusoidal_amplitude_default(
+    ITrendModel& model, double response_initial, double response_lower_bound,
+    double response_upper_bound) {
+    double maximum_amplitude = std::min(response_initial - response_lower_bound,
+                                        response_upper_bound - response_initial);
+    if (!numerics::is_finite(maximum_amplitude) || maximum_amplitude <= 0.0) {
+        throw std::runtime_error(
+            "Sinusoidal trend defaults require a finite positive amplitude interval around the "
+            "stationary response. Supply explicit priors for this parameter.");
+    }
+
+    std::vector<ModelParameter>& params = model.parameters();
+    params[1].set_lower_bound(0.0);
+    params[1].set_upper_bound(maximum_amplitude);
+    params[1].set_value(maximum_amplitude / 2.0);
+    params[1].set_prior_distribution(
+        std::make_unique<numerics::distributions::Uniform>(0.0, maximum_amplitude));
 }
 
 // C# `NonstationaryData_LogLikelihood(model, parameters)` (line 1256).

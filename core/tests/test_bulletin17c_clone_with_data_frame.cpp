@@ -48,26 +48,41 @@
 // compute_default_initials() in bulletin17c_distribution.hpp):
 //   - test_set_default_parameters_uncertain_only_skips_ros_override.
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "corehydro/models/data_frame/data_frame.hpp"
+#include "corehydro/models/data_frame/data_types/interval_data.hpp"
 #include "corehydro/models/data_frame/data_types/threshold_data.hpp"
 #include "corehydro/models/data_frame/data_types/uncertain_data.hpp"
+#include "corehydro/models/link_functions/asinh_link.hpp"
 #include "corehydro/models/univariate_distribution/bulletin17c_distribution.hpp"
+#include "corehydro/numerics/distributions/exponential.hpp"
 #include "corehydro/numerics/distributions/log_normal.hpp"
 #include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/functions/i_link_function.hpp"
+#include "corehydro/numerics/functions/link_controller.hpp"
+#include "corehydro/numerics/functions/log_link.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
 #include "check.hpp"
 
 using corehydro::models::Bulletin17CDistribution;
 using corehydro::models::DataFrame;
 using corehydro::models::ExactData;
+using corehydro::models::IntervalData;
 using corehydro::models::ThresholdData;
 using corehydro::models::UncertainData;
+using corehydro::models::link_functions::ASinHLink;
+using corehydro::numerics::distributions::Exponential;
 using corehydro::numerics::distributions::Normal;
 using corehydro::numerics::distributions::UnivariateDistributionType;
+using corehydro::numerics::functions::ILinkFunction;
+using corehydro::numerics::functions::LinkController;
+using corehydro::numerics::functions::LogLink;
 using corehydro::numerics::sampling::MersenneTwister;
 
 namespace {
@@ -299,6 +314,290 @@ void test_set_default_parameters_uncertain_only_skips_ros_override() {
     CHECK_NEAR(model.parameters()[1].value(), mle_initials[1], 1e-9);
 }
 
+// ---------------------------------------------------------------------------------------
+// BestFit v2.0.1 additions: SystematicMomentJacobian, Exponential GMM bounds, resilient
+// ROS init & error shells, log-scale random penalty perturbation, ranked bootstrap starts.
+// ---------------------------------------------------------------------------------------
+
+std::unique_ptr<Bulletin17CDistribution> make_jacobian_model(UnivariateDistributionType type) {
+    DataFrame df;
+    bool is_log = (type == UnivariateDistributionType::LogPearsonTypeIII ||
+                   type == UnivariateDistributionType::LogNormal);
+    for (int i = 1; i <= 5; ++i) {
+        double v = is_log ? std::pow(10.0, static_cast<double>(i)) : static_cast<double>(i);
+        df.exact_series().add(ExactData(2000 + i, v));
+    }
+    return std::make_unique<Bulletin17CDistribution>(std::move(df), type);
+}
+
+void test_v201_systematic_jacobian_analytical_and_linked_fd() {
+    // 1. Hand-calculated analytical derivatives on data {1,2,3,4,5} (or 10^{1..5} for LP3).
+    const double expected[3][3] = {
+        {-1.0, 0.0, 0.0}, {-2.5, -1.0, 0.0}, {-18.75, -0.15, -0.125}};
+    for (UnivariateDistributionType type :
+         {UnivariateDistributionType::PearsonTypeIII,
+          UnivariateDistributionType::LogPearsonTypeIII}) {
+        auto model = make_jacobian_model(type);
+        auto jac_fn = model->jacobian_function();
+        CHECK_TRUE(static_cast<bool>(jac_fn));
+        auto actual = jac_fn({2.0, 0.5, 0.2});
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                CHECK_NEAR(actual[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)],
+                           expected[i][j], 1e-12);
+            }
+        }
+
+        // 2. Linked coordinates vs independent 5-point finite-difference stencil of G(eta).
+        std::vector<std::unique_ptr<ILinkFunction>> links;
+        links.push_back(std::make_unique<ASinHLink>(1.0, 2.0, 0.25));
+        links.push_back(std::make_unique<LogLink>());
+        links.push_back(std::make_unique<ASinHLink>(0.0, 0.5, -0.25));
+        model->set_link_controller(LinkController(std::move(links)));
+
+        std::vector<double> eta = model->link_controller().link({2.0, 0.5, 0.2});
+        auto linked_actual = model->jacobian_function()(eta);
+        const double h = 1e-4;
+        const int offsets[4] = {-2, -1, 1, 2};
+        for (int j = 0; j < 3; ++j) {
+            double vals[4][3];
+            for (int k = 0; k < 4; ++k) {
+                std::vector<double> trial = eta;
+                trial[static_cast<std::size_t>(j)] += offsets[k] * h;
+                auto g = model->moment_conditions(trial).G;
+                for (int i = 0; i < 3; ++i) vals[k][i] = g[i];
+            }
+            for (int i = 0; i < 3; ++i) {
+                double fd = (vals[0][i] - 8.0 * vals[1][i] + 8.0 * vals[2][i] - vals[3][i]) /
+                            (12.0 * h);
+                CHECK_NEAR(linked_actual[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)],
+                           fd, 2e-8);
+            }
+        }
+    }
+
+    // 3. Small-sample Bessel corrections (n=1: c2=1, c3=1; n=2: c2=2, c3=1).
+    {
+        auto m1 = make_jacobian_model(UnivariateDistributionType::PearsonTypeIII);
+        while (m1->data_frame().exact_series().count() > 1)
+            m1->data_frame().exact_series().remove_at(m1->data_frame().exact_series().count() - 1);
+        auto j1 = m1->jacobian_function()({2.0, 0.5, 0.2});
+        CHECK_NEAR(j1[1][0], 2.0, 1e-12);
+        CHECK_NEAR(j1[2][0], -3.0, 1e-12);
+
+        auto m2 = make_jacobian_model(UnivariateDistributionType::PearsonTypeIII);
+        while (m2->data_frame().exact_series().count() > 2)
+            m2->data_frame().exact_series().remove_at(m2->data_frame().exact_series().count() - 1);
+        auto j2 = m2->jacobian_function()({2.0, 0.5, 0.2});
+        CHECK_NEAR(j2[1][0], 2.0, 1e-12);
+        CHECK_NEAR(j2[2][0], -1.5, 1e-12);
+    }
+
+    // 4. Other families and censored/mixed data fall back to numerical Jacobian (empty fn).
+    for (UnivariateDistributionType type :
+         {UnivariateDistributionType::Normal, UnivariateDistributionType::LogNormal,
+          UnivariateDistributionType::GammaDistribution,
+          UnivariateDistributionType::Exponential}) {
+        CHECK_TRUE(!make_jacobian_model(type)->jacobian_function());
+    }
+    {
+        auto m = make_jacobian_model(UnivariateDistributionType::PearsonTypeIII);
+        CHECK_TRUE(static_cast<bool>(m->jacobian_function()));
+        for (int i = 6; i <= 10; ++i)
+            m->data_frame().exact_series().add(ExactData(2000 + i, static_cast<double>(i)));
+        m->data_frame().set_low_outlier_threshold(1.5);
+        m->data_frame().set_low_outliers_from_threshold();
+        CHECK_TRUE(!m->jacobian_function());
+    }
+}
+
+void test_v201_exponential_gmm_location_upper_bound_override() {
+    DataFrame df;
+    std::vector<double> sample{120.0, 145.0, 190.0, 230.0, 310.0, 420.0, 580.0, 800.0};
+    for (std::size_t i = 0; i < sample.size(); ++i)
+        df.exact_series().add(ExactData(2000 + static_cast<int>(i), sample[i]));
+
+    Exponential probe;
+    std::vector<double> mle_init, mle_lo, mle_hi;
+    probe.get_parameter_constraints(sample, mle_init, mle_lo, mle_hi);
+    double expected_gmm_upper =
+        std::pow(10.0, std::ceil(std::log10(std::fabs(mle_init[0])) + 1.0));
+
+    Bulletin17CDistribution model(std::move(df), UnivariateDistributionType::Exponential);
+    CHECK_NEAR(model.parameters()[0].upper_bound(), expected_gmm_upper, 1e-12);
+    // Numerics MLE caps location upper bound at data_minimum (120); B17C GMM retains the wider
+    // decade upper bound.
+    CHECK_TRUE(model.parameters()[0].upper_bound() > mle_hi[0]);
+}
+
+void test_v201_resilient_ros_init_warning_and_error_shells() {
+    const std::vector<double> flows{1250, 980,  2100, 760,  1430, 890,  3050, 1120, 640,  1780,
+                                    2460, 1010, 830,  1560, 2900, 710,  1340, 1950, 1190, 2700};
+
+    // 1. Pre-flagged low outliers WITHOUT plotting positions -> keeps constraint initials,
+    //    stays valid, and emits a Warning mentioning ROS.
+    {
+        DataFrame df;
+        for (std::size_t i = 0; i < flows.size(); ++i)
+            df.exact_series().add(ExactData(static_cast<int>(i + 1), flows[i]));
+        df.set_low_outlier_threshold(800.0);
+        df.set_low_outliers_from_threshold();
+        // Reset plotting positions to default 0.0 (complement 1.0) to mimic uncomputed frame.
+        for (std::size_t i = 0; i < df.exact_series().count(); ++i)
+            df.exact_series()[i].set_plotting_position(0.0);
+
+        Bulletin17CDistribution model(std::move(df),
+                                      UnivariateDistributionType::LogPearsonTypeIII);
+        CHECK_EQ(model.number_of_parameters(), 3);
+        for (const auto& p : model.parameters()) {
+            CHECK_TRUE(std::isfinite(p.value()));
+            CHECK_TRUE(p.value() >= p.lower_bound() && p.value() <= p.upper_bound());
+        }
+        auto val = model.validate();
+        CHECK_TRUE(val.is_valid);
+        bool has_ros_warning = false;
+        for (const auto& m : val.validation_messages) {
+            if (m.rfind("Warning:", 0) == 0 && m.find("ROS") != std::string::npos)
+                has_ros_warning = true;
+        }
+        CHECK_TRUE(has_ros_warning);
+
+        // Once plotting positions are computed and defaults re-run, no warning remains.
+        model.data_frame().calculate_plotting_positions();
+        model.set_default_parameters();
+        auto clean_val = model.validate();
+        CHECK_TRUE(clean_val.is_valid);
+        bool still_warn = false;
+        for (const auto& m : clean_val.validation_messages) {
+            if (m.find("ROS") != std::string::npos) still_warn = true;
+        }
+        CHECK_TRUE(!still_warn);
+    }
+
+    // 2. Outright initialization failure (constant sample) -> populates parameter/penalty
+    //    shells (never zero parameters) and records an Error surfaced by validate().
+    {
+        DataFrame constant_df;
+        for (int i = 0; i < 6; ++i) constant_df.exact_series().add(ExactData(2000 + i, 500.0));
+        Bulletin17CDistribution model(std::move(constant_df),
+                                      UnivariateDistributionType::LogPearsonTypeIII);
+        CHECK_EQ(model.number_of_parameters(), 3);
+        CHECK_EQ(static_cast<int>(model.parameter_penalties().size()), 3);
+        auto val = model.validate();
+        CHECK_TRUE(!val.is_valid);
+        bool has_init_error = false;
+        for (const auto& m : val.validation_messages) {
+            if (m.find("default parameter values could not be computed") != std::string::npos)
+                has_init_error = true;
+        }
+        CHECK_TRUE(has_init_error);
+    }
+}
+
+void test_v201_set_random_penalty_function_log_scale_perturbation() {
+    Bulletin17CDistribution model(create_flood_data_frame(),
+                                  UnivariateDistributionType::LogPearsonTypeIII);
+    std::vector<double> parent{3.3, 0.25, 0.1};
+    model.set_parameter_values(parent);
+    model.parameter_penalties()[1].set_enabled(true);
+    model.parameter_penalties()[1].set_use_log(true);
+    model.parameter_penalties()[1].set_mean(0.20);
+    model.parameter_penalties()[1].set_mse(0.04);  // sd = 0.20 -> log_scale_sd = 1.0
+
+    MersenneTwister prng(19);
+    MersenneTwister twin(19);
+    double z = Normal::standard_z(twin.next_double());
+    double log_sd = std::sqrt(0.04) / 0.20;
+    double perturbed_mean = parent[1] * std::exp(log_sd * z);
+    CHECK_TRUE(perturbed_mean > 0.0);
+
+    model.set_random_penalty_function(parent, &prng);
+    CHECK_TRUE(static_cast<bool>(model.penalty_function()));
+
+    std::vector<double> eval_pt{3.3, 0.28, 0.1};
+    double actual = model.penalty_function()(eval_pt);
+    corehydro::models::ParameterPenalty expected_pen = model.parameter_penalties()[1].clone();
+    expected_pen.set_mean(perturbed_mean);
+    double expected = expected_pen.function(eval_pt[1], kFixtureSize);
+    CHECK_NEAR(actual, expected, 1e-12);
+}
+
+void test_v201_bootstrap_initial_objective_and_ranked_candidates() {
+    // 1. Mixed/censored LP3 frame with low outliers -> midpoint + ROS + defaults + parent.
+    DataFrame df;
+    const std::vector<double> vals{15.0,  20.0,  110.0, 130.0, 145.0, 160.0, 185.0,
+                                   210.0, 240.0, 290.0, 340.0, 410.0, 520.0, 680.0};
+    for (std::size_t i = 0; i < vals.size(); ++i)
+        df.exact_series().add(ExactData(1980 + static_cast<int>(i), vals[i]));
+    df.set_low_outlier_threshold(50.0);
+    df.set_low_outliers_from_threshold();
+    df.calculate_plotting_positions();
+
+    Bulletin17CDistribution model(std::move(df), UnivariateDistributionType::LogPearsonTypeIII);
+    std::vector<double> parent;
+    for (const auto& p : model.parameters()) parent.push_back(p.value());
+
+    // Wrong-length guards throw std::invalid_argument.
+    CHECK_THROWS(model.get_ranked_bootstrap_initial_values({1.0}));
+    CHECK_THROWS(model.evaluate_bootstrap_initial_objective({1.0}));
+
+    // Unpenalized objective equals g'g; invalid parameters yield double::max().
+    auto g = model.moment_conditions(parent).G;
+    double expected_gg = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+    CHECK_NEAR(model.evaluate_bootstrap_initial_objective(parent), expected_gg, 1e-12);
+    CHECK_EQ(model.evaluate_bootstrap_initial_objective({2.0, -1.0, 0.0}),
+             std::numeric_limits<double>::max());
+
+    // With active penalty, objective equals 0.5 * g'g + P.
+    model.parameter_penalties()[2].set_enabled(true);
+    model.parameter_penalties()[2].set_mean(0.2);
+    model.parameter_penalties()[2].set_mse(0.3);
+    model.set_penalty_function();
+    double expected_penalized = 0.5 * expected_gg + model.penalty_function()(parent);
+    CHECK_NEAR(model.evaluate_bootstrap_initial_objective(parent), expected_penalized, 1e-12);
+
+    // Ranked candidates: non-empty, distinct, strictly in-bounds, sorted by objective.
+    std::vector<double> perturbed_parent = {parent[0] + 0.15, parent[1] + 0.05, parent[2] - 0.1};
+    auto ranked = model.get_ranked_bootstrap_initial_values(perturbed_parent);
+    CHECK_TRUE(ranked.size() >= 2);
+    double prev_obj = -1.0;
+    for (const auto& cand : ranked) {
+        CHECK_EQ(static_cast<int>(cand.size()), 3);
+        for (int i = 0; i < 3; ++i) {
+            std::size_t si = static_cast<std::size_t>(i);
+            CHECK_TRUE(std::isfinite(cand[si]));
+            CHECK_TRUE(cand[si] > model.parameters()[si].lower_bound());
+            CHECK_TRUE(cand[si] < model.parameters()[si].upper_bound());
+        }
+        double obj = model.evaluate_bootstrap_initial_objective(cand);
+        CHECK_TRUE(obj >= prev_obj);
+        prev_obj = obj;
+    }
+
+    // Exact-only frame where parent == defaults -> deduplicated to 1 candidate.
+    Bulletin17CDistribution exact_model(create_flood_data_frame(),
+                                        UnivariateDistributionType::Normal);
+    std::vector<double> exact_defaults;
+    for (const auto& p : exact_model.parameters()) exact_defaults.push_back(p.value());
+    auto deduped = exact_model.get_ranked_bootstrap_initial_values(exact_defaults);
+    CHECK_EQ(static_cast<int>(deduped.size()), 1);
+
+    // Out-of-bounds parent gets clamped to midpoint of bounds rather than rejected.
+    std::vector<double> oob_parent{exact_model.parameters()[0].upper_bound() + 500.0,
+                                   exact_model.parameters()[1].lower_bound() - 10.0};
+    auto with_oob = exact_model.get_ranked_bootstrap_initial_values(oob_parent);
+    CHECK_TRUE(with_oob.size() >= 1);
+    double mid0 =
+        0.5 * (exact_model.parameters()[0].lower_bound() + exact_model.parameters()[0].upper_bound());
+    double mid1 =
+        0.5 * (exact_model.parameters()[1].lower_bound() + exact_model.parameters()[1].upper_bound());
+    bool found_midpoint = false;
+    for (const auto& c : with_oob) {
+        if (std::fabs(c[0] - mid0) < 1e-9 && std::fabs(c[1] - mid1) < 1e-9) found_midpoint = true;
+    }
+    CHECK_TRUE(found_midpoint);
+}
+
 }  // namespace
 
 int main() {
@@ -309,6 +608,12 @@ int main() {
 
     test_set_default_parameters_duplicate_low_outlier_sample_computes_finite_initials();
     test_set_default_parameters_uncertain_only_skips_ros_override();
+
+    test_v201_systematic_jacobian_analytical_and_linked_fd();
+    test_v201_exponential_gmm_location_upper_bound_override();
+    test_v201_resilient_ros_init_warning_and_error_shells();
+    test_v201_set_random_penalty_function_log_scale_perturbation();
+    test_v201_bootstrap_initial_objective_and_ranked_candidates();
 
     return chtest::summary("bulletin17c_clone_with_data_frame");
 }

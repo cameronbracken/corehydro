@@ -1,4 +1,4 @@
-// ported from: src/RMC.BestFit/Models/UnivariateDistribution/CompetingRisksModel.cs @ c2e6192
+// ported from: src/RMC.BestFit/Models/UnivariateDistribution/CompetingRisksModel.cs @ 0d478ef
 //
 // Competing risks model for univariate distributions: a set of 1-3 competing univariate
 // parent distributions combined through a competing risks structure (for example, multiple
@@ -10,6 +10,15 @@
 // and implements `ISimulatable<std::vector<double>>` (C# ISimulatable<double[]>). NOTE: the
 // C# class does NOT implement IUnivariateModel, so neither does this port (unlike the M9/M10
 // siblings). Sibling of the M10 MixtureModel; mirrors the C# method-for-method.
+//
+// BestFit v2.0.1 additions:
+//   - SetDefaultParameters pre-validates all component constraints via
+//     try_get_default_parameter_constraints() BEFORE clearing parameters_, preserving existing
+//     parameters and deferring sample-validation errors to Validate() when UseDefaultFlatPriors.
+//   - Validate() checks parameters_.size() == competing_risks_->number_of_parameters() and
+//     validates competing_risks_->correlation_matrix() via correlation_matrix_utilities::try_validate.
+//   - GenerateRandomValues() pre-validates competing_risks_->correlation_matrix() via
+//     correlation_matrix_utilities::try_validate and throws std::runtime_error on failure.
 //
 // Nullability mapping:
 //   - C# `CompetingRisks?` is genuinely nullable ("CompetingRisks = null" is a tested
@@ -63,12 +72,15 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "corehydro/models/data_frame/data_frame.hpp"
+#include "corehydro/models/support/correlation_matrix_utilities.hpp"
 #include "corehydro/models/support/data_component.hpp"
 #include "corehydro/models/support/model_parameter.hpp"
 #include "corehydro/models/support/prior_component.hpp"
@@ -211,33 +223,51 @@ class CompetingRisksModel : public UnivariateDistributionModelBase,
 
     // --- Methods (C# region, lines 254-996) ------------------------------------------------
 
-    // C# `SetDefaultParameters` override (line 276): per component the constraint-driven
-    // ModelParameters (OwnerName "D<i>", Uniform(lower, upper) prior). Unlike the Mixture
-    // sibling there are no weight parameters and no IsPositive flag in the C#.
+    // C# `SetDefaultParameters` override (line 280, BestFit v2.0.1): pre-validates constraints
+    // for every component before clearing parameters_ so a sample-validation error preserves
+    // any existing parameters and defers the error to Validate(). Unlike the Mixture sibling
+    // there are no weight parameters and no IsPositive flag in the C#.
     void set_default_parameters() override {
+        default_parameter_initialization_error_.reset();
+
+        using ConstraintTuple =
+            std::tuple<std::vector<double>, std::vector<double>, std::vector<double>>;
+        std::vector<ConstraintTuple> initialization_constraints;
+        const bool can_initialize = competing_risks_ != nullptr && has_data_frame() &&
+                                    data_frame().validate().is_valid &&
+                                    competing_risks_->component_count() > 0;
+        if (can_initialize) {
+            std::vector<double> initialization_sample;
+            initialization_sample.reserve(data_frame().exact_series().count());
+            for (std::size_t i = 0; i < data_frame().exact_series().count(); ++i)
+                initialization_sample.push_back(data_frame().exact_series()[i].value());
+
+            initialization_constraints.reserve(
+                static_cast<std::size_t>(competing_risks_->component_count()));
+            for (int i = 0; i < competing_risks_->component_count(); ++i) {
+                std::vector<double> initials, lowers, uppers;
+                std::string init_error;
+                if (!try_get_default_parameter_constraints(competing_risks_->component(i),
+                                                           initialization_sample, initials, lowers,
+                                                           uppers, init_error)) {
+                    default_parameter_initialization_error_ = std::move(init_error);
+                    return;
+                }
+                initialization_constraints.emplace_back(std::move(initials), std::move(lowers),
+                                                        std::move(uppers));
+            }
+        }
+
         // (Handler removal/re-add is INPC plumbing, skipped.)
         parameters_.clear();
 
-        if (competing_risks_ == nullptr || !has_data_frame() ||
-            !data_frame().validate().is_valid || competing_risks_->component_count() == 0) {
-            return;
-        }
+        if (!can_initialize) return;
 
         // Set the list of model parameters.
-        std::vector<double> sample;
-        sample.reserve(data_frame().exact_series().count());
-        for (std::size_t i = 0; i < data_frame().exact_series().count(); ++i)
-            sample.push_back(data_frame().exact_series()[i].value());
-
         for (int i = 0; i < competing_risks_->component_count(); ++i) {
-            // Get constraints.
             const DistributionBase& component = competing_risks_->component(i);
-            const auto& mle_component =
-                dynamic_cast<const numerics::distributions::IMaximumLikelihoodEstimation&>(
-                    component);
-
-            std::vector<double> initials, lowers, uppers;
-            mle_component.get_parameter_constraints(sample, initials, lowers, uppers);
+            const auto& [initials, lowers, uppers] =
+                initialization_constraints[static_cast<std::size_t>(i)];
 
             // Name stays "" -- ParametersToString is not on the ported distribution base
             // (see the file header).
@@ -721,9 +751,14 @@ class CompetingRisksModel : public UnivariateDistributionModelBase,
 
     // SKIPPED: ToXElement (C# line 802) -- XML serialization is a project-wide deferral.
 
-    // C# `Validate` override (line 831).
+    // C# `Validate` override (line 837, BestFit v2.0.1).
     ValidationResult validate() const override {
         ValidationResult result;
+
+        if (use_default_flat_priors() && default_parameter_initialization_error_.has_value()) {
+            result.is_valid = false;
+            result.validation_messages.push_back(*default_parameter_initialization_error_);
+        }
 
         // Data frame.
         if (!has_data_frame()) {
@@ -760,6 +795,28 @@ class CompetingRisksModel : public UnivariateDistributionModelBase,
             result.validation_messages.push_back(
                 "Error: Competing risks model currently supports at most 3 component "
                 "distributions.");
+        }
+
+        if (static_cast<int>(parameters_.size()) != competing_risks_->number_of_parameters()) {
+            result.is_valid = false;
+            result.validation_messages.push_back(
+                "Error: Model parameter count (" + std::to_string(parameters_.size()) +
+                ") does not match the competing risks distribution parameter count (" +
+                std::to_string(competing_risks_->number_of_parameters()) + ").");
+        }
+
+        const auto& corr = competing_risks_->correlation_matrix();
+        std::optional<correlation_matrix_utilities::Matrix2D> corr_opt =
+            corr.empty() ? std::nullopt
+                         : std::optional<correlation_matrix_utilities::Matrix2D>(corr);
+        bool matrix_required =
+            competing_risks_->dependency() ==
+            numerics::data::probability::DependencyType::CorrelationMatrix;
+        std::string matrix_error;
+        if (!correlation_matrix_utilities::try_validate(
+                corr_opt, competing_risks_->component_count(), matrix_required, matrix_error)) {
+            result.is_valid = false;
+            result.validation_messages.push_back("Error: " + matrix_error);
         }
 
         // Validate uncertain-data ME bounds before likelihood evaluation. The uncertain
@@ -871,16 +928,28 @@ class CompetingRisksModel : public UnivariateDistributionModelBase,
         return result;
     }
 
-    // C# `GenerateRandomValues(int sampleSize, int seed = -1)` (line 986, ISimulatable):
-    // guards, then delegates to CompetingRisks.GenerateRandomValues -- the ported
-    // per-component min/max Mersenne Twister sampler (seed > 0 deterministic, else
-    // clock-seeded).
+    // C# `GenerateRandomValues(int sampleSize, int seed = -1)` (line 1014, ISimulatable,
+    // BestFit v2.0.1): guards including correlation-matrix validation, then delegates to
+    // CompetingRisks.GenerateRandomValues.
     std::vector<double> generate_random_values(int sample_size, int seed = -1) const override {
         if (sample_size <= 0)
             throw std::out_of_range("Sample size must be positive.");
         if (competing_risks_ == nullptr)
             throw std::runtime_error(
                 "CompetingRisks distribution cannot be null when generating random values.");
+
+        const auto& corr = competing_risks_->correlation_matrix();
+        std::optional<correlation_matrix_utilities::Matrix2D> corr_opt =
+            corr.empty() ? std::nullopt
+                         : std::optional<correlation_matrix_utilities::Matrix2D>(corr);
+        bool matrix_required =
+            competing_risks_->dependency() ==
+            numerics::data::probability::DependencyType::CorrelationMatrix;
+        std::string matrix_error;
+        if (!correlation_matrix_utilities::try_validate(
+                corr_opt, competing_risks_->component_count(), matrix_required, matrix_error)) {
+            throw std::runtime_error(matrix_error);
+        }
 
         return competing_risks_->generate_random_values(sample_size, seed);
     }
@@ -914,6 +983,7 @@ class CompetingRisksModel : public UnivariateDistributionModelBase,
     }
 
     std::unique_ptr<CompetingRisks> competing_risks_;  // C# _competingRisks (line 185)
+    std::optional<std::string> default_parameter_initialization_error_;
 };
 
 }  // namespace corehydro::models

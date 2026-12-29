@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Models/RatingCurve/RatingCurve.cs @ c2e6192
+// ported from: RMC-BestFit/src/RMC.BestFit/Models/RatingCurve/RatingCurve.cs @ 0d478ef
 //
 // Stage-discharge rating curve model using the BaRatin matrix-of-controls framework in ADDITION
 // mode (controls accumulate as stage rises), on top of ModelBase (the shared likelihood surface
@@ -14,9 +14,11 @@
 //   1 seg: [h1, log10alpha1, beta1, sigma]
 //   2 seg: [h1, log10alpha1, beta1, h2, log10alpha2, beta2, sigma]
 //   3 seg: [h1, log10alpha1, beta1, h2, log10alpha2, beta2, h3, log10alpha3, beta3, sigma]
-// Errors are modeled in log10-space with residual sigma. Uniform parameter priors are set in
-// SetDefaultParameters; the optional Jeffreys 1/sigma scale prior (UseJeffreysRuleForScale,
-// default true) is added on top in PriorLogLikelihood / PointwisePriorLogLikelihood.
+// Errors are modeled in log10-space with residual sigma; likelihood evaluations add the base-10
+// change-of-variables Jacobian term `-log(Q_i ln 10)` per aligned pair so densities live on the
+// discharge measure (BestFit v2.0.1). Uniform parameter priors are set in SetDefaultParameters;
+// the optional Jeffreys 1/sigma scale prior (UseJeffreysRuleForScale, default true) is added on
+// top in PriorLogLikelihood / PointwisePriorLogLikelihood.
 //
 // Structural mirroring: the class/member/method layout follows RatingCurve.cs. The property
 // setters that invalidate the aligned-observations cache and re-run SetDefaultParameters() on
@@ -45,16 +47,14 @@
 //     likelihood/estimation surface. Not ported (matching the BivariateDistribution
 //     GetSampleDataAlignmentCounts precedent in bivariate_distribution.hpp).
 //
-// Default-prior widening (v2.0.0, this class's only behavior change since fc28c0c): the per-
-// segment coefficient's Uniform prior/bounds widened -5..5 -> -10..10; the exponent's LOWER
-// bound narrowed 0.5 -> 0 (Uniform(0, 5), the ModelParameter IsPositive flag removed) so the
-// exponent may sit at/near zero. The stage location/span (minH/rangeH) and the log-space sigma
-// upper bound are now built by three extracted helpers (GetDefaultPriorStageScale ->
-// GetDefaultPriorStageValues, GetDefaultPriorSigmaUpperBound -> GetDefaultPriorLogDischarges)
-// that prefer date-ALIGNED (stage, discharge>0) pairs over the raw StageData/DischargeData
-// series (falling back to the raw series when no pair aligns yet) -- a genuine calibration
-// change, though numerically inert whenever every stage/discharge observation is itself
-// aligned and positive (the common case, and the one every current fixture exercises).
+// Default-prior evolution: v2.0.0 widened per-segment coefficient bounds -5..5 -> -10..10 and
+// lowered exponent bounds 0.5 -> 0, and extracted date-aligned stage/log-discharge helpers;
+// v2.0.1 raised the default exponent lower bound 0 -> 0.1 (`kDefaultExponentLowerBound`,
+// `Uniform(0.1, 5.0)`) so controls remain continuous at activation stages, added the cached
+// discharge-space log-Jacobian terms `-log(Q_i) - log(ln 10)` to all three likelihood methods,
+// and narrowed `validate()` positivity rejection to date-aligned discharges while emitting
+// non-fatal warnings for unmatched stage/discharge records and non-positive exponent lower
+// bounds.
 //
 // RNG deviation (documented): the seeded Predict(parameters, stage, seed) overload (C#:915) draws
 // its stochastic noise from System.Random (a .NET LCG with no ported equivalent); this port
@@ -72,6 +72,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -112,8 +113,14 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
         TimeSeries discharge_data;
     };
 
-    // Minimum number of date-aligned (stage, discharge) pairs required to fit (C#:530).
+    // Minimum number of date-aligned (stage, discharge) pairs required to fit (C#:650).
     static constexpr int kMinimumAlignedObservations = 10;
+
+    // Default lower bound of every control exponent beta_k and minimum of its default uniform
+    // prior (BestFit v2.0.1, C#:659). An added control vanishes at its activation stage only
+    // for beta > 0; legacy projects retain stored bounds and receive a validation warning when
+    // a lower bound admits zero.
+    static constexpr double kDefaultExponentLowerBound = 0.1;
 
     // --- Construction (C#:92-110). ---
 
@@ -124,12 +131,12 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
     }
 
     // Rating curve over a stage series + a discharge series (C#:104). Setting the series
-    // invalidates the aligned cache and (per the C# setters) triggers SetDefaultParameters.
+    // invalidates the aligned caches and (per the C# setters) triggers SetDefaultParameters.
     RatingCurve(const TimeSeries& stage_data, const TimeSeries& discharge_data,
                 int number_of_segments = 1) {
         stage_data_ = stage_data;
         discharge_data_ = discharge_data;
-        aligned_observations_cache_.reset();
+        invalidate_aligned_caches();
         number_of_segments_ = number_of_segments;
         set_default_parameters();
     }
@@ -141,7 +148,7 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
     void set_stage_data(const TimeSeries& value) {
         // C# unsubscribes/subscribes CollectionChanged here -> no-op in this port.
         stage_data_ = value;
-        aligned_observations_cache_.reset();
+        invalidate_aligned_caches();
         // RaisePropertyChange -> no-op.
         if (use_default_flat_priors()) set_default_parameters();
     }
@@ -150,7 +157,7 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
     const TimeSeries& discharge_data() const { return *discharge_data_; }
     void set_discharge_data(const TimeSeries& value) {
         discharge_data_ = value;
-        aligned_observations_cache_.reset();
+        invalidate_aligned_caches();
         if (use_default_flat_priors()) set_default_parameters();
     }
 
@@ -196,17 +203,17 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
             /*value=*/min_h - 0.1 * range_h, /*lower_bound=*/h1_min, /*upper_bound=*/h1_max,
             std::make_unique<numerics::distributions::Uniform>(h1_min, h1_max));
 
-        // Segment 1 coefficient log10(alpha1) and exponent beta1. v2.0.0 widened both: the
-        // coefficient's bounds -5..5 -> -10..10; the exponent's LOWER bound 0.5 -> 0 (Uniform(0,
-        // 5), IsPositive removed -- the exponent may now sit exactly at/near zero).
+        // Segment 1 coefficient log10(alpha1) and exponent beta1. v2.0.1 raised the default
+        // exponent lower bound to kDefaultExponentLowerBound (0.1) so each control vanishes
+        // continuously at its activation stage.
         parameters_.emplace_back(
             /*owner_name=*/"", /*name=*/std::string("Coefficient (\xCE\xB1") + to_subscript(1) + ")",
             /*value=*/0.0, /*lower_bound=*/-10.0, /*upper_bound=*/10.0,
             std::make_unique<numerics::distributions::Uniform>(-10.0, 10.0));
         parameters_.emplace_back(
             /*owner_name=*/"", /*name=*/std::string("Exponent (\xCE\xB2") + to_subscript(1) + ")",
-            /*value=*/2.0, /*lower_bound=*/0.0, /*upper_bound=*/5.0,
-            std::make_unique<numerics::distributions::Uniform>(0.0, 5.0));
+            /*value=*/2.0, /*lower_bound=*/kDefaultExponentLowerBound, /*upper_bound=*/5.0,
+            std::make_unique<numerics::distributions::Uniform>(kDefaultExponentLowerBound, 5.0));
 
         if (number_of_segments_ >= 2) {
             double h2_min = min_h + 0.2 * range_h;
@@ -226,8 +233,9 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
             parameters_.emplace_back(
                 /*owner_name=*/"",
                 /*name=*/std::string("Exponent (\xCE\xB2") + to_subscript(2) + ")",
-                /*value=*/2.0, /*lower_bound=*/0.0, /*upper_bound=*/5.0,
-                std::make_unique<numerics::distributions::Uniform>(0.0, 5.0));
+                /*value=*/2.0, /*lower_bound=*/kDefaultExponentLowerBound, /*upper_bound=*/5.0,
+                std::make_unique<numerics::distributions::Uniform>(kDefaultExponentLowerBound,
+                                                                   5.0));
         }
 
         if (number_of_segments_ >= 3) {
@@ -252,8 +260,9 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
             parameters_.emplace_back(
                 /*owner_name=*/"",
                 /*name=*/std::string("Exponent (\xCE\xB2") + to_subscript(3) + ")",
-                /*value=*/2.0, /*lower_bound=*/0.0, /*upper_bound=*/5.0,
-                std::make_unique<numerics::distributions::Uniform>(0.0, 5.0));
+                /*value=*/2.0, /*lower_bound=*/kDefaultExponentLowerBound, /*upper_bound=*/5.0,
+                std::make_unique<numerics::distributions::Uniform>(kDefaultExponentLowerBound,
+                                                                   5.0));
         }
 
         // Scale parameter (log-space standard deviation).
@@ -296,7 +305,9 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
         return *aligned_observations_cache_;
     }
 
-    // --- DataLogLikelihood (C#:540): log10-space residuals ~ Normal(0, sigma). ---
+    // --- DataLogLikelihood (C#:717): discharge-space log density = log10-space Gaussian
+    // residual term plus base-10 change-of-variables Jacobian `-log(Q_i ln 10)` per aligned
+    // pair (BestFit v2.0.1). ---
     double data_log_likelihood(std::vector<double>& parameters) const override {
         if (!stage_data_ || !discharge_data_) return -std::numeric_limits<double>::infinity();
 
@@ -312,18 +323,25 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
 
         double sigma = parameters.back();
         numerics::distributions::Normal norm_dist(0.0, sigma);
+        const auto& jacobian = get_log_jacobian_terms();
         double log_lh = 0.0;
 
-        for (const auto& obs : aligned) {
-            double pred_q = predict(parameters, obs.stage);
-            if (pred_q <= 0) return -std::numeric_limits<double>::infinity();
-            double residual = std::log10(obs.discharge) - std::log10(pred_q);
-            log_lh += norm_dist.log_pdf(residual);
+        for (std::size_t i = 0; i < aligned.size(); ++i) {
+            if (jacobian[i] == -std::numeric_limits<double>::infinity())
+                return -std::numeric_limits<double>::infinity();
+
+            double pred_q = predict(parameters, aligned[i].stage);
+            if (pred_q <= 0.0) return -std::numeric_limits<double>::infinity();
+
+            double obs_log_q = std::log10(aligned[i].discharge);
+            double pred_log_q = std::log10(pred_q);
+            double residual = obs_log_q - pred_log_q;
+            log_lh += norm_dist.log_pdf(residual) + jacobian[i];
         }
         return log_lh;
     }
 
-    // --- PointwiseDataLogLikelihood (C#:590). ---
+    // --- PointwiseDataLogLikelihood (C#:776). ---
     std::vector<double> pointwise_data_log_likelihood(
         const std::vector<double>& parameters) const override {
         if (!stage_data_ || !discharge_data_) return {};
@@ -343,22 +361,25 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
 
         double sigma = parameters.back();
         numerics::distributions::Normal norm_dist(0.0, sigma);
+        const auto& jacobian = get_log_jacobian_terms();
         std::vector<double> result(static_cast<std::size_t>(n));
 
         for (int i = 0; i < n; ++i) {
-            double pred_q = predict(parameters, aligned[static_cast<std::size_t>(i)].stage);
-            if (pred_q <= 0) {
-                result[static_cast<std::size_t>(i)] = -std::numeric_limits<double>::infinity();
+            std::size_t idx = static_cast<std::size_t>(i);
+            double pred_q = predict(parameters, aligned[idx].stage);
+            if (pred_q <= 0.0 || jacobian[idx] == -std::numeric_limits<double>::infinity()) {
+                result[idx] = -std::numeric_limits<double>::infinity();
                 continue;
             }
-            double residual =
-                std::log10(aligned[static_cast<std::size_t>(i)].discharge) - std::log10(pred_q);
-            result[static_cast<std::size_t>(i)] = norm_dist.log_pdf(residual);
+            double obs_log_q = std::log10(aligned[idx].discharge);
+            double pred_log_q = std::log10(pred_q);
+            double residual = obs_log_q - pred_log_q;
+            result[idx] = norm_dist.log_pdf(residual) + jacobian[idx];
         }
         return result;
     }
 
-    // --- PointwiseDataLogLikelihoodComponents (C#:649). ---
+    // --- PointwiseDataLogLikelihoodComponents (C#:838). ---
     std::vector<DataComponent> pointwise_data_log_likelihood_components(
         const std::vector<double>& parameters) const override {
         if (!stage_data_ || !discharge_data_) return {};
@@ -389,17 +410,20 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
 
         double sigma = parameters.back();
         numerics::distributions::Normal norm_dist(0.0, sigma);
+        const auto& jacobian = get_log_jacobian_terms();
 
         for (int i = 0; i < n; ++i) {
-            double stage = aligned[static_cast<std::size_t>(i)].stage;
+            std::size_t idx = static_cast<std::size_t>(i);
+            double stage = aligned[idx].stage;
             double pred_q = predict(parameters, stage);
             double log_lh;
-            if (pred_q <= 0) {
+            if (pred_q <= 0.0 || jacobian[idx] == -std::numeric_limits<double>::infinity()) {
                 log_lh = -std::numeric_limits<double>::infinity();
             } else {
-                double residual =
-                    std::log10(aligned[static_cast<std::size_t>(i)].discharge) - std::log10(pred_q);
-                log_lh = norm_dist.log_pdf(residual);
+                double obs_log_q = std::log10(aligned[idx].discharge);
+                double pred_log_q = std::log10(pred_q);
+                double residual = obs_log_q - pred_log_q;
+                log_lh = norm_dist.log_pdf(residual) + jacobian[idx];
             }
             result.emplace_back(i, log_lh, stage, DataComponentType::Exact, 1,
                                 std::string("Stage=") + format_f2(stage));
@@ -549,7 +573,10 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
         }
 
         if (stage_data_ && discharge_data_) {
-            int aligned_count = static_cast<int>(get_aligned_observations().size());
+            // Validation must see in-place edits of either series, so the alignment is rebuilt.
+            invalidate_aligned_caches();
+            const auto& aligned = get_aligned_observations();
+            int aligned_count = static_cast<int>(aligned.size());
             if (aligned_count < kMinimumAlignedObservations) {
                 result.is_valid = false;
                 result.validation_messages.push_back(
@@ -558,14 +585,50 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
                     " common dates to fit a rating curve (found " + std::to_string(aligned_count) +
                     ").");
             }
-            bool any_nonpositive = false;
-            for (int i = 0; i < discharge_data_->count(); ++i)
-                if ((*discharge_data_)[i].value() <= 0) any_nonpositive = true;
-            if (any_nonpositive) {
+
+            // Only date-aligned pairs enter the log-space likelihood, so only they must be
+            // positive and finite (BestFit v2.0.1).
+            int non_positive_aligned = 0;
+            std::set<numerics::data::DateTime> aligned_dates;
+            for (const auto& pair : aligned) {
+                aligned_dates.insert(pair.date);
+                if (!(pair.discharge > 0.0) || !numerics::is_finite(pair.discharge))
+                    ++non_positive_aligned;
+            }
+            if (non_positive_aligned > 0) {
                 result.is_valid = false;
                 result.validation_messages.push_back(
-                    "Error: All discharge values must be positive (log-space model requires Q > "
-                    "0).");
+                    "Error: All date-aligned discharge values must be positive (log-space model "
+                    "requires Q > 0); " +
+                    std::to_string(non_positive_aligned) + " aligned value(s) are not.");
+            }
+
+            // Records without a partner date never enter the likelihood; report them instead of
+            // rejecting the fit.
+            int unmatched_discharge = 0;
+            int unmatched_non_positive = 0;
+            for (int j = 0; j < discharge_data_->count(); ++j) {
+                if (aligned_dates.count((*discharge_data_)[j].index()) > 0) continue;
+                ++unmatched_discharge;
+                double v = (*discharge_data_)[j].value();
+                if (!(v > 0.0) || !numerics::is_finite(v)) ++unmatched_non_positive;
+            }
+            int unmatched_stage = 0;
+            for (int i = 0; i < stage_data_->count(); ++i) {
+                if (aligned_dates.count((*stage_data_)[i].index()) == 0) ++unmatched_stage;
+            }
+            if (unmatched_discharge > 0 || unmatched_stage > 0) {
+                std::string detail =
+                    unmatched_non_positive > 0
+                        ? ("; " + std::to_string(unmatched_non_positive) +
+                           " of the ignored discharge record(s) are nonpositive")
+                        : std::string();
+                result.validation_messages.push_back(
+                    "Warning: " + std::to_string(unmatched_stage) + " stage and " +
+                    std::to_string(unmatched_discharge) +
+                    " discharge record(s) are unmatched by date and are ignored by the "
+                    "rating-curve likelihood" +
+                    detail + ".");
             }
         }
 
@@ -599,6 +662,23 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
                 // "Segment ordering" token the tests key on). See task-R1-report.md.
                 result.validation_messages.push_back(
                     "Error: Segment ordering invalid. Require h1 < h2 < h3.");
+            }
+
+            // An exponent bound that admits zero allows a curve that jumps by 10^a at its
+            // activation stage; legacy projects keep their stored bounds, so warn rather than
+            // reject (BestFit v2.0.1).
+            for (int segment = 0; segment < number_of_segments_; ++segment) {
+                std::size_t exponent_index = static_cast<std::size_t>(3 * segment + 2);
+                if (exponent_index >= parameters_.size()) break;
+                const auto& exponent = parameters_[exponent_index];
+                if (!(exponent.lower_bound() > 0.0)) {
+                    result.validation_messages.push_back(
+                        "Warning: " + exponent.name() + " lower bound " +
+                        format_g4(exponent.lower_bound()) +
+                        " admits a zero exponent, for which the rating curve is not continuous at "
+                        "its activation stage; set a positive lower bound (new analyses use " +
+                        format_g4(kDefaultExponentLowerBound) + ").");
+                }
             }
         }
 
@@ -679,6 +759,34 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
     }
 
    private:
+    // Invalidates the aligned-observation and change-of-variables caches after any stage or
+    // discharge data change (BestFit v2.0.1, C#:665).
+    void invalidate_aligned_caches() const {
+        aligned_observations_cache_.reset();
+        log_jacobian_terms_cache_.reset();
+    }
+
+    // Cached base-10 change-of-variables terms `-log(Q_i ln 10)`, one per aligned pair in
+    // get_aligned_observations() order (BestFit v2.0.1, C#:685). Non-positive or non-finite
+    // aligned discharges yield `-infinity`.
+    const std::vector<double>& get_log_jacobian_terms() const {
+        const auto& aligned = get_aligned_observations();
+        if (log_jacobian_terms_cache_ && log_jacobian_terms_cache_->size() == aligned.size())
+            return *log_jacobian_terms_cache_;
+
+        std::vector<double> terms(aligned.size());
+        const double log_ln10 = std::log(std::log(10.0));
+        for (std::size_t i = 0; i < aligned.size(); ++i) {
+            double discharge = aligned[i].discharge;
+            terms[i] = (discharge > 0.0 && numerics::is_finite(discharge))
+                           ? (-std::log(discharge) - log_ln10)
+                           : -std::numeric_limits<double>::infinity();
+        }
+
+        log_jacobian_terms_cache_ = std::move(terms);
+        return *log_jacobian_terms_cache_;
+    }
+
     // --- ValidateSegmentOrdering (C#:771): enforce h1 < h2 < h3 over the present segments. ---
     bool validate_segment_ordering(const std::vector<double>& parameters) const {
         if (number_of_segments_ == 1) return true;
@@ -786,14 +894,22 @@ class RatingCurve : public ModelBase, public ISimulatable<std::vector<double>> {
         return std::string(buf);
     }
 
+    // Approximates C#'s value.ToString("G4", CultureInfo.InvariantCulture).
+    static std::string format_g4(double value) {
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "%.4g", value);
+        return std::string(buf);
+    }
+
     std::optional<TimeSeries> stage_data_;
     std::optional<TimeSeries> discharge_data_;
     int number_of_segments_ = 1;
     bool use_jeffreys_rule_for_scale_ = true;
 
-    // Lazily-built, invalidated on series reassignment (C#:160). Mutable so const likelihood
-    // methods can populate it.
+    // Lazily-built, invalidated on series reassignment and in validate() (C#:160/169). Mutable
+    // so const likelihood/validation methods can populate/invalidate them.
     mutable std::optional<std::vector<AlignedObservation>> aligned_observations_cache_;
+    mutable std::optional<std::vector<double>> log_jacobian_terms_cache_;
 };
 
 }  // namespace corehydro::models
