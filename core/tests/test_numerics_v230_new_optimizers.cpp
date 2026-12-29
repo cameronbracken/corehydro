@@ -180,8 +180,9 @@ double paper_rastrigin(const std::vector<double>& x) {
 LBFGSB make_scipy_lbfgsb(Optimizer::Objective f, std::vector<double> x0,
                          std::vector<double> lower, std::vector<double> upper,
                          LBFGSB::GradientFunction grad) {
-    LBFGSB solver(std::move(f), static_cast<int>(x0.size()), std::move(x0), std::move(lower),
-                  std::move(upper), std::move(grad));
+    const int n = static_cast<int>(x0.size());
+    LBFGSB solver(std::move(f), n, std::move(x0), std::move(lower), std::move(upper),
+                  std::move(grad));
     solver.absolute_tolerance = 1E-5;
     solver.relative_tolerance = 2.220446049250313E-9;
     solver.compute_hessian = false;

@@ -33,6 +33,12 @@
 //    `constexpr` per this repo's MSVC C3493 rule (a `const` function-local used implicitly
 //    inside a capture-less lambda is an error there, and file-scope constants sidestep the whole
 //    class of problem). Values and use sites are unchanged.
+//
+// 5. Explicit RNG sequencing in the velocity update. C# evaluates binary `+` operands strictly
+//    left-to-right, so `c1 * prng.NextDouble() * (...) + c2 * prng.NextDouble() * (...)` always
+//    draws the cognitive factor before the social factor. C++ leaves binary `+` operand order
+//    unspecified (and MSVC can evaluate the right operand first), so the two `prng.next_double()`
+//    calls are hoisted into `r1`, `r2` statements to preserve C#'s exact draw order everywhere.
 #pragma once
 #include <cmath>
 #include <cstdint>
@@ -149,13 +155,16 @@ class ParticleSwarm : public Optimizer {
                 for (int j = 0; j < D; ++j) {
                     std::size_t jj = static_cast<std::size_t>(j);
                     // New velocity (the weight is recomputed per dimension -- hazard 3; the
-                    // arithmetic order is the C# one -- hazard 2).
+                    // arithmetic order is the C# one -- hazard 2; the two PRNG draws are
+                    // explicitly sequenced -- hazard 5).
                     double w = kParticleSwarmWMax -
                                (kParticleSwarmWMax - kParticleSwarmWMin) * iterations_ / max_iterations;
+                    double r1 = prng.next_double();
+                    double r2 = prng.next_double();
                     v[jj] = w * Xp[ii].velocity[jj] +
-                            kParticleSwarmC1 * prng.next_double() *
+                            kParticleSwarmC1 * r1 *
                                 (Xp[ii].best_parameter_set.values[jj] - Xp[ii].parameter_set.values[jj]) +
-                            kParticleSwarmC2 * prng.next_double() *
+                            kParticleSwarmC2 * r2 *
                                 (best_parameter_set_.values[jj] - Xp[ii].parameter_set.values[jj]);
                     // New position
                     u[jj] = Xp[ii].parameter_set.values[jj] + v[jj];

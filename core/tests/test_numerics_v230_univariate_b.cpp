@@ -1101,7 +1101,7 @@ void test_composite_distributions() {
         CHECK_EQ(TruncatedDistribution(std::make_unique<GammaDistribution>(2.0, 3.0), 1.0, 2.0).mode(), 2.0);
         CHECK_EQ(TruncatedDistribution(std::make_unique<Gumbel>(5.0, 2.0), 0.0, 20.0).mode(), 5.0);
         CHECK_EQ(TruncatedDistribution(std::make_unique<PearsonTypeIII>(10.0, 2.0, 0.5), 0.0, 30.0).mode(), 9.5);
-        CHECK_EQ(TruncatedDistribution(std::make_unique<ChiSquared>(5.0), 0.0, 20.0).mode(), 3.0);
+        CHECK_EQ(TruncatedDistribution(std::make_unique<ChiSquared>(5), 0.0, 20.0).mode(), 3.0);
         CHECK_EQ(TruncatedDistribution(std::make_unique<Rayleigh>(2.0), 0.0, 10.0).mode(), 2.0);
         CHECK_EQ(TruncatedDistribution(std::make_unique<Exponential>(0.0, 1.0), 0.0, 5.0).mode(), 0.0);
         CHECK_EQ(TruncatedDistribution(std::make_unique<BetaDistribution>(0.5, 0.5), 0.2, 0.9).mode(), 0.9);
