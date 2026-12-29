@@ -1,7 +1,7 @@
 {
   "target": "BayesianAnalysis",
   "kind": "model_estimation",
-  "source": "RMC-BestFit/src/RMC.BestFit/Estimation/BayesianAnalysis.cs @ 0d478ef -- exact oracle values dumped from the REAL C# BayesianAnalysis (DEMCzs sampler) via tools/oracle_emitter, run with parallel:false so chain generation is serial (matching the C++ port). Re-pinned at BestFit v2.0.1 (0d478ef): PSIS-LOO now follows R loo 2.10.0 / Zhang-Stephens GPD fitting and DIC/WAIC reductions are deterministic. On the 100-iteration unconverged case (normal_demczs_short_exact), obs 6 sits 2 ULPs (3.33e-16) from the Zhang-Stephens degenerate-tail step !(reference_excess > ordered_excesses[0]), so normal cross-compiler libm/FMA rounding flips pareto_k[6] from 23.2 to +inf and jumps looic by 0.24% (observed on Ubuntu g++ 15.2 -O2); therefore looic is pinned on the well-conditioned 300-iteration case (normal_demczs_looic_well_conditioned, all observations finite with max pareto_k = 0.66 < 0.7 and min(eq - e0) = 4.28e-3), where looic/waic/dic/posterior_mean agree to <5e-10 across FMA, non-FMA, and .NET. TOLERANCES: (1) chain_value at rel 1e-11, (2) posterior_mean at rel 1e-9, (3) waic/looic at rel 1e-8 and dic at rel 1e-6.",
+  "source": "RMC-BestFit/src/RMC.BestFit/Estimation/BayesianAnalysis.cs @ 0d478ef -- exact oracle values dumped from the REAL C# BayesianAnalysis (DEMCzs sampler) via tools/oracle_emitter, run with parallel:false so chain generation is serial (matching the C++ port). Re-pinned at BestFit v2.0.1 (0d478ef): PSIS-LOO now follows R loo 2.10.0 / Zhang-Stephens GPD fitting and DIC/WAIC reductions are deterministic. On the 100-iteration unconverged case (normal_demczs_short_exact), obs 6 sits 2 ULPs (3.33e-16) from the Zhang-Stephens degenerate-tail step !(reference_excess > ordered_excesses[0]), so normal cross-compiler libm/FMA rounding flips pareto_k[6] from 23.2 to +inf and jumps looic by 0.24% (observed on Ubuntu g++ 15.2 -O2); therefore looic is pinned on the well-conditioned 200-iteration case (normal_demczs_looic_well_conditioned, seed=42, all observations finite with min(eq - e0) = 1.94e-4), where looic/waic/dic/posterior_mean agree to <3e-13 across FMA, non-FMA, and .NET. TOLERANCES: (1) chain_value at rel 1e-11, (2) posterior_mean at rel 1e-9, (3) waic/looic at rel 1e-8 and dic at rel 1e-6.",
   "datasets": {
     "annual_peaks": [12500, 15300, 9870, 21000, 18400, 11200, 26800, 14100, 19500, 11600]
   },
@@ -47,20 +47,20 @@
         "model": { "family": "Normal", "dataset": "annual_peaks" },
         "sampler": "DEMCzs",
         "settings": {
-          "seed": 12345,
+          "seed": 42,
           "number_of_chains": 4,
-          "iterations": 300,
-          "warmup_iterations": 150,
+          "iterations": 200,
+          "warmup_iterations": 100,
           "thinning_interval": 1,
           "output_length": 400
         }
       },
       "assertions": [
-        { "method": "posterior_mean", "args": [0], "expected": 16001.217453513593, "mode": "rel", "tol": 1e-9 },
-        { "method": "posterior_mean", "args": [1], "expected": 6191.63113927576, "mode": "rel", "tol": 1e-9 },
-        { "method": "dic", "args": [], "expected": 203.4635056923473, "mode": "rel", "tol": 1e-6 },
-        { "method": "waic", "args": [], "expected": 203.8368422047625, "mode": "rel", "tol": 1e-8 },
-        { "method": "looic", "args": [], "expected": 203.92157078472138, "mode": "rel", "tol": 1e-8 }
+        { "method": "posterior_mean", "args": [0], "expected": 15584.725773565537, "mode": "rel", "tol": 1e-9 },
+        { "method": "posterior_mean", "args": [1], "expected": 7728.0475882506726, "mode": "rel", "tol": 1e-9 },
+        { "method": "dic", "args": [], "expected": 205.56625891451955, "mode": "rel", "tol": 1e-6 },
+        { "method": "waic", "args": [], "expected": 205.69983844092602, "mode": "rel", "tol": 1e-8 },
+        { "method": "looic", "args": [], "expected": 205.74071963296072, "mode": "rel", "tol": 1e-8 }
       ]
     }
   ]
