@@ -4620,12 +4620,10 @@ static AnalysisData BuildAndRunAnalysis(string target, JsonElement construct,
         return r;
     }
 
-    // --- D6: per-family analyses (Mixture/CompetingRisk/PointProcess). Mirror the C++
+    // --- D6 / v2.0.1: per-family analyses (Mixture/CompetingRisk/PointProcess). Mirror the C++
     // {mixture,competing_risk,point_process}_analysis::run(): build the model, apply ordinates +
-    // Bayesian knobs, prep the data frame, then drive the Bayesian fit SERIALLY (parallel:false)
-    // and assemble the frequency results. Driving BayesianAnalysis.RunAsync directly (rather than
-    // analysis.RunAsync) skips the C# EM-seed initialization the C++ port omits, keeping the
-    // seeded chain on the same standard-init path the C++ core uses. ---
+    // Bayesian knobs, prep the data frame, run the v2.0.1 EM/MAP sampler initialization where
+    // applicable, then drive the Bayesian fit SERIALLY (parallel:false) and assemble results. ---
     if (target == "MixtureAnalysis")
     {
         var model = (BestFitModels.MixtureModel)BuildSpecModel(modelSpec, datasets);
@@ -4634,6 +4632,11 @@ static AnalysisData BuildAndRunAnalysis(string target, JsonElement construct,
         ApplyAnalysisBayesKnobs(analysis.BayesianAnalysis, construct);
         model.DataFrame.ProcessThresholdSeries();
         model.ProcessQuantilePriors();
+        analysis.BayesianAnalysis.SetUpSampler();
+        var emInit = typeof(BestFitAnalyses.MixtureAnalysis).GetMethod(
+            "ConfigureEmSeededInitializationAsync",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        ((Task)emInit.Invoke(analysis, new object[] { analysis.BayesianAnalysis.Sampler!, CancellationToken.None })!).GetAwaiter().GetResult();
         analysis.BayesianAnalysis.RunAsync(null, false, false).GetAwaiter().GetResult();
         if (analysis.BayesianAnalysis.IsEstimated)
             analysis.CreateFrequencyAnalysisResultsAsync().GetAwaiter().GetResult();
@@ -4649,6 +4652,11 @@ static AnalysisData BuildAndRunAnalysis(string target, JsonElement construct,
         ApplyAnalysisBayesKnobs(analysis.BayesianAnalysis, construct);
         model.DataFrame.ProcessThresholdSeries();
         model.ProcessQuantilePriors();
+        analysis.BayesianAnalysis.SetUpSampler();
+        var mapInit = typeof(BestFitAnalyses.CompetingRiskAnalysis).GetMethod(
+            "ConfigureMapInitializationAsync",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        ((Task)mapInit.Invoke(analysis, new object[] { analysis.BayesianAnalysis.Sampler!, CancellationToken.None })!).GetAwaiter().GetResult();
         analysis.BayesianAnalysis.RunAsync(null, false, false).GetAwaiter().GetResult();
         if (analysis.BayesianAnalysis.IsEstimated)
             analysis.CreateFrequencyAnalysisResultsAsync().GetAwaiter().GetResult();

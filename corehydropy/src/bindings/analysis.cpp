@@ -377,7 +377,12 @@ void register_analysis(py::module_& m) {
             std::vector<double> exceedance, point_estimates, lower_ci, upper_ci, beta1, nu,
                 quantile_variance;
             double conf = kNaN;
-            auto ci = analysis.compute_cohn_style_confidence_intervals();
+            // BestFit v2.0.1 restricts Cohn CIs to exact-only LP3 fits; leave empty when unsupported.
+            std::optional<analyses::CohnConfidenceIntervalResult> ci;
+            try {
+                ci = analysis.compute_cohn_style_confidence_intervals();
+            } catch (const std::logic_error&) {
+            }
             if (ci.has_value()) {
                 exceedance = ci->exceedance_probabilities;
                 point_estimates = ci->point_estimates;
@@ -394,12 +399,15 @@ void register_analysis(py::module_& m) {
             if (analysis.gmm() != nullptr && analysis.gmm()->is_estimated()) {
                 parameters = analysis.gmm()->best_parameter_set().values;
                 int p = static_cast<int>(parameters.size());
-                auto cov = analysis.gmm()->get_covariance_matrix();
-                covariance.resize(static_cast<std::size_t>(p));
-                for (int i = 0; i < p; ++i) {
-                    covariance[static_cast<std::size_t>(i)].resize(static_cast<std::size_t>(p));
-                    for (int j = 0; j < p; ++j)
-                        covariance[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] = cov(i, j);
+                corehydro::numerics::math::linalg::Matrix cov(std::max(1, p));
+                if (analysis.gmm()->try_get_covariance(parameters, true, cov)) {
+                    covariance.resize(static_cast<std::size_t>(p));
+                    for (int i = 0; i < p; ++i) {
+                        covariance[static_cast<std::size_t>(i)].resize(static_cast<std::size_t>(p));
+                        for (int j = 0; j < p; ++j)
+                            covariance[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] =
+                                cov(i, j);
+                    }
                 }
             }
 
@@ -433,6 +441,8 @@ void register_analysis(py::module_& m) {
             bootstrap["has_results"] = boot != nullptr;
             bootstrap["total_replicates"] = boot != nullptr ? boot->total_replicates() : 0;
             bootstrap["attempted_replicates"] = boot != nullptr ? boot->attempted_replicates() : 0;
+            bootstrap["attempted_realizations"] =
+                boot != nullptr ? boot->attempted_realizations() : 0;
             bootstrap["failed_replicates"] = boot != nullptr ? boot->failed_replicates() : 0;
             bootstrap["valid_replicates"] = boot != nullptr ? boot->valid_replicates() : 0;
             bootstrap["retained_replicates"] = boot != nullptr ? boot->retained_replicates() : 0;
@@ -440,6 +450,8 @@ void register_analysis(py::module_& m) {
             bootstrap["total_retries"] = boot != nullptr ? boot->total_retries() : 0;
             bootstrap["average_retries"] = boot != nullptr ? boot->average_retries() : kNaN;
             bootstrap["pivot_rejections"] = boot != nullptr ? boot->pivot_rejections() : 0;
+            bootstrap["bound_repairs"] = boot != nullptr ? boot->bound_repairs() : 0;
+            bootstrap["bound_repair_rate"] = boot != nullptr ? boot->bound_repair_rate() : kNaN;
             bootstrap["mahalanobis_rejections"] =
                 boot != nullptr ? boot->mahalanobis_rejections() : 0;
             bootstrap["transform_failures"] = boot != nullptr ? boot->transform_failures() : 0;

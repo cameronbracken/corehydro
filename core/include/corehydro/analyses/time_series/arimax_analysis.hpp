@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/TimeSeries/ARIMAXAnalysis.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/TimeSeries/ARIMAXAnalysis.cs @ 0d478ef
 //
 // Bayesian MCMC estimation for an ARIMAX (ARIMA + eXogenous covariates) time-series model. A
 // sibling of ARAnalysis (see ar_analysis.hpp for the shared architecture + deviation notes)
@@ -151,9 +151,12 @@ class ARIMAXAnalysis : public AnalysisBase {
         int forecast_steps_for_predict =
             (data_length - arimax_->training_time_steps()) + forecasting_time_steps_;
         int n = data_length + forecasting_time_steps_;
+        // Predict rejects negative forecast_steps (v2.0.1); clamp to 0 and trim to leading n.
+        int clamped_forecast_steps = std::max(0, forecast_steps_for_predict);
 
         UncertaintyAnalysisResults uar;
-        uar.mode_curve = arimax_->predict_components(map_values, forecast_steps_for_predict).y;
+        uar.mode_curve = leading(
+            arimax_->predict_components(map_values, clamped_forecast_steps).y, n);
         uar.mean_curve.assign(static_cast<std::size_t>(n), 0.0);
         uar.confidence_intervals.assign(static_cast<std::size_t>(n), {0.0, 0.0});
 
@@ -165,9 +168,13 @@ class ARIMAXAnalysis : public AnalysisBase {
 
         std::vector<std::vector<double>> series(static_cast<std::size_t>(realz));
         for (int idx = 0; idx < realz; ++idx) {
-            series[static_cast<std::size_t>(idx)] = arimax_->predict_components(
-                posterior[static_cast<std::size_t>(idx)].values, forecast_steps_for_predict,
-                seeds[static_cast<std::size_t>(idx)]).y;
+            series[static_cast<std::size_t>(idx)] = leading(
+                arimax_
+                    ->predict_components(posterior[static_cast<std::size_t>(idx)].values,
+                                         clamped_forecast_steps,
+                                         seeds[static_cast<std::size_t>(idx)])
+                    .y,
+                n);
         }
 
         for (int t = 0; t < n; ++t) {
@@ -202,8 +209,10 @@ class ARIMAXAnalysis : public AnalysisBase {
         int data_length = arimax_->time_series().count();
         int training = arimax_->training_time_steps();
         int forecast_steps_for_predict = (data_length - training) + forecasting_time_steps_;
-        analysis_results_->mode_curve =
-            arimax_->predict_components(parameters, forecast_steps_for_predict).y;
+        int n = data_length + forecasting_time_steps_;
+        // Predict rejects negative forecast_steps (v2.0.1); clamp to 0 and keep the leading n.
+        analysis_results_->mode_curve = leading(
+            arimax_->predict_components(parameters, std::max(0, forecast_steps_for_predict)).y, n);
 
         // In-sample RMSE over the TRAINING window (C# Subset(0, TrainingTimeSteps-1)).
         std::vector<double> all_true = arimax_->time_series().values_to_array();
@@ -215,8 +224,10 @@ class ARIMAXAnalysis : public AnalysisBase {
                                          analysis_results_->mode_curve.begin() + take);
         double rmse = GoodnessOfFit::rmse(true_values, model_values);
 
+        // AIC/BIC use the data likelihood at MAP and are comparable with MLE criteria only when
+        // all active priors are flat (C# 531-536).
         std::vector<double> map_values = results.map.values;
-        double map_log_lh = arimax_->log_likelihood(map_values);
+        double map_log_lh = arimax_->data_log_likelihood(map_values);
         analysis_results_->aic = GoodnessOfFit::aic(arimax_->number_of_parameters(), map_log_lh);
         analysis_results_->bic =
             GoodnessOfFit::bic(training, arimax_->number_of_parameters(), map_log_lh);
@@ -283,6 +294,12 @@ class ARIMAXAnalysis : public AnalysisBase {
     }
 
    private:
+    static std::vector<double> leading(std::vector<double> values, int count) {
+        std::size_t keep = static_cast<std::size_t>(std::max(0, count));
+        if (values.size() > keep) values.resize(keep);
+        return values;
+    }
+
     static std::unique_ptr<ARIMAX> require_non_null(std::unique_ptr<ARIMAX> model) {
         if (model == nullptr) {
             throw std::invalid_argument("armax");  // C# ArgumentNullException

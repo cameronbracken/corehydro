@@ -22,6 +22,7 @@
 //   - XYOrdinatesChange_EstimatedAnalysis_PreservesMcmcResults : requires the SetCustomMCMCResults
 //     injection + numeric reprocess; the numeric path lands with the X12 emitter. The
 //     preserve-on-fresh (no-clear) invariant is asserted here.
+#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -30,6 +31,7 @@
 #include "corehydro/models/bivariate_distribution/bivariate_distribution.hpp"
 #include "corehydro/models/data_frame/data_frame.hpp"
 #include "corehydro/models/univariate_distribution/univariate_distribution_model.hpp"
+#include "corehydro/numerics/data/goodness_of_fit.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
 #include "corehydro/numerics/distributions/copulas/base/copula_type.hpp"
 #include "corehydro/numerics/distributions/copulas/clayton_copula.hpp"
@@ -38,14 +40,18 @@
 #include "corehydro/numerics/distributions/copulas/normal_copula.hpp"
 #include "corehydro/numerics/distributions/gumbel.hpp"
 #include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
+#include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
 #include "check.hpp"
 
 using corehydro::analyses::BivariateAnalysis;
 using corehydro::estimation::BayesianAnalysis;
+using corehydro::estimation::PointEstimateType;
 using corehydro::models::BivariateDistribution;
 using corehydro::models::DataFrame;
 using corehydro::models::ExactSeries;
 using corehydro::models::UnivariateDistributionModel;
+using corehydro::numerics::data::GoodnessOfFit;
 using corehydro::numerics::distributions::Gumbel;
 using corehydro::numerics::distributions::Normal;
 using corehydro::numerics::distributions::UnivariateDistributionType;
@@ -54,6 +60,8 @@ using corehydro::numerics::distributions::copulas::CopulaType;
 using corehydro::numerics::distributions::copulas::FrankCopula;
 using corehydro::numerics::distributions::copulas::GumbelCopula;
 using corehydro::numerics::distributions::copulas::NormalCopula;
+using corehydro::numerics::math::optimization::ParameterSet;
+using corehydro::numerics::sampling::mcmc::MCMCResults;
 
 namespace {
 
@@ -241,6 +249,94 @@ void test_different_marginal_types() {
     CHECK_TRUE(f.analysis->validate().is_valid);
 }
 
+// ---- v2.0.1: RunAsync_WhenValidationFails_ThrowsInvalidOperationException ----
+void test_run_invalid_model_throws() {
+    BivariateAnalysis analysis(std::make_unique<BivariateDistribution>());
+    CHECK_THROWS(analysis.run());
+}
+
+// Counting probe mirroring C# AnalysisInformationCriteriaRoutingTests.CountingBivariateDistribution.
+class CountingBivariateDistribution : public BivariateDistribution {
+   public:
+    CountingBivariateDistribution(UnivariateDistributionModel& mx, UnivariateDistributionModel& my,
+                                  double fixed_data_ll)
+        : BivariateDistribution(mx, my, CopulaType::Normal), fixed_data_ll_(fixed_data_ll) {}
+
+    mutable int data_calls = 0;
+    mutable int prior_calls = 0;
+    mutable int posterior_calls = 0;
+    mutable std::vector<double> last_data_params;
+
+    double data_log_likelihood(std::vector<double>& parameters) const override {
+        ++data_calls;
+        last_data_params = parameters;
+        return fixed_data_ll_;
+    }
+    double prior_log_likelihood(std::vector<double>& /*parameters*/) const override {
+        ++prior_calls;
+        return 7.0;
+    }
+    double log_likelihood(std::vector<double>& /*parameters*/) const override {
+        ++posterior_calls;
+        return fixed_data_ll_ + 7.0;
+    }
+
+   private:
+    double fixed_data_ll_;
+};
+
+// ---- v2.0.1: AIC/BIC at MAP evaluate data_log_likelihood (excluding prior) ----
+// Mirrors C# AnalysisInformationCriteriaRoutingTests.BivariateCriteria_UseOneDataLikelihoodCallAtMap.
+void test_information_criteria_route_to_data_log_likelihood() {
+    constexpr double kDataLl = -8.25;
+    std::vector<double> map_values = {0.6};
+
+    DataFrame df_x;
+    df_x.set_exact_series(ExactSeries({9.0, 11.0, 10.0, 12.0, 8.0, 10.0}));
+    df_x.calculate_plotting_positions();
+    DataFrame df_y;
+    df_y.set_exact_series(ExactSeries({20.0, 24.0, 21.0, 26.0, 18.0, 22.0}));
+    df_y.calculate_plotting_positions();
+
+    UnivariateDistributionModel mx(std::move(df_x), UnivariateDistributionType::Normal);
+    UnivariateDistributionModel my(std::move(df_y), UnivariateDistributionType::Normal);
+    mx.set_parameter_values({10.0, 1.5});
+    my.set_parameter_values({21.8, 2.8});
+
+    auto probe = std::make_unique<CountingBivariateDistribution>(mx, my, kDataLl);
+    probe->parameters()[0].set_prior_distribution(std::make_unique<Normal>(0.5, 0.1));
+    CountingBivariateDistribution* probe_raw = probe.get();
+
+    BivariateAnalysis analysis(std::move(probe));
+    analysis.bayesian_analysis().set_point_estimator(PointEstimateType::PosteriorMean);
+    analysis.bayesian_analysis().set_output_length(6);
+
+    std::vector<ParameterSet> draws = {
+        ParameterSet({0.50}, -16.0), ParameterSet({0.55}, -15.0),
+        ParameterSet({0.58}, -14.5), ParameterSet({0.62}, -14.5),
+        ParameterSet({0.65}, -14.0), ParameterSet({0.70}, -16.0),
+    };
+    analysis.bayesian_analysis().set_custom_mcmc_results(
+        MCMCResults(ParameterSet(map_values, kDataLl + 7.0), draws, /*alpha=*/0.1),
+        /*skip_information_criteria=*/true);
+
+    analysis.create_frequency_analysis_results();
+
+    CHECK_EQ(probe_raw->data_calls, 1);
+    CHECK_EQ(probe_raw->prior_calls, 0);
+    CHECK_EQ(probe_raw->posterior_calls, 0);
+    CHECK_EQ(probe_raw->last_data_params.size(), map_values.size());
+    CHECK_NEAR(probe_raw->last_data_params[0], map_values[0], 1e-12);
+
+    const auto* res = analysis.analysis_results();
+    CHECK_TRUE(res != nullptr);
+    int k = probe_raw->copula().number_of_copula_parameters();
+    int matched = static_cast<int>(mx.data_frame().exact_series().count());
+    CHECK_NEAR(res->aic, -2.0 * kDataLl + 2.0 * k, 1e-12);
+    CHECK_NEAR(res->bic, -2.0 * kDataLl + k * std::log(static_cast<double>(matched)), 1e-12);
+    CHECK_TRUE(std::fabs(res->aic - GoodnessOfFit::aic(k, kDataLl + 7.0)) > 1.0);
+}
+
 }  // namespace
 
 int main() {
@@ -258,6 +354,8 @@ int main() {
     test_xy_ordinates_change_fresh();
     test_clear_frequency_results_safe_on_fresh();
     test_different_marginal_types();
+    test_run_invalid_model_throws();
+    test_information_criteria_route_to_data_log_likelihood();
 
     return chtest::summary("bivariate_analysis");
 }

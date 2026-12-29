@@ -109,7 +109,7 @@ test_that("MGBT censoring flags the low floods and matches an explicit threshold
 test_that("a threshold censoring more than half the record is rejected", {
   expect_error(
     analysis_data_summary(analysis_data(peaks, low_outlier_threshold = 20000)),
-    "50 percent"
+    "50%"
   )
 })
 

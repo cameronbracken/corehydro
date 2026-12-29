@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/CompositeAnalysis.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/CompositeAnalysis.cs @ 0d478ef
 //
 // Composite univariate analysis: combines several already-fitted child IUnivariateAnalysis into a
 // single composite frequency curve via CompetingRisks, Mixture, or Model-Averaging. The composite
@@ -51,17 +51,27 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <limits>
+#include <locale>
 #include <memory>
 #include <optional>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "corehydro/analyses/support/analysis_base.hpp"
 #include "corehydro/analyses/support/i_univariate_analysis.hpp"
+#include "corehydro/analyses/support/posterior_index_resampler.hpp"
 #include "corehydro/analyses/support/weighted_univariate_analysis.hpp"
 #include "corehydro/analyses/univariate/bulletin17c_analysis.hpp"
+#include "corehydro/analyses/univariate/competing_risk_analysis.hpp"
+#include "corehydro/analyses/univariate/mixture_analysis.hpp"
+#include "corehydro/analyses/univariate/point_process_analysis.hpp"
+#include "corehydro/analyses/univariate/univariate_analysis.hpp"
 #include "corehydro/estimation/bayesian_analysis.hpp"
+#include "corehydro/models/support/correlation_matrix_utilities.hpp"
 #include "corehydro/models/support/validation_result.hpp"
 #include "corehydro/models/univariate_distribution/univariate_distribution_model.hpp"
 #include "corehydro/numerics/data/goodness_of_fit.hpp"
@@ -72,6 +82,7 @@
 #include "corehydro/numerics/distributions/competing_risks.hpp"
 #include "corehydro/numerics/distributions/mixture.hpp"
 #include "corehydro/numerics/distributions/uncertainty_analysis/uncertainty_analysis_results.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::analyses {
 
@@ -92,6 +103,7 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
     using DependencyType = corehydro::numerics::data::probability::DependencyType;
     using PointEstimateType = corehydro::estimation::PointEstimateType;
     using Transform = corehydro::numerics::data::Transform;
+    using Matrix2D = corehydro::models::correlation_matrix_utilities::Matrix2D;
 
     // C# parameterless ctor (C# 119): empty children, default ordinates, a settings-holder
     // BayesianAnalysis over the placeholder model (deviation 2).
@@ -148,6 +160,27 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         }
     }
 
+    // C# `CorrelationMatrix` (C# 353): correlation matrix used when Dependency ==
+    // CorrelationMatrix. Both getter and setter make defensive copies and the setter validates
+    // structure/symmetry/unit-diagonal/positive-definiteness via CorrelationMatrixUtilities.
+    std::optional<Matrix2D> correlation_matrix() const {
+        return corehydro::models::correlation_matrix_utilities::clone(correlation_matrix_);
+    }
+    void set_correlation_matrix(const std::optional<Matrix2D>& value) {
+        if (value.has_value()) {
+            std::string error;
+            if (!corehydro::models::correlation_matrix_utilities::try_validate(
+                    value, std::nullopt, true, error)) {
+                throw std::invalid_argument(error);
+            }
+        }
+        if (corehydro::models::correlation_matrix_utilities::are_equal(correlation_matrix_, value))
+            return;
+
+        correlation_matrix_ = corehydro::models::correlation_matrix_utilities::clone(value);
+        clear_results();
+    }
+
     // C# `IsMaximum` (C# 336): whether the distributions compete to be the maximum or minimum.
     bool is_maximum() const { return is_maximum_; }
     void set_is_maximum(bool value) {
@@ -184,9 +217,9 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         set_is_estimated(false);
     }
 
-    // C# `EstimateModelWeights` (C# 566): only runs for ModelAverage. Equal -> 1/N; else gather the
-    // GoF scalar over ONLY the successfully-fit children (all others default to weight 0), feed
-    // RMSE -> rmse_weights / everything else -> aic_weights, then normalize to sum 1.
+    // C# `EstimateModelWeights` (C# 703): only runs for ModelAverage. Equal -> 1/N; else classify
+    // fitted children with valid criteria (invalid/unavailable get weight 0), split weight equally
+    // among exact-zero RMSE children when present, otherwise apply RMSE/AIC weights and normalize.
     void estimate_model_weights() {
         if (composite_distribution_type_ != CompositeType::ModelAverage || analyses_.empty()) return;
 
@@ -198,54 +231,38 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
                 sum += w;
             }
         } else {
-            // Only successfully-fit children contribute; passing default-zero entries for unfit
-            // children to aic_weights would assign them the BEST weight (0 is the min) and
-            // contaminate the composite (C# 591-605).
             std::vector<std::size_t> valid_indices;
-            for (std::size_t i = 0; i < analyses_.size(); ++i) {
-                IUnivariateAnalysis* ua = analyses_[i].univariate_analysis();
-                if (ua != nullptr && ua->analysis_results() != nullptr && ua->is_estimated())
-                    valid_indices.push_back(i);
-            }
+            std::vector<std::size_t> invalid_indices;
+            classify_criterion_indices(valid_indices, invalid_indices);
 
-            // Default every weight to 0; only valid sub-analyses contribute.
+            // Invalid and unavailable child criteria never contribute.
             for (auto& wua : analyses_) wua.set_weight(0.0);
 
-            if (valid_indices.empty()) return;  // sum stays 0; the normalization branch is a no-op
+            if (valid_indices.empty()) return;
 
-            std::vector<double> gof_valid(valid_indices.size());
+            std::vector<double> valid_criteria(valid_indices.size());
             for (std::size_t j = 0; j < valid_indices.size(); ++j) {
-                IUnivariateAnalysis* ua = analyses_[valid_indices[j]].univariate_analysis();
-                double g;
-                switch (model_average_method_) {
-                    case AverageMethod::AIC:
-                        g = ua->analysis_results()->aic;
-                        break;
-                    case AverageMethod::BIC:
-                        g = ua->analysis_results()->bic;
-                        break;
-                    case AverageMethod::DIC:
-                        g = ua->bayesian_analysis().dic();
-                        break;
-                    case AverageMethod::WAIC:
-                        g = ua->bayesian_analysis().waic();
-                        break;
-                    case AverageMethod::LOOIC:
-                        g = ua->bayesian_analysis().looic();
-                        break;
-                    case AverageMethod::RMSE:
-                        g = ua->analysis_results()->rmse;
-                        break;
-                    default:
-                        g = 0.0;
-                        break;
-                }
-                gof_valid[j] = g;
+                valid_criteria[j] = get_criterion_value(valid_indices[j]);
             }
 
-            std::vector<double> valid_weights = model_average_method_ == AverageMethod::RMSE
-                                                    ? GoodnessOfFit::rmse_weights(gof_valid)
-                                                    : GoodnessOfFit::aic_weights(gof_valid);
+            std::vector<double> valid_weights;
+            int zero_count = 0;
+            if (model_average_method_ == AverageMethod::RMSE) {
+                for (double value : valid_criteria) {
+                    if (value == 0.0) ++zero_count;
+                }
+            }
+            if (model_average_method_ == AverageMethod::RMSE && zero_count > 0) {
+                valid_weights.assign(valid_criteria.size(), 0.0);
+                double w_zero = 1.0 / static_cast<double>(zero_count);
+                for (std::size_t j = 0; j < valid_criteria.size(); ++j) {
+                    if (valid_criteria[j] == 0.0) valid_weights[j] = w_zero;
+                }
+            } else {
+                valid_weights = model_average_method_ == AverageMethod::RMSE
+                                    ? GoodnessOfFit::rmse_weights(valid_criteria)
+                                    : GoodnessOfFit::aic_weights(valid_criteria);
+            }
 
             for (std::size_t j = 0; j < valid_indices.size(); ++j) {
                 analyses_[valid_indices[j]].set_weight(valid_weights[j]);
@@ -253,8 +270,8 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
             }
         }
 
-        // Normalize proportionally so the weights sum to 1 (C# 638-646).
-        if (!analyses_.empty() && std::fabs(sum - 1.0) > 1e-10 && sum > 0.0) {
+        // Normalize proportionally so the weights sum to 1 (C# 760-764).
+        if (std::fabs(sum - 1.0) > 1e-10 && sum > 0.0) {
             for (auto& wua : analyses_) wua.set_weight(wua.weight() / sum);
         }
     }
@@ -298,25 +315,30 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         composite_samples_.clear();
         if (analyses_.empty()) return;
 
-        // Minimum number of realisations across children (C# 752).
-        int realz = std::numeric_limits<int>::max();
-        for (const auto& wua : analyses_) {
-            IUnivariateAnalysis* ua = wua.univariate_analysis();
-            int ol = 0;
+        // Independently randomize the retained posterior index selected from each
+        // separately fitted child using actual retained output counts (C# 874-885).
+        std::vector<int> source_output_counts(analyses_.size(), 0);
+        for (std::size_t i = 0; i < analyses_.size(); ++i) {
+            IUnivariateAnalysis* ua = analyses_[i].univariate_analysis();
+            int count = 0;
             if (ua != nullptr) {
-                ol = ua->bayesian_analysis().output_length();
                 if (const auto& res = ua->bayesian_analysis().results(); res.has_value()) {
-                    ol = std::min(ol, static_cast<int>(res->output.size()));
+                    count = static_cast<int>(res->output.size());
                 }
             }
-            realz = std::min(realz, ol);
+            source_output_counts[i] = count;
+            if (count <= 0) return;
         }
-        if (realz <= 0) return;
+
+        std::vector<std::vector<int>> random_indexes =
+            PosteriorIndexResampler::create_random_indexes(source_output_counts,
+                                                           bayesian_analysis_.prng_seed());
+        int realz = static_cast<int>(random_indexes[0].size());
 
         composite_samples_.resize(static_cast<std::size_t>(realz));
 
         if (composite_distribution_type_ == CompositeType::CompetingRisks) {
-            // Mode (point estimate) over the child point-estimate distributions (C# 773-787).
+            // Mode (point estimate) over the child point-estimate distributions (C# 902-916).
             std::vector<UnivariateDistributionBase*> mode_dists;
             mode_dists.reserve(analyses_.size());
             for (auto& wua : analyses_) {
@@ -327,16 +349,18 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
             }
             composite_mode_ = make_competing_risks(mode_dists);
 
-            // Uncertainty samples (C# 791-824; Parallel.For -> serial).
+            // Uncertainty samples (C# 919-951; Parallel.For -> serial).
             for (int idx = 0; idx < realz; ++idx) {
                 std::vector<UnivariateDistributionBase*> u_dists;
                 u_dists.reserve(analyses_.size());
-                for (auto& wua : analyses_)
-                    u_dists.push_back(wua.univariate_analysis()->get_distribution(idx));
+                for (std::size_t i = 0; i < analyses_.size(); ++i) {
+                    u_dists.push_back(analyses_[i].univariate_analysis()->get_distribution(
+                        random_indexes[i][static_cast<std::size_t>(idx)]));
+                }
                 composite_samples_[static_cast<std::size_t>(idx)] = make_competing_risks(u_dists);
             }
         } else {  // Mixture or ModelAverage
-            // Mode (point estimate) as a weighted Mixture over the child point estimates (C# 828-849).
+            // Mode (point estimate) as a weighted Mixture over the child point estimates (C# 956-979).
             double sum = 0.0;
             std::vector<double> weights;
             std::vector<UnivariateDistributionBase*> mode_dists;
@@ -352,12 +376,14 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
             }
             composite_mode_ = make_mixture(weights, mode_dists, sum);
 
-            // Uncertainty samples (C# 853-878; Parallel.For -> serial).
+            // Uncertainty samples (C# 982-1009; Parallel.For -> serial).
             for (int idx = 0; idx < realz; ++idx) {
                 std::vector<UnivariateDistributionBase*> u_dists;
                 u_dists.reserve(analyses_.size());
-                for (auto& wua : analyses_)
-                    u_dists.push_back(wua.univariate_analysis()->get_distribution(idx));
+                for (std::size_t i = 0; i < analyses_.size(); ++i) {
+                    u_dists.push_back(analyses_[i].univariate_analysis()->get_distribution(
+                        random_indexes[i][static_cast<std::size_t>(idx)]));
+                }
                 composite_samples_[static_cast<std::size_t>(idx)] =
                     make_mixture(weights, u_dists, sum);
             }
@@ -465,28 +491,46 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
                     "Error: The sum of the weights is greater than 1.");
             }
 
-            // B17C is fit by GMM, not MCMC, so it has no DIC/WAIC/LOO-CV; reject ModelAverage
-            // weighted by any of those when a child is a Bulletin17CAnalysis (C# 1048-1060).
+            // Invalid criteria are excluded with a named warning when at least one
+            // usable child remains. If every fitted child criterion is invalid, the
+            // composite cannot define an average and validation fails (C# 1175-1204).
             if (composite_distribution_type_ == CompositeType::ModelAverage &&
-                (model_average_method_ == AverageMethod::DIC ||
-                 model_average_method_ == AverageMethod::WAIC ||
-                 model_average_method_ == AverageMethod::LOOIC)) {
-                bool any_b17c = false;
-                for (const auto& wua : analyses_) {
-                    if (dynamic_cast<Bulletin17CAnalysis*>(wua.univariate_analysis()) != nullptr) {
-                        any_b17c = true;
-                        break;
+                model_average_method_ != AverageMethod::Equal) {
+                std::vector<std::size_t> valid_indices;
+                std::vector<std::size_t> invalid_indices;
+                classify_criterion_indices(valid_indices, invalid_indices);
+                bool no_valid_criterion = !invalid_indices.empty() && valid_indices.empty();
+
+                for (std::size_t index : invalid_indices) {
+                    double criterion = get_criterion_value(index);
+                    std::string label = get_child_diagnostic_label(index);
+                    std::string method_str = average_method_name(model_average_method_);
+                    std::string value_str = format_criterion(criterion);
+                    if (no_valid_criterion) {
+                        result.is_valid = false;
+                        result.validation_messages.push_back(
+                            "Error: " + label + " has invalid " + method_str + " value '" +
+                            value_str + "' and must be re-estimated or removed.");
+                    } else {
+                        result.validation_messages.push_back(
+                            "Warning: " + label + " has invalid " + method_str + " value '" +
+                            value_str +
+                            "', was assigned zero weight, and must be re-estimated or removed to "
+                            "be included in the average.");
                     }
                 }
-                if (any_b17c) {
-                    result.is_valid = false;
-                    result.validation_messages.push_back(
-                        "Error: Model Averaging with the selected criterion is not supported when "
-                        "any child is a Bulletin17CAnalysis. B17C uses Generalized Method of Moments "
-                        "rather than an MCMC chain, so DIC, WAIC, and LOO-CV are not defined for it. "
-                        "Choose AIC, BIC, RMSE, or Equal weighting instead.");
-                }
             }
+        }
+
+        std::optional<int> expected_matrix_dimension;
+        if (!analyses_.empty()) expected_matrix_dimension = static_cast<int>(analyses_.size());
+        bool matrix_required = composite_distribution_type_ == CompositeType::CompetingRisks &&
+                               dependency_ == DependencyType::CorrelationMatrix;
+        std::string matrix_error;
+        if (!corehydro::models::correlation_matrix_utilities::try_validate(
+                correlation_matrix_, expected_matrix_dimension, matrix_required, matrix_error)) {
+            result.is_valid = false;
+            result.validation_messages.push_back("Error: " + matrix_error);
         }
 
         if (probability_ordinates_.count() == 0) {
@@ -510,10 +554,125 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
             }
         }
 
+        if (bayesian_analysis_.prng_seed() < 0) {
+            result.is_valid = false;
+            result.validation_messages.push_back(
+                "Error: The posterior-resampling PRNG seed must be nonnegative.");
+        }
+
         return result;
     }
 
    private:
+    static std::string average_method_name(AverageMethod method) {
+        switch (method) {
+            case AverageMethod::AIC:
+                return "AIC";
+            case AverageMethod::BIC:
+                return "BIC";
+            case AverageMethod::DIC:
+                return "DIC";
+            case AverageMethod::WAIC:
+                return "WAIC";
+            case AverageMethod::LOOIC:
+                return "LOOIC";
+            case AverageMethod::Equal:
+                return "Equal";
+            case AverageMethod::RMSE:
+                return "RMSE";
+        }
+        return "Unknown";
+    }
+
+    static std::string format_criterion(double value) {
+        if (std::isnan(value)) return "NaN";
+        if (std::isinf(value)) return value > 0.0 ? "Infinity" : "-Infinity";
+        std::ostringstream oss;
+        oss.imbue(std::locale::classic());
+        oss << std::setprecision(17) << value;
+        return oss.str();
+    }
+
+    // C# `GetCriterionValue(int)` (C# 627-652).
+    double get_criterion_value(std::size_t index) const {
+        IUnivariateAnalysis* analysis = analyses_[index].univariate_analysis();
+        if (analysis == nullptr) return std::numeric_limits<double>::quiet_NaN();
+
+        if (dynamic_cast<const Bulletin17CAnalysis*>(analysis) != nullptr &&
+            (model_average_method_ == AverageMethod::DIC ||
+             model_average_method_ == AverageMethod::WAIC ||
+             model_average_method_ == AverageMethod::LOOIC)) {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
+
+        switch (model_average_method_) {
+            case AverageMethod::AIC:
+                return analysis->analysis_results() != nullptr
+                           ? analysis->analysis_results()->aic
+                           : std::numeric_limits<double>::quiet_NaN();
+            case AverageMethod::BIC:
+                return analysis->analysis_results() != nullptr
+                           ? analysis->analysis_results()->bic
+                           : std::numeric_limits<double>::quiet_NaN();
+            case AverageMethod::DIC:
+                return analysis->bayesian_analysis().dic();
+            case AverageMethod::WAIC:
+                return analysis->bayesian_analysis().waic();
+            case AverageMethod::LOOIC:
+                return analysis->bayesian_analysis().looic();
+            case AverageMethod::RMSE:
+                return analysis->analysis_results() != nullptr
+                           ? analysis->analysis_results()->rmse
+                           : std::numeric_limits<double>::quiet_NaN();
+            default:
+                return std::numeric_limits<double>::quiet_NaN();
+        }
+    }
+
+    // C# `IsCriterionValid(double)` (C# 659-662).
+    bool is_criterion_valid(double value) const {
+        return corehydro::numerics::is_finite(value) &&
+               (model_average_method_ != AverageMethod::RMSE || value >= 0.0);
+    }
+
+    // C# `ClassifyCriterionIndices` (C# 669-681).
+    void classify_criterion_indices(std::vector<std::size_t>& valid_indices,
+                                    std::vector<std::size_t>& invalid_indices) const {
+        for (std::size_t index = 0; index < analyses_.size(); ++index) {
+            const IUnivariateAnalysis* analysis = analyses_[index].univariate_analysis();
+            if (analysis == nullptr || !analysis->is_estimated()) continue;
+
+            if (is_criterion_valid(get_criterion_value(index)))
+                valid_indices.push_back(index);
+            else
+                invalid_indices.push_back(index);
+        }
+    }
+
+    // C# `GetChildDiagnosticLabel(int)` (C# 688-692).
+    std::string get_child_diagnostic_label(std::size_t index) const {
+        const IUnivariateAnalysis* analysis = analyses_[index].univariate_analysis();
+        std::string type_name = "unresolved analysis";
+        if (analysis != nullptr) {
+            if (dynamic_cast<const Bulletin17CAnalysis*>(analysis) != nullptr) {
+                type_name = "Bulletin17CAnalysis";
+            } else if (dynamic_cast<const UnivariateAnalysis*>(analysis) != nullptr) {
+                type_name = "UnivariateAnalysis";
+            } else if (dynamic_cast<const PointProcessAnalysis*>(analysis) != nullptr) {
+                type_name = "PointProcessAnalysis";
+            } else if (dynamic_cast<const CompetingRiskAnalysis*>(analysis) != nullptr) {
+                type_name = "CompetingRiskAnalysis";
+            } else if (dynamic_cast<const MixtureAnalysis*>(analysis) != nullptr) {
+                type_name = "MixtureAnalysis";
+            } else if (dynamic_cast<const CompositeAnalysis*>(analysis) != nullptr) {
+                type_name = "CompositeAnalysis";
+            } else {
+                type_name = "IUnivariateAnalysis";
+            }
+        }
+        return "Sub-analysis " + std::to_string(index + 1) + " (" + type_name + ")";
+    }
+
     // C# `GetChildPointEstimateDistribution` (C# 981): the child point-estimate distribution for the
     // estimator, or null when the child is unavailable / not Bayesian-estimated.
     static UnivariateDistributionBase* get_child_point_estimate_distribution(
@@ -525,28 +684,31 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         return analysis->get_point_estimate_distribution(point_estimator);
     }
 
-    // Builds a CompetingRisks over cloned component pointers with the composite's mode settings and
-    // an empirical CDF (C# 780-787 / 812-819).
+    // Builds a CompetingRisks over cloned component pointers with the composite's mode settings,
+    // correlation matrix, XTransform = Transform::None, and empirical CDF.
     std::unique_ptr<UnivariateDistributionBase> make_competing_risks(
         const std::vector<UnivariateDistributionBase*>& dists) const {
         auto cr = std::make_unique<CompetingRisks>(dists);
         cr->minimum_of_random_variables = !is_maximum_;
         cr->set_dependency(dependency_);
-        cr->x_transform = Transform::Logarithmic;
+        if (correlation_matrix_.has_value()) {
+            cr->set_correlation_matrix(*correlation_matrix_);
+        }
+        cr->x_transform = Transform::None;
         cr->probability_transform = Transform::NormalZ;
         cr->create_empirical_cdf();
         return cr;
     }
 
-    // Builds a Mixture over cloned component pointers with zero-inflation when the weights sum to
-    // less than 1, and an empirical CDF (C# 839-849 / 863-873).
+    // Builds a Mixture over cloned component pointers with XTransform = Transform::None,
+    // zero-inflation when 1.0 - sum > 1e-10, and empirical CDF.
     std::unique_ptr<UnivariateDistributionBase> make_mixture(
         const std::vector<double>& weights, const std::vector<UnivariateDistributionBase*>& dists,
         double sum) const {
         auto mix = std::make_unique<Mixture>(weights, dists);
-        mix->x_transform = Transform::Logarithmic;
+        mix->x_transform = Transform::None;
         mix->probability_transform = Transform::NormalZ;
-        if (sum < 1.0) {
+        if (1.0 - sum > 1e-10) {
             mix->set_is_zero_inflated(true);
             mix->set_zero_weight(1.0 - sum);
         }
@@ -563,6 +725,7 @@ class CompositeAnalysis : public AnalysisBase, public IUnivariateAnalysis {
     CompositeType composite_distribution_type_ = CompositeType::CompetingRisks;
     AverageMethod model_average_method_ = AverageMethod::DIC;
     DependencyType dependency_ = DependencyType::Independent;
+    std::optional<Matrix2D> correlation_matrix_;
     bool is_maximum_ = true;
     ProbabilityOrdinates probability_ordinates_;
 

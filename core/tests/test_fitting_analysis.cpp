@@ -31,18 +31,26 @@
 #include <vector>
 
 #include "corehydro/analyses/distribution_fitting/fitting_analysis.hpp"
+#include "corehydro/analyses/support/goodness_of_fit_guards.hpp"
 #include "corehydro/models/data_frame/data_frame.hpp"
 #include "corehydro/models/data_frame/data_collections/exact_series.hpp"
 #include "corehydro/models/distribution_fitting/fitted_distribution.hpp"
+#include "corehydro/numerics/data/goodness_of_fit.hpp"
 #include "corehydro/numerics/data/probability_ordinates.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
+#include "corehydro/numerics/distributions/normal.hpp"
+#include "corehydro/numerics/distributions/uniform.hpp"
 #include "check.hpp"
 
 using corehydro::analyses::FittingAnalysis;
+using corehydro::analyses::GoodnessOfFitGuards;
 using corehydro::models::DataFrame;
 using corehydro::models::ExactSeries;
 using corehydro::models::FittedDistribution;
+using corehydro::numerics::data::GoodnessOfFit;
 using corehydro::numerics::data::ProbabilityOrdinates;
+using corehydro::numerics::distributions::Normal;
+using corehydro::numerics::distributions::Uniform;
 using UDT = corehydro::numerics::distributions::UnivariateDistributionType;
 
 namespace {
@@ -177,6 +185,84 @@ void test_validate_valid() {
     CHECK_TRUE(analysis->validate().is_valid);
 }
 
+// ---- v2.0.1: ComputeRmse routes through GoodnessOfFitGuards::rmse_or_nan ----
+// (C# FittingAnalysisTests.ComputeRmse_RoutesByResidualDegreesOfFreedom +
+//  GoodnessOfFitGuardsTests.)
+void test_compute_rmse_routes_by_residual_df() {
+    Uniform uniform(0.0, 1.0);
+    double undefined_rmse = FittingAnalysis::compute_rmse({0.25, 0.75}, {0.25, 0.75}, uniform);
+    CHECK_TRUE(std::isnan(undefined_rmse));
+
+    double exact_rmse =
+        FittingAnalysis::compute_rmse({0.25, 0.5, 0.75}, {0.25, 0.5, 0.75}, uniform);
+    CHECK_NEAR(exact_rmse, 0.0, 1e-12);
+
+    Normal normal(0.0, 1.0);
+    CHECK_EQ(normal.number_of_parameters(), 2);
+    CHECK_TRUE(std::isnan(GoodnessOfFitGuards::rmse_or_nan({10.0, 20.0}, {0.25, 0.75}, normal)));
+
+    double one_df =
+        FittingAnalysis::compute_rmse({-1.0, 0.0, 1.0}, {0.25, 0.5, 0.75}, normal);
+    CHECK_TRUE(std::isfinite(one_df));
+
+    std::vector<double> vals = {-2.0, -1.0, 0.0, 1.0, 2.0};
+    std::vector<double> probs = {0.1, 0.3, 0.5, 0.7, 0.9};
+    double expected = GoodnessOfFit::rmse(vals, probs, normal);
+    CHECK_NEAR(FittingAnalysis::compute_rmse(vals, probs, normal), expected, 1e-12);
+}
+
+// ---- v2.0.1: All-candidate failure does NOT set IsEstimated ----
+// (C# FittingAnalysisRegressionTests.RunAsync_AllCandidatesFail_ReportsFailure.)
+void test_run_all_candidates_fail_is_not_estimated() {
+    auto analysis = make_analysis({100.0});
+    analysis->run();
+
+    int succeeded_count = 0;
+    for (const auto& fd : analysis->fitted_distributions()) {
+        if (fd.fit_succeeded()) ++succeeded_count;
+    }
+    CHECK_EQ(succeeded_count, 0);
+    CHECK_TRUE(!analysis->is_estimated());
+}
+
+// ---- v2.0.1: Partial candidate success sets IsEstimated = true ----
+// (C# FittingAnalysisRegressionTests.RunAsync_PartialCandidateSuccess_ReportsSuccess.)
+void test_run_partial_candidate_success_is_estimated() {
+    auto analysis = make_analysis(
+        {-100.0, -50.0, -20.0, -10.0, -5.0, -2.0, -1.0, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0});
+    analysis->run();
+
+    int succeeded_count = 0;
+    for (const auto& fd : analysis->fitted_distributions()) {
+        if (fd.fit_succeeded()) ++succeeded_count;
+    }
+    CHECK_TRUE(succeeded_count > 0);
+    CHECK_TRUE(succeeded_count < static_cast<int>(analysis->fitted_distributions().size()));
+    CHECK_TRUE(analysis->is_estimated());
+}
+
+// ---- v2.0.1: n == k preserves finite AIC/BIC and NaN RMSE without throwing ----
+// With 2 positive observations, Weibull (k = 2, validate_sample min = 2) converges in MLE with
+// finite AIC/BIC while compute_rmse returns NaN via GoodnessOfFitGuards instead of throwing out
+// of GoodnessOfFit::rmse, leaving error_message empty and fit_succeeded false (and IsEstimated
+// false because no candidate has positive residual degrees of freedom).
+void test_run_two_observations_preserves_weibull_aic_bic_with_nan_rmse() {
+    auto analysis = make_analysis({10.0, 20.0});
+    analysis->run();
+
+    const FittedDistribution* weibull_fit = nullptr;
+    for (const auto& fd : analysis->fitted_distributions()) {
+        if (fd.distribution()->type() == UDT::Weibull) weibull_fit = &fd;
+    }
+    CHECK_TRUE(weibull_fit != nullptr);
+    CHECK_TRUE(!weibull_fit->fit_succeeded());
+    CHECK_TRUE(weibull_fit->error_message().empty());
+    CHECK_TRUE(std::isfinite(weibull_fit->aic()));
+    CHECK_TRUE(std::isfinite(weibull_fit->bic()));
+    CHECK_TRUE(std::isnan(weibull_fit->rmse()));
+    CHECK_TRUE(!analysis->is_estimated());
+}
+
 }  // namespace
 
 int main() {
@@ -188,6 +274,10 @@ int main() {
     test_probability_ordinates_change_is_noop();
     test_run_structural();
     test_validate_valid();
+    test_compute_rmse_routes_by_residual_df();
+    test_run_all_candidates_fail_is_not_estimated();
+    test_run_partial_candidate_success_is_estimated();
+    test_run_two_observations_preserves_weibull_aic_bic_with_nan_rmse();
 
     return chtest::summary("fitting_analysis");
 }

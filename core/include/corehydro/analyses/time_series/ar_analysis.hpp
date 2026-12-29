@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/TimeSeries/ARAnalysis.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/TimeSeries/ARAnalysis.cs @ 0d478ef
 //
 // Bayesian MCMC estimation for an AutoRegressive AR(p) time-series model. A thin orchestrator
 // (mechanical sibling of the Phase-8 UnivariateAnalysis and the D1 univariate-family analyses):
@@ -177,9 +177,12 @@ class ARAnalysis : public AnalysisBase {
         int forecast_steps_for_predict =
             (data_length - auto_regressive_->training_time_steps()) + forecasting_time_steps_;
         int n = data_length + forecasting_time_steps_;
+        // Predict rejects negative forecast_steps (v2.0.1); clamp to 0 and trim to leading n.
+        int clamped_forecast_steps = std::max(0, forecast_steps_for_predict);
 
         UncertaintyAnalysisResults uar;  // plain DTO (empty ctor)
-        uar.mode_curve = auto_regressive_->predict_components(map_values, forecast_steps_for_predict).y;
+        uar.mode_curve = leading(
+            auto_regressive_->predict_components(map_values, clamped_forecast_steps).y, n);
         uar.mean_curve.assign(static_cast<std::size_t>(n), 0.0);
         uar.confidence_intervals.assign(static_cast<std::size_t>(n), {0.0, 0.0});
 
@@ -193,9 +196,13 @@ class ARAnalysis : public AnalysisBase {
         // series[realz][n] (C# `new double[n, realz]`, column per realization; serial loop).
         std::vector<std::vector<double>> series(static_cast<std::size_t>(realz));
         for (int idx = 0; idx < realz; ++idx) {
-            series[static_cast<std::size_t>(idx)] = auto_regressive_->predict_components(
-                posterior[static_cast<std::size_t>(idx)].values, forecast_steps_for_predict,
-                seeds[static_cast<std::size_t>(idx)]).y;
+            series[static_cast<std::size_t>(idx)] = leading(
+                auto_regressive_
+                    ->predict_components(posterior[static_cast<std::size_t>(idx)].values,
+                                         clamped_forecast_steps,
+                                         seeds[static_cast<std::size_t>(idx)])
+                    .y,
+                n);
         }
 
         // Summary statistics per time step (deviation 3: [lower, upper] only).
@@ -232,10 +239,14 @@ class ARAnalysis : public AnalysisBase {
         int data_length = auto_regressive_->time_series().count();
         int forecast_steps_for_predict =
             (data_length - auto_regressive_->training_time_steps()) + forecasting_time_steps_;
-        analysis_results_->mode_curve =
-            auto_regressive_->predict_components(parameters, forecast_steps_for_predict).y;
+        int n = data_length + forecasting_time_steps_;
+        // Predict rejects negative forecast_steps (v2.0.1); clamp to 0 and keep the leading n.
+        analysis_results_->mode_curve = leading(
+            auto_regressive_->predict_components(parameters, std::max(0, forecast_steps_for_predict))
+                .y,
+            n);
 
-        // In-sample RMSE (observed vs predicted over the observed range; C# 467-469).
+        // In-sample RMSE (observed vs predicted over the observed range; C# 479-482).
         std::vector<double> true_values = auto_regressive_->time_series().values_to_array();
         std::vector<double> model_values(
             analysis_results_->mode_curve.begin(),
@@ -244,8 +255,10 @@ class ARAnalysis : public AnalysisBase {
                                                         analysis_results_->mode_curve.size()));
         double rmse = GoodnessOfFit::rmse(true_values, model_values);
 
-        std::vector<double> map_values = results.map.values;  // log_likelihood takes a mutable ref
-        double map_log_lh = auto_regressive_->log_likelihood(map_values);
+        // AIC/BIC use the data likelihood at MAP and are comparable with MLE criteria only when
+        // all active priors are flat (C# 484-489).
+        std::vector<double> map_values = results.map.values;
+        double map_log_lh = auto_regressive_->data_log_likelihood(map_values);
         analysis_results_->aic =
             GoodnessOfFit::aic(auto_regressive_->number_of_parameters(), map_log_lh);
         analysis_results_->bic =
@@ -292,6 +305,12 @@ class ARAnalysis : public AnalysisBase {
     }
 
    private:
+    static std::vector<double> leading(std::vector<double> values, int count) {
+        std::size_t keep = static_cast<std::size_t>(std::max(0, count));
+        if (values.size() > keep) values.resize(keep);
+        return values;
+    }
+
     static std::unique_ptr<AutoRegressive> require_non_null(std::unique_ptr<AutoRegressive> model) {
         if (model == nullptr) {
             throw std::invalid_argument("autoRegressive");  // C# ArgumentNullException

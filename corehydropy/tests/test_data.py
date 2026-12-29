@@ -119,7 +119,7 @@ def test_mgbt_censoring_flags_the_low_floods_and_matches_an_explicit_threshold()
 
 
 def test_a_threshold_censoring_more_than_half_the_record_is_rejected():
-    with pytest.raises(Exception, match="50 percent"):
+    with pytest.raises(Exception, match="50%"):
         ch.analysis_data_summary(ch.analysis_data(PEAKS, low_outlier_threshold=20000.0))
 
 

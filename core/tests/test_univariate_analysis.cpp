@@ -15,15 +15,28 @@
 
 #include "corehydro/analyses/univariate/univariate_analysis.hpp"
 #include "corehydro/estimation/bayesian_analysis.hpp"
+#include "corehydro/models/data_frame/data_collections/exact_series.hpp"
+#include "corehydro/models/data_frame/data_frame.hpp"
+#include "corehydro/models/data_frame/data_types/exact_data.hpp"
+#include "corehydro/models/trend_functions/support/trend_model_type.hpp"
 #include "corehydro/models/univariate_distribution/univariate_distribution_model.hpp"
+#include "corehydro/numerics/data/goodness_of_fit.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
+#include "corehydro/numerics/distributions/normal.hpp"
 #include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
 #include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
 #include "check.hpp"
 
 using corehydro::analyses::UnivariateAnalysis;
 using corehydro::estimation::BayesianAnalysis;
+using corehydro::estimation::PointEstimateType;
+using corehydro::models::DataFrame;
+using corehydro::models::ExactData;
+using corehydro::models::ExactSeries;
+using corehydro::models::trend_functions::TrendModelType;
 using corehydro::models::UnivariateDistributionModel;
+using corehydro::numerics::data::GoodnessOfFit;
+using corehydro::numerics::distributions::Normal;
 using corehydro::numerics::distributions::UnivariateDistributionType;
 using corehydro::numerics::math::optimization::ParameterSet;
 using corehydro::numerics::sampling::mcmc::MCMCResults;
@@ -205,6 +218,160 @@ void test_getters_after_injection() {
     CHECK_EQ(pe->get_parameters().size(), static_cast<std::size_t>(2));
 }
 
+// =========================================================================================
+// v2.0.1 regressions (UnivariatePointEstimatorChronologyTests + AIC/BIC routing + RMSE guard)
+// =========================================================================================
+
+std::unique_ptr<UnivariateAnalysis> make_nonstationary_injected_analysis(int draws = 100) {
+    const std::vector<double> vals = {12500, 15300, 8900,  22100, 18700, 14200, 9800,
+                                      28500, 17400, 11600, 19200, 13800, 25600, 10500,
+                                      16900, 21300, 14700, 8200,  23800, 15900};
+    DataFrame frame;
+    std::vector<ExactData> exact;
+    exact.reserve(vals.size());
+    for (std::size_t i = 0; i < vals.size(); ++i) {
+        exact.emplace_back(1990 + static_cast<int>(i), vals[i]);
+    }
+    frame.set_exact_series(ExactSeries(exact));
+    frame.calculate_plotting_positions();
+
+    auto model = std::make_unique<UnivariateDistributionModel>(std::move(frame),
+                                                               UnivariateDistributionType::Normal);
+    model->set_is_nonstationary(true);
+    model->set_trend_model(0, TrendModelType::Linear);
+
+    auto analysis = std::make_unique<UnivariateAnalysis>(std::move(model));
+    analysis->bayesian_analysis().set_output_length(draws);
+    std::vector<ParameterSet> output;
+    output.reserve(static_cast<std::size_t>(draws));
+    for (int i = 0; i < draws; ++i) {
+        output.emplace_back(std::vector<double>{17000.0, 80.0, 6000.0}, 0.0);
+    }
+    ParameterSet map(std::vector<double>{16000.0, 50.0, 5000.0}, 0.0);
+    analysis->bayesian_analysis().set_custom_mcmc_results(
+        MCMCResults(map, std::move(output), 0.10), /*skip_information_criteria=*/true);
+    return analysis;
+}
+
+// Transcribed from UnivariatePointEstimatorChronologyTests.cs:
+// PointEstimatorChange_RefreshesChronologyAndPreservesStoredUncertainty
+void test_point_estimator_refresh_updates_chronology_in_place() {
+    auto analysis = make_nonstationary_injected_analysis(100);
+    analysis->create_frequency_analysis_results();
+    analysis->create_chronology_results();
+
+    const auto* freq = analysis->analysis_results();
+    const auto* chrono = analysis->chronology_analysis_results();
+    CHECK_TRUE(freq != nullptr);
+    CHECK_TRUE(chrono != nullptr);
+    CHECK_NEAR(chrono->mode_curve[0], 17000.0, 1e-9);
+
+    const std::vector<double> saved_chrono_mean = chrono->mean_curve;
+    const std::vector<std::array<double, 2>> saved_chrono_ci = chrono->confidence_intervals;
+    const std::vector<double> saved_freq_mean = freq->mean_curve;
+    const std::vector<std::array<double, 2>> saved_freq_ci = freq->confidence_intervals;
+
+    // Switch to PosteriorMode (MAP location intercept = 16000) and refresh in place.
+    analysis->bayesian_analysis().set_point_estimator(PointEstimateType::PosteriorMode);
+    analysis->update_point_estimate_results();
+
+    CHECK_TRUE(analysis->analysis_results() == freq);
+    CHECK_TRUE(analysis->chronology_analysis_results() == chrono);
+    CHECK_NEAR(chrono->mode_curve[0], 16000.0, 1e-9);
+    CHECK_EQ(chrono->mean_curve.size(), saved_chrono_mean.size());
+    CHECK_EQ(chrono->confidence_intervals.size(), saved_chrono_ci.size());
+    for (std::size_t i = 0; i < saved_chrono_mean.size(); ++i) {
+        CHECK_EQ(chrono->mean_curve[i], saved_chrono_mean[i]);
+        CHECK_EQ(chrono->confidence_intervals[i][0], saved_chrono_ci[i][0]);
+        CHECK_EQ(chrono->confidence_intervals[i][1], saved_chrono_ci[i][1]);
+    }
+    for (std::size_t i = 0; i < saved_freq_mean.size(); ++i) {
+        CHECK_EQ(freq->mean_curve[i], saved_freq_mean[i]);
+        CHECK_EQ(freq->confidence_intervals[i][0], saved_freq_ci[i][0]);
+        CHECK_EQ(freq->confidence_intervals[i][1], saved_freq_ci[i][1]);
+    }
+
+    // Switch back to PosteriorMean (17000).
+    analysis->bayesian_analysis().set_point_estimator(PointEstimateType::PosteriorMean);
+    analysis->update_point_estimate_results();
+    CHECK_TRUE(analysis->chronology_analysis_results() == chrono);
+    CHECK_NEAR(chrono->mode_curve[0], 17000.0, 1e-9);
+}
+
+// Transcribed from UnivariatePointEstimatorChronologyTests.cs:
+// TimeIndexPastRecord_PublishesOnlyAlignedChronologies
+void test_chronology_skips_in_place_update_when_extent_mismatches() {
+    auto analysis = make_nonstationary_injected_analysis(50);
+    analysis->create_frequency_analysis_results();
+    analysis->create_chronology_results();
+    const std::size_t record_len = analysis->chronology_analysis_results()->mode_curve.size();
+    CHECK_EQ(record_len, static_cast<std::size_t>(20));
+
+    // Move parameter time index past the record (1990..2009 -> 2015 extends to 26 steps).
+    analysis->univariate_distribution().set_parameter_time_index(2015);
+    analysis->bayesian_analysis().set_point_estimator(PointEstimateType::PosteriorMode);
+    analysis->update_point_estimate_results();
+
+    // Old chronology remains aligned (mode_curve not overwritten with length 26 against 20 CIs).
+    const auto* chrono = analysis->chronology_analysis_results();
+    CHECK_TRUE(chrono != nullptr);
+    CHECK_EQ(chrono->mode_curve.size(), record_len);
+    CHECK_EQ(chrono->mean_curve.size(), record_len);
+    CHECK_EQ(chrono->confidence_intervals.size(), record_len);
+
+    // Full chronology rebuild atomically replaces with aligned length 26.
+    analysis->create_chronology_results();
+    chrono = analysis->chronology_analysis_results();
+    CHECK_TRUE(chrono != nullptr);
+    CHECK_TRUE(chrono->mode_curve.size() > record_len);
+    CHECK_EQ(chrono->mean_curve.size(), chrono->mode_curve.size());
+    CHECK_EQ(chrono->confidence_intervals.size(), chrono->mode_curve.size());
+}
+
+// AIC/BIC route through DataLogLikelihood at MAP (excluding informative prior terms).
+void test_aic_bic_use_data_log_likelihood_at_map() {
+    const std::vector<double>& values = reprocess_values();
+    double mean = population_mean(values);
+    double std = population_std(values);
+
+    auto model = make_normal_model(values);
+    model->set_parameter_values({mean, std});
+    // Strongly informative prior far from MAP so prior_log_likelihood is large and negative.
+    model->parameters()[0].set_prior_distribution(std::make_unique<Normal>(0.0, 100.0));
+
+    auto analysis = std::make_unique<UnivariateAnalysis>(std::move(model));
+    analysis->bayesian_analysis().set_output_length(100);
+    analysis->bayesian_analysis().set_custom_mcmc_results(
+        build_synthetic_results(mean, std, 100), /*skip_information_criteria=*/true);
+    analysis->create_frequency_analysis_results();
+
+    std::vector<double> map_params = {mean, std};
+    double data_ll = analysis->univariate_distribution().data_log_likelihood(map_params);
+    double full_ll = analysis->univariate_distribution().log_likelihood(map_params);
+    CHECK_TRUE(std::fabs(data_ll - full_ll) > 1.0);
+
+    int k = analysis->univariate_distribution().number_of_parameters();
+    int n = analysis->univariate_distribution().data_frame().total_record_length();
+    CHECK_NEAR(analysis->analysis_results()->aic, GoodnessOfFit::aic(k, data_ll), 1e-10);
+    CHECK_NEAR(analysis->analysis_results()->bic, GoodnessOfFit::bic(n, k, data_ll), 1e-10);
+}
+
+// GoodnessOfFitGuards::rmse_or_nan: when n <= k (residual df <= 0), RMSE is NaN rather than throwing.
+void test_rmse_is_nan_when_residual_df_not_positive() {
+    const std::vector<double> tiny = {100.0, 200.0};  // n = 2 == k for Normal
+    auto model = make_normal_model(tiny);
+    model->set_parameter_values({150.0, 50.0});
+
+    auto analysis = std::make_unique<UnivariateAnalysis>(std::move(model));
+    analysis->bayesian_analysis().set_output_length(20);
+    analysis->bayesian_analysis().set_custom_mcmc_results(
+        build_synthetic_results(150.0, 50.0, 20), /*skip_information_criteria=*/true);
+    analysis->create_frequency_analysis_results();
+
+    CHECK_TRUE(analysis->analysis_results() != nullptr);
+    CHECK_TRUE(std::isnan(analysis->analysis_results()->rmse));
+}
+
 }  // namespace
 
 int main() {
@@ -216,6 +383,10 @@ int main() {
     test_frequency_reprocess_preserves_results_reference();
     test_credible_band_widens();
     test_getters_after_injection();
+    test_point_estimator_refresh_updates_chronology_in_place();
+    test_chronology_skips_in_place_update_when_extent_mismatches();
+    test_aic_bic_use_data_log_likelihood_at_map();
+    test_rmse_is_nan_when_residual_df_not_positive();
 
     return chtest::summary("univariate_analysis");
 }

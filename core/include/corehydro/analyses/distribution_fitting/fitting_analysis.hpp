@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/DistributionFitting/FittingAnalysis.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/DistributionFitting/FittingAnalysis.cs @ 0d478ef
 //
 // The second concrete Analyses-layer port (A6): multi-distribution goodness-of-fit ranking. It
 // fits each candidate distribution to the input DataFrame by MAXIMUM LIKELIHOOD (not Bayesian --
@@ -34,8 +34,8 @@
 //     exception the candidate's ErrorMessage is set and the loop continues (a single candidate's
 //     failure must NOT abort the whole run). The C# Debug.WriteLine trace becomes a comment.
 //   * No cancellation path: the CancellationTokenSource / wasCanceled machinery is dropped, so
-//     `set_is_estimated(true)` runs unconditionally after the loop (C# sets IsEstimated=true only
-//     when not canceled; with cancellation removed that is always).
+//     `set_is_estimated(any_succeeded)` runs after the loop (mirrors v2.0.1 C#, where IsEstimated
+//     is true iff at least one candidate fit succeeded).
 //
 // SKIPPED (WPF/threading/serialization, no numerical content; dropped per A4/A5):
 //   * `ToXElement()` and the `XElement` ctor (C# 72-129, 438) -- XML (de)serialization.
@@ -55,6 +55,7 @@
 #include <vector>
 
 #include "corehydro/analyses/support/analysis_base.hpp"
+#include "corehydro/analyses/support/goodness_of_fit_guards.hpp"
 #include "corehydro/analyses/support/i_probability_ordinates.hpp"
 #include "corehydro/estimation/maximum_likelihood.hpp"
 #include "corehydro/estimation/optimization_method.hpp"
@@ -140,8 +141,17 @@ class FittingAnalysis : public AnalysisBase, public IProbabilityOrdinates {
         set_is_estimated(false);
     }
 
-    // C# `RunAsync` (C# 261), synchronous. Guards (unset frame / invalid config) -> clear_results
-    // -> serial fit over the 15 candidates -> IsEstimated = true.
+    // C# `ComputeRmse` (C# 290): returns RMSE when residual degrees of freedom are positive
+    // (`values.size() > distribution.number_of_parameters()`), or quiet NaN otherwise, via the
+    // shared GoodnessOfFitGuards helper.
+    static double compute_rmse(const std::vector<double>& values,
+                               const std::vector<double>& plotting_positions,
+                               const UnivariateDistributionBase& distribution) {
+        return GoodnessOfFitGuards::rmse_or_nan(values, plotting_positions, distribution);
+    }
+
+    // C# `RunAsync` (C# 299), synchronous. Guards (unset frame / invalid config) -> clear_results
+    // -> serial fit over the 15 candidates -> IsEstimated = any(FitSucceeded).
     void run() override {
         // C# `if (DataFrame == null) throw InvalidOperationException` (C# 264).
         if (!has_data_frame()) {
@@ -204,7 +214,7 @@ class FittingAnalysis : public AnalysisBase, public IProbabilityOrdinates {
                         probs.push_back(
                             data_frame_->interval_series()[k].plotting_position_complement());
 
-                    double rmse = GoodnessOfFit::rmse(values, probs, model.distribution());
+                    double rmse = compute_rmse(values, probs, model.distribution());
 
                     // C# `Tools.IsFinite(aic) && Tools.IsFinite(bic) && Tools.IsFinite(rmse)`.
                     bool success = std::isfinite(aic) && std::isfinite(bic) && std::isfinite(rmse);
@@ -224,8 +234,15 @@ class FittingAnalysis : public AnalysisBase, public IProbabilityOrdinates {
             }
         }
 
-        // No cancellation path (deviation): IsEstimated becomes true unconditionally (C# 411).
-        set_is_estimated(true);
+        // C# `IsEstimated = _fittedDistributions.Any(fitted => fitted.FitSucceeded)` (C# 435).
+        bool any_succeeded = false;
+        for (const auto& fitted : fitted_distributions_) {
+            if (fitted.fit_succeeded()) {
+                any_succeeded = true;
+                break;
+            }
+        }
+        set_is_estimated(any_succeeded);
     }
 
     // C# `Validate` (C# 442), const per the A4 IAnalysis contract. Combines the DataFrame and

@@ -1,7 +1,7 @@
 {
   "target": "UnivariateAnalysis",
   "kind": "analysis",
-  "source": "RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/UnivariateAnalysis.cs @ fc28c0c -- A11 EXACT oracle, verified against the real RMC.BestFit UnivariateAnalysis by the dotnet gate. UnivariateAnalysis drives a Bayesian DEMCzs MCMC over a Normal model, then assembles the frequency (mode) curve + credible band on the exceedance grid. The point estimate + mode/mean/CI reproduce bit-identically across C++/R/Python (identical compiled core + bit-exact Mersenne Twister) AND against C# at thinning_interval=1 (the bayes_normal-proven path). thinning_interval is PINNED to 1: the SetDefaultSimulationOptions default (thinning_interval=20 for a 2-parameter DEMCzs run) exposes a C#-vs-C++ divergence in the THINNED population-sampler stream -- a real port bug documented in docs/upstream-csharp-issues.md (A11 Critical finding); the default-thinning path is a tracked follow-up. Short run (iterations 100, output_length 400). The exceedance grid ascends, so the mode (quantile) curve descends.",
+  "source": "RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/UnivariateAnalysis.cs @ 0d478ef -- EXACT oracle, verified against the real RMC.BestFit UnivariateAnalysis by the dotnet gate (re-pinned at BestFit v2.0.1: AIC/BIC now evaluate DataLogLikelihood at MAP rather than full LogLikelihood including priors). UnivariateAnalysis drives a Bayesian DEMCzs MCMC over a Normal model, then assembles the frequency (mode) curve + credible band on the exceedance grid. thinning_interval is pinned to 1; short run (iterations 100, output_length 400).",
   "datasets": {
     "peaks": [12500, 15300, 8900, 22100, 18700, 14200, 9800, 28500, 17400, 11600, 19200, 13800, 25600, 10500, 16900, 21300, 14700, 8200, 23800, 15900]
   },
@@ -25,7 +25,7 @@
         { "method": "mean_curve", "args": [2], "expected": 16718.3264050213, "mode": "rel", "tol": 1e-8 },
         { "method": "lower_ci", "args": [2], "expected": 13877.724907876222, "mode": "rel", "tol": 1e-8 },
         { "method": "upper_ci", "args": [2], "expected": 18454.81197498574, "mode": "rel", "tol": 1e-8 },
-        { "method": "aic", "expected": 474.85958582970846, "mode": "rel", "tol": 1e-9 },
+        { "method": "aic", "expected": 405.71929997967857, "mode": "rel", "tol": 1e-9 },
         { "method": "dic", "expected": 409.3135886365819, "mode": "rel", "tol": 1e-6 }
       ]
     }

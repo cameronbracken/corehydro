@@ -1,11 +1,12 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/CompetingRiskAnalysis.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/CompetingRiskAnalysis.cs @ 0d478ef
 //
-// Bayesian MCMC frequency-curve analysis over a CompetingRisksModel (multiple independent
-// parent distributions whose observed maximum is the result of competing processes). A
-// mechanical sibling of UnivariateAnalysis (A5): it drives a BayesianAnalysis (Phase 4) over
-// the model, then assembles the Bayesian frequency curve + credible intervals into an
-// UncertaintyAnalysisResults (A2) + point-estimate goodness-of-fit. The model is stationary
-// (IsNonstationary => false), so there is NO chronology / nonstationary path here.
+// Bayesian MCMC frequency-curve analysis over a CompetingRisksModel (multiple independent or
+// dependent parent distributions whose observed extreme is the result of competing processes).
+// Initializes the DEMCzs sampler from an inflated local approximation at a Differential Evolution
+// MAP estimate, then preserves the configured sampler settings while assembling the Bayesian
+// frequency curve + credible intervals into an UncertaintyAnalysisResults + point-estimate
+// goodness-of-fit. The model is stationary (IsNonstationary => false), so there is NO chronology /
+// nonstationary path here.
 //
 // The DROPPED surface mirrors the UnivariateAnalysis precedent (GUI/threading/serialization,
 // no numerical content):
@@ -31,19 +32,32 @@
 //   5. RUN ERROR REPORTING. With events dropped, `run()` lets exceptions propagate.
 #pragma once
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "corehydro/analyses/support/analysis_base.hpp"
+#include "corehydro/analyses/support/goodness_of_fit_guards.hpp"
 #include "corehydro/analyses/support/i_univariate_analysis.hpp"
 #include "corehydro/estimation/bayesian_analysis.hpp"
+#include "corehydro/estimation/maximum_a_posteriori.hpp"
 #include "corehydro/models/univariate_distribution/competing_risks_model.hpp"
 #include "corehydro/numerics/data/goodness_of_fit.hpp"
 #include "corehydro/numerics/data/probability_ordinates.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
+#include "corehydro/numerics/distributions/multivariate/multivariate_normal.hpp"
 #include "corehydro/numerics/distributions/uncertainty_analysis/uncertainty_analysis_results.hpp"
+#include "corehydro/numerics/math/linalg/matrix.hpp"
+#include "corehydro/numerics/math/optimization/differential_evolution.hpp"
+#include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
+#include "corehydro/numerics/sampling/mcmc/base/mcmc_sampler.hpp"
+#include "corehydro/numerics/sampling/mersenne_twister.hpp"
+#include "corehydro/numerics/tools.hpp"
+#include "corehydro/numerics/utilities/extension_methods.hpp"
 
 namespace corehydro::analyses {
 
@@ -108,9 +122,10 @@ class CompetingRiskAnalysis : public AnalysisBase, public IUnivariateAnalysis {
     // C# `ClearFrequencyAnalysisResults` (C# 306).
     void clear_frequency_analysis_results() { analysis_results_.reset(); }
 
-    // C# `RunAsync` (C# 313), synchronous. Validate guard -> prepare input data
-    // (ProcessThresholdSeries + ProcessQuantilePriors) -> BayesianAnalysis.estimate() ->
-    // IF estimated: create frequency results -> IsEstimated mirrors the inner fit.
+    // C# `RunAsync` (C# 355), synchronous. Validate guard -> prepare input data
+    // (ProcessThresholdSeries + ProcessQuantilePriors) -> set up + MAP-seed the sampler ->
+    // BayesianAnalysis.estimate(set_up=false) -> IF estimated: create frequency results ->
+    // IsEstimated mirrors the inner fit.
     void run() override {
         if (!validate().is_valid) {
             throw std::runtime_error(
@@ -120,20 +135,128 @@ class CompetingRiskAnalysis : public AnalysisBase, public IUnivariateAnalysis {
 
         clear_results();
 
-        // Prepare input data (C# 350-351).
+        // Prepare input data (C# 381-382).
         competing_risks_distribution_->data_frame().process_threshold_series();
         competing_risks_distribution_->process_quantile_priors();
 
-        // Run the Bayesian analysis.
-        bayesian_analysis_.estimate();
+        // Set up the default DEMCzs sampler, then replace only its initialization
+        // population with an overdispersed local approximation at the posterior mode.
+        bayesian_analysis_.set_up_sampler();
+        auto* sampler = bayesian_analysis_.sampler();
+        if (sampler != nullptr) {
+            configure_map_initialization(*sampler);
+        }
+
+        // Run the Bayesian analysis without rebuilding the seeded sampler (C# `RunAsync(..., false)`).
+        bayesian_analysis_.estimate(/*set_up=*/false);
 
         // Post-process.
         if (bayesian_analysis_.is_estimated()) {
             create_frequency_analysis_results();
         }
 
-        // Mirror the inner fit's success state (C# 365).
+        // Mirror the inner fit's success state (C# 403).
         set_is_estimated(bayesian_analysis_.is_estimated());
+    }
+
+    // C# `internal static PopulateSamplerFromPosteriorApproximation` (C# 520-600): populates an
+    // MCMC sampler from an inflated (1.5x) multivariate Normal approximation at the MAP mode,
+    // retrying infeasible draws up to 20 times per population point and seeding the Markov chains
+    // with the highest-fitness draws. Public here for direct deterministic testing (matching C#
+    // `internal` + InternalsVisibleTo).
+    static void populate_sampler_from_posterior_approximation(
+        const CompetingRisksModel& model,
+        corehydro::numerics::sampling::mcmc::MCMCSampler& sampler,
+        const std::vector<double>& map_parameters,
+        const std::vector<std::vector<double>>& map_covariance) {
+        using MCMCSampler = corehydro::numerics::sampling::mcmc::MCMCSampler;
+        using ParameterSet = corehydro::numerics::math::optimization::ParameterSet;
+        using MultivariateNormal = corehydro::numerics::distributions::MultivariateNormal;
+        using MersenneTwister = corehydro::numerics::sampling::MersenneTwister;
+
+        const int parameter_count = static_cast<int>(map_parameters.size());
+        bool cov_shape_ok = static_cast<int>(map_covariance.size()) == parameter_count;
+        if (cov_shape_ok) {
+            for (const auto& row : map_covariance) {
+                if (static_cast<int>(row.size()) != parameter_count) {
+                    cov_shape_ok = false;
+                    break;
+                }
+            }
+        }
+        if (parameter_count != model.number_of_parameters() || !cov_shape_ok) {
+            throw std::invalid_argument(
+                "The MAP parameter and covariance dimensions must match the competing-risk "
+                "model.");
+        }
+
+        sampler.clear_seed();
+        sampler.reset();
+        sampler.initialize = MCMCSampler::InitializationType::UserDefined;
+
+        std::vector<std::vector<double>> inflated_covariance(
+            static_cast<std::size_t>(parameter_count),
+            std::vector<double>(static_cast<std::size_t>(parameter_count)));
+        for (int row = 0; row < parameter_count; ++row) {
+            for (int col = 0; col < parameter_count; ++col) {
+                inflated_covariance[static_cast<std::size_t>(row)][static_cast<std::size_t>(col)] =
+                    map_covariance[static_cast<std::size_t>(row)][static_cast<std::size_t>(col)] *
+                    kMapCovarianceInflationFactor;
+            }
+        }
+
+        MultivariateNormal proposal(map_parameters, inflated_covariance);
+        MersenneTwister prng(static_cast<std::uint32_t>(sampler.prng_seed()));
+        std::vector<ParameterSet> seeded_population;
+        std::vector<ParameterSet> population;
+        seeded_population.reserve(static_cast<std::size_t>(sampler.initial_iterations()));
+        population.reserve(static_cast<std::size_t>(sampler.initial_iterations()));
+
+        for (int population_index = 0; population_index < sampler.initial_iterations();
+             ++population_index) {
+            std::vector<double> proposal_parameters;
+            double log_likelihood = -std::numeric_limits<double>::infinity();
+            bool is_feasible = false;
+
+            for (int attempt = 0; attempt <= kMaximumInitializationReplacementDraws; ++attempt) {
+                try {
+                    proposal_parameters = proposal.inverse_cdf(
+                        corehydro::numerics::utilities::next_doubles(prng, 1, parameter_count)[0]);
+                    log_likelihood = model.log_likelihood(proposal_parameters);
+                    is_feasible = corehydro::numerics::is_finite(log_likelihood);
+                } catch (...) {
+                    is_feasible = false;
+                }
+
+                if (is_feasible) break;
+            }
+
+            if (!is_feasible) {
+                throw std::runtime_error(
+                    "Unable to generate a feasible competing-risk MAP initialization.");
+            }
+
+            ParameterSet parameter_set(proposal_parameters, log_likelihood);
+            seeded_population.push_back(parameter_set.clone());
+            population.push_back(std::move(parameter_set));
+        }
+
+        if (static_cast<int>(population.size()) < sampler.number_of_chains()) {
+            throw std::out_of_range(
+                "Initial population cannot be smaller than the number of Markov chains.");
+        }
+
+        sampler.seed_population(std::move(seeded_population));
+
+        std::stable_sort(
+            population.begin(), population.end(),
+            [](const ParameterSet& left, const ParameterSet& right) {
+                return left.fitness > right.fitness;
+            });
+        for (int chain_index = 0; chain_index < sampler.number_of_chains(); ++chain_index) {
+            sampler.seed_chain(chain_index,
+                               population[static_cast<std::size_t>(chain_index)].clone());
+        }
     }
 
     // C# `GetDistribution(int)` (C# 403): clones the competing-risks distribution and applies the
@@ -236,16 +359,18 @@ class CompetingRiskAnalysis : public AnalysisBase, public IUnivariateAnalysis {
                 model.competing_risks()->inverse_cdf(1.0 - probability_ordinates_[i]);
         }
 
-        // Information criteria at the MAP estimate (C# 472-477).
-        std::vector<double> map_values = results.map.values;  // log_likelihood takes a mutable ref
-        double log_l = model.log_likelihood(map_values);
+        // AIC/BIC use the data likelihood at MAP and are comparable with MLE
+        // criteria only when all active priors are flat.
+        std::vector<double> map_values = results.map.values;
+        double log_l = model.data_log_likelihood(map_values);
         int k = model.number_of_parameters();
         int n = model.data_frame().total_record_length();
         double aic = GoodnessOfFit::aic(k, log_l);
         double bic = GoodnessOfFit::bic(n, k, log_l);
         double dic = bayesian_analysis_.dic();
 
-        // RMSE over Exact + Uncertain + Interval data (C# 480-486).
+        // RMSE over Exact + Uncertain + Interval data. Undefined (NaN) when residual
+        // degrees of freedom are not positive.
         const corehydro::models::DataFrame& df = model.data_frame();
         std::vector<double> values = df.exact_series().values_to_list();
         {
@@ -262,7 +387,7 @@ class CompetingRiskAnalysis : public AnalysisBase, public IUnivariateAnalysis {
             probs.push_back(df.uncertain_series()[i].plotting_position_complement());
         for (std::size_t i = 0; i < df.interval_series().count(); ++i)
             probs.push_back(df.interval_series()[i].plotting_position_complement());
-        double rmse = GoodnessOfFit::rmse(values, probs, *model.competing_risks());
+        double rmse = GoodnessOfFitGuards::rmse_or_nan(values, probs, *model.competing_risks());
 
         analysis_results_->aic = aic;
         analysis_results_->bic = bic;
@@ -300,6 +425,51 @@ class CompetingRiskAnalysis : public AnalysisBase, public IUnivariateAnalysis {
     }
 
    private:
+    static constexpr double kMapCovarianceInflationFactor = 1.5;
+    static constexpr int kMaximumInitializationReplacementDraws = 20;
+
+    // C# `ConfigureMapInitializationAsync` (C# 448-501), synchronous. Runs DifferentialEvolution
+    // MAP with the sampler's PRNG seed, obtains an initialization covariance matrix, and populates
+    // the sampler via `populate_sampler_from_posterior_approximation`. Any failure falls back
+    // cleanly to randomized initialization.
+    void configure_map_initialization(corehydro::numerics::sampling::mcmc::MCMCSampler& sampler) {
+        using MCMCSampler = corehydro::numerics::sampling::mcmc::MCMCSampler;
+        using DifferentialEvolution =
+            corehydro::numerics::math::optimization::DifferentialEvolution;
+        using Matrix = corehydro::numerics::math::linalg::Matrix;
+
+        sampler.initialize = MCMCSampler::InitializationType::UserDefined;
+
+        try {
+            corehydro::estimation::MaximumAPosteriori map(*competing_risks_distribution_);
+            if (auto* de = dynamic_cast<DifferentialEvolution*>(&map.optimizer())) {
+                de->prng_seed = sampler.prng_seed();
+            }
+
+            if (!map.estimate()) {
+                throw std::runtime_error("Competing-risk MAP initialization failed.");
+            }
+
+            Matrix covariance(competing_risks_distribution_->number_of_parameters(),
+                              competing_risks_distribution_->number_of_parameters());
+            std::string covariance_diagnostic;
+            if (!map.try_get_initialization_covariance_matrix(covariance, covariance_diagnostic)) {
+                throw std::runtime_error(
+                    covariance_diagnostic.empty()
+                        ? "The competing-risk MAP covariance is unavailable."
+                        : covariance_diagnostic);
+            }
+
+            populate_sampler_from_posterior_approximation(
+                *competing_risks_distribution_, sampler, map.best_parameter_set().values,
+                covariance.to_array());
+        } catch (...) {
+            sampler.clear_seed();
+            sampler.reset();
+            sampler.initialize = MCMCSampler::InitializationType::Randomize;
+        }
+    }
+
     // Null-guard helper for the ctor init list (C# `?? throw new ArgumentNullException`).
     static std::unique_ptr<CompetingRisksModel> require_non_null(
         std::unique_ptr<CompetingRisksModel> model) {

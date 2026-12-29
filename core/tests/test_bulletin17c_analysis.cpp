@@ -33,25 +33,35 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <tuple>
 #include <vector>
 
 #include "corehydro/analyses/support/bootstrap_diagnostics.hpp"
 #include "corehydro/analyses/support/cohn_confidence_interval_result.hpp"
 #include "corehydro/analyses/univariate/bulletin17c_analysis.hpp"
-#include "corehydro/models/data_frame/data_frame.hpp"
 #include "corehydro/models/data_frame/data_collections/exact_series.hpp"
 #include "corehydro/models/data_frame/data_collections/interval_series.hpp"
+#include "corehydro/models/data_frame/data_collections/threshold_series.hpp"
+#include "corehydro/models/data_frame/data_collections/uncertain_series.hpp"
+#include "corehydro/models/data_frame/data_frame.hpp"
 #include "corehydro/models/data_frame/data_types/interval_data.hpp"
+#include "corehydro/models/data_frame/data_types/threshold_data.hpp"
+#include "corehydro/models/data_frame/data_types/uncertain_data.hpp"
 #include "corehydro/models/link_functions/asinh_link.hpp"
 #include "corehydro/models/link_functions/log_asinh_link.hpp"
+#include "corehydro/models/support/model_parameter.hpp"
 #include "corehydro/models/univariate_distribution/bulletin17c_distribution.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
 #include "corehydro/numerics/distributions/log_normal.hpp"
+#include "corehydro/numerics/distributions/normal.hpp"
 #include "corehydro/numerics/distributions/student_t.hpp"
 #include "corehydro/numerics/functions/identity_link.hpp"
 #include "corehydro/numerics/functions/yeo_johnson_link.hpp"
 #include "corehydro/numerics/math/linalg/matrix.hpp"
+#include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
+#include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
 #include "check.hpp"
 
 // Friend accessor for the private A8 acceleration_constants() method (C# private; not called on
@@ -121,6 +131,45 @@ struct Bulletin17CAnalysisTestAccess {
     }
     static double standardized_magnitude(double est, double se) {
         return Bulletin17CAnalysis::standardized_magnitude(est, se);
+    }
+
+    // v2.0.1 covariance-failure test seams (mirrors C# reflection setup in Bulletin17CAnalysisTests).
+    static void set_estimated(Bulletin17CAnalysis& a, bool v) { a.set_is_estimated(v); }
+    static void set_empty_analysis_results(Bulletin17CAnalysis& a) {
+        a.analysis_results_.emplace();
+    }
+    static void inject_throwing_covariance_gmm(Bulletin17CAnalysis& a,
+                                               const std::vector<double>& theta_hat) {
+        int p = static_cast<int>(theta_hat.size());
+        auto fail_flag = std::make_shared<bool>(false);
+        std::vector<double> lowers(static_cast<std::size_t>(p));
+        std::vector<double> uppers(static_cast<std::size_t>(p));
+        for (int i = 0; i < p; ++i) {
+            lowers[static_cast<std::size_t>(i)] = theta_hat[static_cast<std::size_t>(i)] - 100.0;
+            uppers[static_cast<std::size_t>(i)] = theta_hat[static_cast<std::size_t>(i)] + 100.0;
+        }
+        auto moment_fn = [fail_flag, p](const std::vector<double>&)
+            -> corehydro::estimation::MomentConditionResult {
+            if (*fail_flag) {
+                throw std::runtime_error("Forced GMM covariance failure for test fixture.");
+            }
+            return corehydro::estimation::MomentConditionResult{
+                corehydro::numerics::math::linalg::Vector(
+                    std::vector<double>(static_cast<std::size_t>(p), 0.0)),
+                corehydro::numerics::math::linalg::Matrix::identity(p)};
+        };
+        a.gmm_.emplace(corehydro::estimation::MomentConditionFunction(moment_fn), p, p, 50,
+                       theta_hat, lowers, uppers);
+        a.gmm_->estimate();
+        *fail_flag = true;
+    }
+    static std::optional<std::vector<Bulletin17CAnalysis::ParameterSet>>
+    get_parameter_sets_mvn(Bulletin17CAnalysis& a) {
+        return a.get_parameter_sets_from_multivariate_normal();
+    }
+    static std::optional<std::vector<Bulletin17CAnalysis::ParameterSet>>
+    get_parameter_sets_linked_mvn(Bulletin17CAnalysis& a) {
+        return a.get_parameter_sets_from_linked_multivariate_normal();
     }
 };
 }  // namespace corehydro::analyses
@@ -461,11 +510,14 @@ void test_bootstrap_diagnostics_mahalanobis_rejection() {
     CHECK_NEAR(d.mahalanobis_rejection_rate(), 0.02, 1e-12);
 }
 
-// ---- T19 additions (transcribed from the v2.0.0 BootstrapDiagnosticsTests.cs) ----
+// ---- v2.0.1 BootstrapDiagnostics updates (transcribed from BootstrapDiagnosticsTests.cs) ----
 
-// C# FreshInstance_AllCountersZero_RatesSafe (T19 slice: the new counters default to zero too).
 void test_bootstrap_diagnostics_t19_new_counters_default_zero() {
     BootstrapDiagnostics d;
+    CHECK_EQ(d.attempted_replicates(), 0);
+    CHECK_EQ(d.attempted_realizations(), 0);
+    CHECK_EQ(d.bound_repairs(), 0);
+    CHECK_EQ(d.bound_repair_rate(), 0.0);
     CHECK_EQ(d.transform_failures(), 0);
     CHECK_EQ(d.status_success_count(), 0);
     CHECK_EQ(d.status_maximum_iterations_count(), 0);
@@ -475,15 +527,26 @@ void test_bootstrap_diagnostics_t19_new_counters_default_zero() {
     CHECK_EQ(d.optimizer_fallbacks(), 0);
 }
 
-// C# (implicit in AttemptedReplicates' doc remarks): the -1 "not recorded" sentinel falls back to
-// TotalReplicates when never explicitly incremented; explicit increments win.
-void test_bootstrap_diagnostics_attempted_replicates_fallback() {
+// v2.0.1: AttemptedReplicates is per requested replicate (TotalReplicates when > 0), while
+// AttemptedRealizations tracks fresh data realizations drawn (falling back to AttemptedReplicates
+// when never incremented).
+void test_bootstrap_diagnostics_attempted_replicates_and_realizations() {
     BootstrapDiagnostics d;
     d.set_total_replicates(50);
-    CHECK_EQ(d.attempted_replicates(), 50);  // never incremented -> falls back to total
+    CHECK_EQ(d.attempted_replicates(), 50);
+    CHECK_EQ(d.attempted_realizations(), 50);  // never incremented -> falls back to attempted_replicates
     d.increment_attempted();
     d.increment_attempted();
-    CHECK_EQ(d.attempted_replicates(), 2);  // an explicit count wins over the fallback
+    CHECK_EQ(d.attempted_replicates(), 50);    // stays per requested replicate
+    CHECK_EQ(d.attempted_realizations(), 2);   // explicit realization count wins
+
+    // When TotalReplicates is not recorded (0), AttemptedReplicates falls back to AttemptedRealizations.
+    BootstrapDiagnostics d_zero_total;
+    d_zero_total.increment_attempted();
+    d_zero_total.increment_attempted();
+    d_zero_total.increment_attempted();
+    CHECK_EQ(d_zero_total.attempted_replicates(), 3);
+    CHECK_EQ(d_zero_total.attempted_realizations(), 3);
 }
 
 // C# RetainedReplicates_NotRecorded_FallsBackToValidReplicates.
@@ -498,7 +561,7 @@ void test_bootstrap_diagnostics_retained_replicates_fallback() {
     CHECK_EQ(d.retained_replicates(), 40);  // an explicit retained count wins over the fallback
 }
 
-// C# RecordGMMStatus_RoutesEveryStatusToItsCounter.
+// C# RecordGMMStatus_RoutesEveryStatusToItsCounter (v2.0.1: LineSearchFailed -> status_failure_count).
 void test_bootstrap_diagnostics_record_gmm_status_routes_every_status() {
     using corehydro::numerics::math::optimization::OptimizationStatus;
     BootstrapDiagnostics d;
@@ -508,13 +571,23 @@ void test_bootstrap_diagnostics_record_gmm_status_routes_every_status() {
     d.record_gmm_status(OptimizationStatus::MaximumIterationsReached);
     d.record_gmm_status(OptimizationStatus::MaximumFunctionEvaluationsReached);
     d.record_gmm_status(OptimizationStatus::Failure);
+    d.record_gmm_status(OptimizationStatus::LineSearchFailed);
     d.record_gmm_status(OptimizationStatus::None);
 
     CHECK_EQ(d.status_success_count(), 1);
     CHECK_EQ(d.status_maximum_iterations_count(), 2);
     CHECK_EQ(d.status_maximum_function_evaluations_count(), 1);
-    CHECK_EQ(d.status_failure_count(), 1);
+    CHECK_EQ(d.status_failure_count(), 2);  // Failure + LineSearchFailed
     CHECK_EQ(d.status_none_count(), 1);
+}
+
+// C# BoundRepairs / BoundRepairRate (v2.0.1).
+void test_bootstrap_diagnostics_bound_repairs_and_rate() {
+    BootstrapDiagnostics d;
+    d.set_total_replicates(100);
+    for (int i = 0; i < 11; ++i) d.increment_bound_repair();
+    CHECK_EQ(d.bound_repairs(), 11);
+    CHECK_NEAR(d.bound_repair_rate(), 0.11, 1e-12);
 }
 
 // C# IncrementTransformFailure_IndependentOfPivotRejections.
@@ -539,19 +612,20 @@ void test_bootstrap_diagnostics_add_optimizer_fallbacks_accumulates() {
     CHECK_EQ(d.optimizer_fallbacks(), 5);
 }
 
-// C# ValidReplicates/FailureRate/AverageRetries redefinition: these now read over
-// attempted_replicates() rather than total_replicates(), and diverge once attempted != total.
-void test_bootstrap_diagnostics_rates_redefined_over_attempted() {
+// C# RatesAndCounts_ArePerRequestedReplicate (v2.0.1): rates divide by AttemptedReplicates
+// (requested count), while AttemptedRealizations tracks retries separately.
+void test_bootstrap_diagnostics_rates_per_requested_replicate() {
     BootstrapDiagnostics d;
-    d.set_total_replicates(100);
-    for (int i = 0; i < 20; i++) d.increment_attempted();  // only 20 candidates were attempted
-    for (int i = 0; i < 5; i++) d.increment_failed();
-    d.add_retries(4);  // 4 retry attempts across those 20 candidates
+    d.set_total_replicates(1000);
+    for (int i = 0; i < 1000 + 9 * 100; ++i) d.increment_attempted();
+    for (int i = 0; i < 100; ++i) d.increment_failed();
+    d.add_retries(9 * 100);
 
-    CHECK_EQ(d.attempted_replicates(), 20);
-    CHECK_EQ(d.valid_replicates(), 15);              // max(0, attempted - failed) = 20 - 5
-    CHECK_NEAR(d.failure_rate(), 0.25, 1e-12);       // 5 / 20, NOT 5 / 100
-    CHECK_NEAR(d.average_retries(), 0.2, 1e-12);     // 4 / 20, NOT 4 / 100
+    CHECK_EQ(d.attempted_realizations(), 1900);
+    CHECK_EQ(d.attempted_replicates(), 1000);
+    CHECK_EQ(d.valid_replicates(), 900);
+    CHECK_NEAR(d.failure_rate(), 0.10, 1e-12);
+    CHECK_NEAR(d.average_retries(), 0.9, 1e-12);
 }
 
 // ---- AccelerationConstants determinism (C++-only): deterministic given a fixed frame, finite,
@@ -596,15 +670,14 @@ void test_run_bootstrap_structural() {
         // with the line above; assert instead that real fits actually succeeded (not all fell back).
         CHECK_TRUE(diag->valid_replicates() >= 1);
 
-        // T19: get_parameter_sets_from_parametric_bootstrap() never calls increment_attempted /
-        // set_retained_replicates / record_gmm_status / add_optimizer_fallbacks /
-        // increment_transform_failure -- so every new T19 counter reads through its
-        // legacy-fallback default for this arm (see the header's T19 note).
+        // v2.0.1: parametric bootstrap records attempted_realizations, GMM statuses, and
+        // retained_replicates; Mahalanobis rejection is removed.
         CHECK_EQ(diag->attempted_replicates(), diag->total_replicates());
-        CHECK_EQ(diag->retained_replicates(), diag->valid_replicates());
+        CHECK_TRUE(diag->attempted_realizations() >= b);
+        CHECK_EQ(diag->retained_replicates(), b - diag->failed_replicates());
         CHECK_EQ(diag->transform_failures(), 0);
-        CHECK_EQ(diag->status_success_count(), 0);
-        CHECK_EQ(diag->optimizer_fallbacks(), 0);
+        CHECK_EQ(diag->mahalanobis_rejections(), 0);
+        CHECK_TRUE(diag->status_success_count() >= 1);
     }
 
     // T19: UncertaintyDiagnosticMessage is never set by this arm either (see the header's T19
@@ -1265,6 +1338,255 @@ void test_smooth_step_and_standardized_magnitude() {
     CHECK_EQ(TA::standardized_magnitude(0.0, 0.5), 0.0);
 }
 
+// ============================ v2.0.1 additions ============================
+
+// Transcribed from Bulletin17CAnalysisTests.cs:
+// ResolveBootstrapReplicate_ExceptionThenRejection_RetriesUntilSuccess
+void test_resolve_bootstrap_replicate_retries_until_success() {
+    BootstrapDiagnostics diag;
+    diag.set_total_replicates(1);
+    std::vector<double> parent = {1.0, 2.0, 3.0};
+    std::vector<double> accepted = {4.0, 5.0, 6.0};
+    int attempts = 0;
+
+    std::vector<double> actual = Bulletin17CAnalysis::resolve_bootstrap_replicate<std::vector<double>>(
+        [&](int attempt_index) -> std::optional<std::vector<double>> {
+            ++attempts;
+            diag.increment_attempted();
+            if (attempt_index == 0) throw std::runtime_error("deterministic attempt failure");
+            if (attempt_index == 1) return std::nullopt;
+            return accepted;
+        },
+        parent, /*max_attempts=*/3, diag);
+
+    CHECK_EQ(actual.size(), accepted.size());
+    for (std::size_t i = 0; i < accepted.size(); ++i) CHECK_EQ(actual[i], accepted[i]);
+    CHECK_EQ(attempts, 3);
+    CHECK_EQ(diag.attempted_realizations(), 3);
+    CHECK_EQ(diag.total_retries(), 2);
+    CHECK_EQ(diag.failed_replicates(), 0);
+}
+
+// Transcribed from Bulletin17CAnalysisTests.cs:
+// ResolveBootstrapReplicate_ExhaustedAttempts_SubstitutesParentAndAccountsFailure
+void test_resolve_bootstrap_replicate_exhausted_substitutes_parent() {
+    BootstrapDiagnostics diag;
+    diag.set_total_replicates(1);
+    std::vector<double> parent = {1.0, 2.0, 3.0};
+    int attempts = 0;
+
+    std::vector<double> actual = Bulletin17CAnalysis::resolve_bootstrap_replicate<std::vector<double>>(
+        [&](int) -> std::optional<std::vector<double>> {
+            ++attempts;
+            diag.increment_attempted();
+            return std::nullopt;
+        },
+        parent, /*max_attempts=*/3, diag);
+
+    CHECK_EQ(actual.size(), parent.size());
+    for (std::size_t i = 0; i < parent.size(); ++i) CHECK_EQ(actual[i], parent[i]);
+    CHECK_EQ(attempts, 3);
+    CHECK_EQ(diag.total_retries(), 2);
+    CHECK_EQ(diag.failed_replicates(), 1);
+    CHECK_EQ(diag.retained_replicates(), 0);
+
+    // Invalid max_attempts < 1 throws std::out_of_range.
+    CHECK_THROWS(Bulletin17CAnalysis::resolve_bootstrap_replicate<std::vector<double>>(
+        [](int) -> std::optional<std::vector<double>> { return std::nullopt; }, parent, 0, diag));
+}
+
+// Transcribed from Bulletin17CAnalysisTests.cs:
+// RepairPivotParametersToBounds_InvalidComponents_RepairsInPlace & ValidComponents_RemainsUnchanged
+void test_repair_pivot_parameters_to_bounds() {
+    using corehydro::models::ModelParameter;
+
+    std::vector<ModelParameter> params(3);
+    params[0].set_lower_bound(0.0);
+    params[0].set_upper_bound(5.0);
+    params[1].set_lower_bound(1e-12);
+    params[1].set_upper_bound(4.0);
+    params[2].set_lower_bound(-6.0);
+    params[2].set_upper_bound(6.0);
+
+    // Invalid components (NaN and out-of-bounds) are repaired in place into strict interior.
+    {
+        std::vector<double> pivot = {std::numeric_limits<double>::quiet_NaN(), -1.0,
+                                     -6.1364298074617105};
+        std::vector<double> parent = {3.25, 0.5, -0.9};
+        bool repaired = Bulletin17CAnalysis::repair_pivot_parameters_to_bounds(pivot, parent, params);
+        CHECK_TRUE(repaired);
+        CHECK_NEAR(pivot[0], parent[0], 1e-12);
+        for (std::size_t i = 0; i < pivot.size(); ++i) {
+            CHECK_TRUE(std::isfinite(pivot[i]));
+            CHECK_TRUE(pivot[i] > params[i].lower_bound());
+            CHECK_TRUE(pivot[i] < params[i].upper_bound());
+        }
+    }
+
+    // Valid interior components remain unchanged.
+    {
+        std::vector<double> pivot = {3.25, 0.5, -0.9};
+        std::vector<double> expected = pivot;
+        std::vector<double> parent = {3.0, 0.4, 0.0};
+        bool repaired = Bulletin17CAnalysis::repair_pivot_parameters_to_bounds(pivot, parent, params);
+        CHECK_TRUE(!repaired);
+        for (std::size_t i = 0; i < pivot.size(); ++i) CHECK_EQ(pivot[i], expected[i]);
+    }
+
+    // Mismatched dimensions throw.
+    {
+        std::vector<double> pivot = {3.25, 0.5};
+        std::vector<double> parent = {3.0, 0.4, 0.0};
+        CHECK_THROWS(Bulletin17CAnalysis::repair_pivot_parameters_to_bounds(pivot, parent, params));
+    }
+}
+
+// Transcribed from Bulletin17CAnalysisTests.cs:
+// ComputeCohnStyleConfidenceIntervals_NonLp3Family_ThrowsNotSupported
+void test_cohn_scope_non_lp3_throws_logic_error() {
+    for (UDT type : {UDT::Exponential, UDT::GammaDistribution, UDT::LogNormal, UDT::Normal,
+                     UDT::PearsonTypeIII}) {
+        DataFrame df;
+        df.set_exact_series(ExactSeries(flood_data()));
+        df.calculate_plotting_positions();
+        Bulletin17CAnalysis analysis(std::make_unique<Bulletin17CDistribution>(std::move(df), type));
+        bool caught_logic_error = false;
+        std::string what_msg;
+        try {
+            (void)analysis.compute_cohn_style_confidence_intervals();
+        } catch (const std::logic_error& ex) {
+            caught_logic_error = true;
+            what_msg = ex.what();
+        }
+        CHECK_TRUE(caught_logic_error);
+        CHECK_TRUE(what_msg.find("Log-Pearson Type III") != std::string::npos);
+    }
+}
+
+// Transcribed from Bulletin17CAnalysisTests.cs:
+// ComputeCohnStyleConfidenceIntervals_Lp3CensoredOrUncertainData_ThrowsNotSupported
+void test_cohn_scope_censored_or_uncertain_throws_logic_error() {
+    using corehydro::models::ThresholdData;
+    using corehydro::models::ThresholdSeries;
+    using corehydro::models::UncertainData;
+    using corehydro::models::UncertainSeries;
+    using corehydro::numerics::distributions::Normal;
+
+    auto verify_throws = [](DataFrame df) {
+        Bulletin17CAnalysis analysis(
+            std::make_unique<Bulletin17CDistribution>(std::move(df), UDT::LogPearsonTypeIII));
+        bool caught_logic_error = false;
+        std::string what_msg;
+        try {
+            (void)analysis.compute_cohn_style_confidence_intervals();
+        } catch (const std::logic_error& ex) {
+            caught_logic_error = true;
+            what_msg = ex.what();
+        }
+        CHECK_TRUE(caught_logic_error);
+        CHECK_TRUE(what_msg.find("require exact data") != std::string::npos);
+    };
+
+    // 1. Low outlier flag on an exact observation.
+    {
+        DataFrame df;
+        df.set_exact_series(ExactSeries(flood_data()));
+        df.exact_series()[0].set_is_low_outlier(true);
+        verify_throws(std::move(df));
+    }
+    // 2. Uncertain observation.
+    {
+        DataFrame df;
+        df.set_exact_series(ExactSeries(flood_data()));
+        df.uncertain_series().add(UncertainData(1900, std::make_unique<Normal>(1000.0, 100.0)));
+        verify_throws(std::move(df));
+    }
+    // 3. Interval-censored observation.
+    {
+        DataFrame df;
+        df.set_exact_series(ExactSeries(flood_data()));
+        df.interval_series().add(IntervalData(1900, 800.0, 1000.0, 1200.0));
+        verify_throws(std::move(df));
+    }
+    // 4. Threshold-censored period.
+    {
+        DataFrame df;
+        df.set_exact_series(ExactSeries(flood_data()));
+        df.threshold_series().add(ThresholdData(1800, 1810, 1000.0));
+        verify_throws(std::move(df));
+    }
+}
+
+// Transcribed from Bulletin17CAnalysisTests.cs:
+// Covariance failure graceful degradation for MVN, LinkedMVN, ERL, and Cohn CI.
+void test_covariance_failure_graceful_degradation() {
+    using corehydro::numerics::math::optimization::ParameterSet;
+    using corehydro::numerics::sampling::mcmc::MCMCResults;
+
+    // 1. MVN and LinkedMVN return nullopt, record "point estimate is still valid", keep is_estimated.
+    for (int mode = 0; mode < 2; ++mode) {
+        auto model = make_lp3_model();
+        model->set_initial_parameters();
+        std::vector<double> theta_hat;
+        for (const auto& p : model->parameters()) theta_hat.push_back(p.value());
+
+        Bulletin17CAnalysis analysis(std::move(model));
+        TA::set_estimated(analysis, true);
+        TA::inject_throwing_covariance_gmm(analysis, theta_hat);
+
+        auto raw_sets = (mode == 0) ? TA::get_parameter_sets_mvn(analysis)
+                                    : TA::get_parameter_sets_linked_mvn(analysis);
+        CHECK_TRUE(!raw_sets.has_value());
+        CHECK_TRUE(analysis.uncertainty_diagnostic_message().find("point estimate is still valid") !=
+                   std::string::npos);
+        CHECK_TRUE(analysis.is_estimated());
+    }
+
+    // 2. UpdatePointEstimateResults sets ERL to NaN without throwing when covariance fails.
+    {
+        auto model = make_lp3_model();
+        model->set_initial_parameters();
+        std::vector<double> theta_hat;
+        for (const auto& p : model->parameters()) theta_hat.push_back(p.value());
+
+        std::vector<ParameterSet> jittered;
+        for (int i = 0; i < 30; ++i) {
+            double offset = 0.001 * (i - 15);
+            std::vector<double> vals(theta_hat.size());
+            for (std::size_t j = 0; j < theta_hat.size(); ++j) {
+                vals[j] = theta_hat[j] + offset * std::max(std::fabs(theta_hat[j]), 1.0);
+            }
+            jittered.emplace_back(std::move(vals), 0.0);
+        }
+
+        Bulletin17CAnalysis analysis(std::move(model));
+        TA::set_estimated(analysis, true);
+        analysis.bayesian_analysis().set_custom_mcmc_results(
+            MCMCResults(ParameterSet(theta_hat, 0.0), std::move(jittered), 0.1),
+            /*skip_information_criteria=*/true);
+        TA::set_empty_analysis_results(analysis);
+        TA::inject_throwing_covariance_gmm(analysis, theta_hat);
+
+        analysis.update_point_estimate_results();
+        CHECK_TRUE(analysis.analysis_results() != nullptr);
+        CHECK_TRUE(std::isnan(analysis.analysis_results()->erl));
+        CHECK_TRUE(std::isfinite(analysis.analysis_results()->aic));
+        CHECK_TRUE(std::isfinite(analysis.analysis_results()->bic));
+    }
+
+    // 3. ComputeCohnStyleConfidenceIntervals returns nullopt without throwing when covariance fails.
+    {
+        auto model = make_lp3_model();
+        model->set_initial_parameters();
+        std::vector<double> theta_hat;
+        for (const auto& p : model->parameters()) theta_hat.push_back(p.value());
+
+        Bulletin17CAnalysis analysis(std::move(model));
+        TA::inject_throwing_covariance_gmm(analysis, theta_hat);
+        CHECK_TRUE(!analysis.compute_cohn_style_confidence_intervals().has_value());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1291,12 +1613,13 @@ int main() {
     test_bootstrap_diagnostics_pivot_rejection();
     test_bootstrap_diagnostics_mahalanobis_rejection();
     test_bootstrap_diagnostics_t19_new_counters_default_zero();
-    test_bootstrap_diagnostics_attempted_replicates_fallback();
+    test_bootstrap_diagnostics_attempted_replicates_and_realizations();
     test_bootstrap_diagnostics_retained_replicates_fallback();
     test_bootstrap_diagnostics_record_gmm_status_routes_every_status();
+    test_bootstrap_diagnostics_bound_repairs_and_rate();
     test_bootstrap_diagnostics_transform_failure_independent_of_pivot_rejection();
     test_bootstrap_diagnostics_add_optimizer_fallbacks_accumulates();
-    test_bootstrap_diagnostics_rates_redefined_over_attempted();
+    test_bootstrap_diagnostics_rates_per_requested_replicate();
     test_acceleration_constants_deterministic();
     test_run_bootstrap_structural();
     test_uncertainty_diagnostic_message_insufficient_valid_sets();
@@ -1338,6 +1661,14 @@ int main() {
     test_positive_parameter_link_relative_se();
     test_pearson_scale_link_relative_se();
     test_smooth_step_and_standardized_magnitude();
+
+    // v2.0.1 additions
+    test_resolve_bootstrap_replicate_retries_until_success();
+    test_resolve_bootstrap_replicate_exhausted_substitutes_parent();
+    test_repair_pivot_parameters_to_bounds();
+    test_cohn_scope_non_lp3_throws_logic_error();
+    test_cohn_scope_censored_or_uncertain_throws_logic_error();
+    test_covariance_failure_graceful_degradation();
 
     return chtest::summary("bulletin17c_analysis");
 }

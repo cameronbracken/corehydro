@@ -1,4 +1,4 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/TimeSeries/ARIMAAnalysis.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/TimeSeries/ARIMAAnalysis.cs @ 0d478ef
 //
 // Bayesian MCMC estimation for an ARIMA(p,d,q) time-series model. A mechanical sibling of
 // ARAnalysis (see ar_analysis.hpp for the full architecture + deviation notes) wrapping the ARIMA
@@ -127,9 +127,12 @@ class ARIMAAnalysis : public AnalysisBase {
         int forecast_steps_for_predict =
             (data_length - arima_->training_time_steps()) + forecasting_time_steps_;
         int n = data_length + forecasting_time_steps_;
+        // Predict rejects negative forecast_steps (v2.0.1); clamp to 0 and trim to leading n.
+        int clamped_forecast_steps = std::max(0, forecast_steps_for_predict);
 
         UncertaintyAnalysisResults uar;
-        uar.mode_curve = arima_->predict_components(map_values, forecast_steps_for_predict).y;
+        uar.mode_curve = leading(
+            arima_->predict_components(map_values, clamped_forecast_steps).y, n);
         uar.mean_curve.assign(static_cast<std::size_t>(n), 0.0);
         uar.confidence_intervals.assign(static_cast<std::size_t>(n), {0.0, 0.0});
 
@@ -141,9 +144,13 @@ class ARIMAAnalysis : public AnalysisBase {
 
         std::vector<std::vector<double>> series(static_cast<std::size_t>(realz));
         for (int idx = 0; idx < realz; ++idx) {
-            series[static_cast<std::size_t>(idx)] = arima_->predict_components(
-                posterior[static_cast<std::size_t>(idx)].values, forecast_steps_for_predict,
-                seeds[static_cast<std::size_t>(idx)]).y;
+            series[static_cast<std::size_t>(idx)] = leading(
+                arima_
+                    ->predict_components(posterior[static_cast<std::size_t>(idx)].values,
+                                         clamped_forecast_steps,
+                                         seeds[static_cast<std::size_t>(idx)])
+                    .y,
+                n);
         }
 
         for (int t = 0; t < n; ++t) {
@@ -177,8 +184,10 @@ class ARIMAAnalysis : public AnalysisBase {
         int data_length = arima_->time_series().count();
         int forecast_steps_for_predict =
             (data_length - arima_->training_time_steps()) + forecasting_time_steps_;
-        analysis_results_->mode_curve =
-            arima_->predict_components(parameters, forecast_steps_for_predict).y;
+        int n = data_length + forecasting_time_steps_;
+        // Predict rejects negative forecast_steps (v2.0.1); clamp to 0 and keep the leading n.
+        analysis_results_->mode_curve = leading(
+            arima_->predict_components(parameters, std::max(0, forecast_steps_for_predict)).y, n);
 
         std::vector<double> true_values = arima_->time_series().values_to_array();
         std::vector<double> model_values(
@@ -188,8 +197,10 @@ class ARIMAAnalysis : public AnalysisBase {
                                                         analysis_results_->mode_curve.size()));
         double rmse = GoodnessOfFit::rmse(true_values, model_values);
 
+        // AIC/BIC use the data likelihood at MAP and are comparable with MLE criteria only when
+        // all active priors are flat (C# 482-487).
         std::vector<double> map_values = results.map.values;
-        double map_log_lh = arima_->log_likelihood(map_values);
+        double map_log_lh = arima_->data_log_likelihood(map_values);
         analysis_results_->aic = GoodnessOfFit::aic(arima_->number_of_parameters(), map_log_lh);
         analysis_results_->bic =
             GoodnessOfFit::bic(data_length, arima_->number_of_parameters(), map_log_lh);
@@ -233,6 +244,12 @@ class ARIMAAnalysis : public AnalysisBase {
     }
 
    private:
+    static std::vector<double> leading(std::vector<double> values, int count) {
+        std::size_t keep = static_cast<std::size_t>(std::max(0, count));
+        if (values.size() > keep) values.resize(keep);
+        return values;
+    }
+
     static std::unique_ptr<ARIMA> require_non_null(std::unique_ptr<ARIMA> model) {
         if (model == nullptr) {
             throw std::invalid_argument("arma");  // C# ArgumentNullException

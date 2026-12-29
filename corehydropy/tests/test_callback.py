@@ -1634,16 +1634,18 @@ def test_an_over_identified_fit_reports_a_real_p_value_from_the_chi_squared_bran
     assert f.covariance.shape == (2, 2)  # p x p, not q x q
 
 
-def test_one_step_is_refused_for_an_over_identified_problem():
-    # The ported estimator's own validation, and the one strategy/identification combination no
-    # just-identified fit on this surface can reach.
-    with pytest.raises(
-        (RuntimeError, ValueError),
-        match="over-identified, so you cannot use the one-step estimation method",
-    ):
-        _gmm_fit3(strategy="OneStep")
+def test_one_step_is_accepted_for_an_over_identified_problem():
+    # BestFit v2.0.1 allows OneStep on over-identified problems, leaving Hansen's J and its p-value
+    # as NaN because the identity weighting matrix is not efficient.
+    f1 = _gmm_fit3(strategy="OneStep")
+    assert f1.degree_of_freedom == 1
+    assert f1.gmm_iterations == 1
+    assert math.isnan(f1.j_stat)
+    assert f1.j_stat_pval is None
     for strategy in ("TwoStep", "Iterative"):
-        assert _gmm_fit3(strategy=strategy).degree_of_freedom == 1
+        f = _gmm_fit3(strategy=strategy)
+        assert f.degree_of_freedom == 1
+        assert math.isfinite(f.j_stat) and f.j_stat >= 0.0
 
 
 def test_the_j_statistic_is_summarized_only_where_it_means_something():

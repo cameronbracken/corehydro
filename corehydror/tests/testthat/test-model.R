@@ -203,11 +203,14 @@ test_that("every model family builds and validates", {
 })
 
 test_that("training_time_steps is required for a series shorter than the default", {
-  # The model default is max(30, floor(0.8 * n)); for a 20-point series that is 30, which
-  # exceeds the series and fails validation until the caller sets it.
-  expect_false(model_validate(model_ar(series, p = 1))$is_valid)
-  expect_match(model_validate(model_ar(series, p = 1))$messages, "Training time steps")
-  expect_true(model_validate(model_ar(series, p = 1, training_time_steps = 15))$is_valid)
+  # BestFit v2.0.1 DefaultTrainingWindow uses max(order + 10, floor(0.8 * n)): a 20-point AR(1)
+  # series defaults to 16 (valid), whereas a 10-point AR(1) series defaults to 11 > 10 and fails
+  # validation until training_time_steps is set explicitly.
+  expect_true(model_validate(model_ar(series, p = 1))$is_valid)
+  short_series <- series[1:10]
+  expect_false(model_validate(model_ar(short_series, p = 1))$is_valid)
+  expect_match(model_validate(model_ar(short_series, p = 1))$messages, "default training window")
+  expect_true(model_validate(model_ar(short_series, p = 1, training_time_steps = 8))$is_valid)
 })
 
 test_that("time-series models reject a censored frame", {

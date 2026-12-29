@@ -1651,8 +1651,9 @@ class DataFrame {
             }
         }
 
-        // Post-processing (mirror the C# ordering of the final steps).
+        // Post-processing (mirror the C# ordering of the final steps, DataFrame.cs:3104-3107).
         dataframe.process_threshold_series();
+        dataframe.calculate_plotting_positions();
         if (create_full_time_series) dataframe.create_full_time_series();
 
         return dataframe;

@@ -3500,7 +3500,13 @@ static AnalysisResult build_and_run_analysis(const std::string& target, const js
         if (construct.contains("seed")) ba.set_prng_seed(construct["seed"].get<int>());
         if (construct.contains("output_length")) ba.set_output_length(construct["output_length"].get<int>());
         analysis.run();
-        auto ci = analysis.compute_cohn_style_confidence_intervals();
+        // BestFit v2.0.1 throws on Cohn CI for non-LP3 or any censored/low-outlier frame; leave
+        // the optional Cohn fields empty when not supported (matches oracle_emitter/Program.cs).
+        std::optional<an::CohnConfidenceIntervalResult> ci;
+        try {
+            ci = analysis.compute_cohn_style_confidence_intervals();
+        } catch (const std::logic_error&) {
+        }
         if (ci.has_value()) {
             r.exceedance = ci->exceedance_probabilities;
             r.point_estimates = ci->point_estimates;

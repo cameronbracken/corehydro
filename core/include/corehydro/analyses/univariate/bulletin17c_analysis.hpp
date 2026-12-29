@@ -1,142 +1,51 @@
-// ported from: upstream/RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/Bulletin17CAnalysis.cs @ c2e6192
+// ported from: upstream/RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/Bulletin17CAnalysis.cs @ 0d478ef
 //
 // The Bulletin 17C flood-frequency analysis (GMM point estimate + uncertainty quantification).
-// This header is delivered across THREE additive slices sharing one class:
-//   * A7 (this file): the class skeleton, run(), the UncertaintyMethod dispatcher, and the DEFAULT
-//     uncertainty path -- MultivariateNormal (GMM sandwich covariance -> Latin-Hypercube MVN
-//     parameter ensemble -> UncertaintyAnalysisResults).
-//   * A8 (adds into this same header): the parametric bootstrap + jackknife acceleration.
-//   * A9 (adds into this same header): the Cohn-style delta-method CI machinery.
-// A8/A9 extend this class ADDITIVELY; A7 declares only what the MVN slice needs.
 //
 // SHIPPED-DEFAULT DEVIATION (C# GOVERNS the enum, this port GOVERNS the shipped default):
-//   The C# ctor (line 118) sets `UncertaintyMethod = LinkedMultivariateNormal`, while the field
-//   initializer (line 228) is `MultivariateNormal`. LinkedMultivariateNormal now SHIPS (X8: its
-//   ~13 link-builder helpers + InfluenceStatistics + the delta-method MVN sampler), but this port
-//   keeps `MultivariateNormal` as the shipped C++ default. That is behavior-preserving: the C#
-//   RunUncertaintyQuantification path (line 666-671) SILENTLY FALLS BACK to plain MultivariateNormal
-//   whenever LinkedMVN returns null, and the LinkedMVN arm itself falls back to plain MVN inline.
+//   The C# ctor sets `UncertaintyMethod = LinkedMultivariateNormal`, while the field initializer
+//   is `MultivariateNormal`. LinkedMultivariateNormal ships, and this port keeps
+//   `MultivariateNormal` as the shipped C++ default.
 //
-// X8 PROVENANCE (LinkedMultivariateNormal, carried verbatim): the shipped C# path samples from
-//   **MultivariateNormal** (NOT MultivariateStudentT), and the influence-function center shift
-//   `etaHat[1]/[2] += shift` (C# 1044 / 1053) is **COMMENTED OUT** in the source. So
-//   ComputeInfluenceStatistics is genuinely computed and then **DISCARDED**. This port mirrors that
-//   EXACTLY: ComputeInfluenceStatistics + its two helpers are ported (real, reachable code), but no
-//   MVT is applied and no center shift the C# source does not apply.
+// UNCERTAINTY-METHOD DISPATCH:
+//   * MultivariateNormal       -> get_parameter_sets_from_multivariate_normal
+//   * Bootstrap                -> get_parameter_sets_from_parametric_bootstrap
+//   * LinkedMultivariateNormal -> get_parameter_sets_from_linked_multivariate_normal
+//   * BiasCorrectedBootstrap   -> get_parameter_sets_from_pivotal_bootstrap
 //
-// UNCERTAINTY-METHOD DISPATCH (C# switch, lines 657-664):
-//   * MultivariateNormal       -> SHIPPED here (get_parameter_sets_from_multivariate_normal).
-//   * Bootstrap                -> SHIPPED in A8 (get_parameter_sets_from_parametric_bootstrap).
-//   * LinkedMultivariateNormal -> SHIPPED (X8: get_parameter_sets_from_linked_multivariate_normal).
-//   * BiasCorrectedBootstrap   -> SHIPPED (X9, reworked in T20:
-//                                 get_parameter_sets_from_pivotal_bootstrap). After X9, the B17C
-//                                 UncertaintyMethod dispatcher has NO throwing arm left.
+// v2.0.1 UPDATE (@ 0d478ef):
+//   * Graceful GMM covariance degradation via `try_get_uncertainty_covariance` (MVN / LinkedMVN),
+//     `try_get_covariance` -> NaN for ERL in `update_point_estimate_results`, and nullopt/baseline
+//     fallback in `compute_cohn_style_confidence_intervals`.
+//   * Ordinary & pivotal bootstrap Phase 1 overhaul (`resolve_bootstrap_replicate`,
+//     `try_fit_bootstrap_realization`): Mahalanobis rejection removed; always clones via
+//     `clone_with_data_frame`; randomized penalty drawn once per realization; ranked starting
+//     candidates tried from `get_ranked_bootstrap_initial_values`; function evals / optimizer
+//     fallbacks / GMM statuses recorded per candidate tried; relaxed converged-within-tolerance
+//     acceptance gate (`gmm_iterations >= 2 && finite(final_obj) && final_obj < q(candidate)`);
+//     `increment_attempted()` called per realization; `retained_replicates` set.
+//   * `create_pivot_yeo_johnson_link`: uses `YeoJohnson::fit_lambda`, falls back to IdentityLink
+//     when non-finite or `|lambda| >= 4.999`.
+//   * Pivotal Phase 3: counts z-limit clips via `increment_pivot_rejection()`, repairs inverse-
+//     linked parameters into model bounds via `repair_pivot_parameters_to_bounds()` (counting
+//     `increment_bound_repair()`), then validates non-throwing (counting
+//     `increment_transform_failure()`).
+//   * `update_point_estimate_results`: pseudo-AIC/BIC use `data_log_likelihood`; RMSE uses
+//     `GoodnessOfFitGuards::rmse_or_nan`; ERL falls back to NaN on covariance failure.
+//   * `acceleration_constants`: deterministic per-slot sequential index-order accumulation.
+//   * `compute_cohn_style_confidence_intervals`: strict scope guard throws `std::logic_error`
+//     (corehydro's convention for C# NotSupportedException) unless DistributionType ==
+//     LogPearsonTypeIII and exact-only data with zero low outliers and zero uncertain/interval/
+//     threshold observations.
 //
 // BAYESIANANALYSIS PLUMBING (C#-vs-port deviation, documented):
-//   The C# ctor builds `new BayesianAnalysis()` whose `Model` is null -- this analysis uses GMM,
-//   not MCMC, and the BayesianAnalysis is only a config + MCMCResults holder (output length, PRNG
-//   seed, credible-interval width, point estimator, SetCustomMCMCResults, Results). The ported
-//   BayesianAnalysis (Phase 4) holds a non-null `ModelBase&`, so this port backs it with a private
-//   zero-parameter `PlumbingModel` stub. With zero parameters BayesianAnalysis::set_up_sampler()
-//   early-returns (Sampler stays null), reproducing the C# null-model behavior EXACTLY -- the
-//   plumbing BayesianAnalysis never builds a sampler and never runs a chain here.
+//   The C# ctor builds `new BayesianAnalysis()` whose `Model` is null; this port backs it with a
+//   private zero-parameter `Bulletin17CPlumbingModel` stub so BayesianAnalysis never builds a
+//   sampler or runs an MCMC chain here.
 //
-// DROPPED / DEFERRED C# surface (each is documented; none is numerical for the shipped scope):
-//   * The XML deserialization ctor (147-219), ToXElement (2382-2401), and all XElement plumbing.
-//   * INotifyPropertyChanged: every RaisePropertyChange, the Model_PropertyChanged /
-//     ProbabilityOrdinates_CollectionChanged / BayesianAnalysis_PropertyChanged handlers, and the
-//     property setters' change cascades -- WPF binding, no compute content.
-//   * CancellationTokenSource / CancelAnalysis / _reprocessGate / SafeProgressReporter / the
-//     Stopwatch ElapsedTime/GMMElapsedTime/UncertaintyElapsedTime timing -- run-lifecycle plumbing.
-//     `async Task RunAsync` -> synchronous `run()`; the `await Task.Run(...)` wrappers vanish.
-//   * `Debug.WriteLine` + swallowed-exception guards -> silent no-throw guards (commented).
-//   * SHIPPED in A8 (this header): GetParameterSetsFromParametricBootstrap (the Bootstrap dispatch
-//     arm), AccelerationConstants (ported but UNCALLED -- the C# only references it from the
-//     deferred BCa/pivot path), the BootstrapResults member, and the BootstrapDiagnostics DTO
-//     (its own support header). See those methods for the per-line C# provenance.
-//   * SHIPPED in A9 (this header): the Cohn-style delta-method CI machinery -- the public
-//     ComputeCohnStyleConfidenceIntervals plus its private helpers (BuildQuadratureGrid,
-//     CohnCholesky, BuildGridFromCholesky, ClampForCovariance, ClampForQuantile,
-//     EvaluateQuantileSafe, WeightedCovariance, CohnAdjustedStudentTCI, EnforceMonotonicity) and the
-//     CohnConfidenceIntervalResult DTO (its own support header). Deterministic (nested Gaussian
-//     quadrature over the GMM fit -- no MCMC/bootstrap seed dependence).
-//   * SHIPPED in X8 (this header): GetParameterSetsFromLinkedMultivariateNormal + its link-builder
-//     helpers (CreatePositiveParameterLink / CreatePearson{Location,Scale}Link / CreateLocationLink /
-//     CreateGammaShapeLink / OrientGammaWedsForLink / CleanWeds / SmoothStep / CreateGammaTailDelta /
-//     StandardizedMagnitude / SafeStandardError / Relative{StandardError,UncertaintyScore} /
-//     LogScaleFromRelativeStandardError) and ComputeInfluenceStatistics / InfluenceStatistics /
-//     ComputeDegreesOfFreedomFromKurtosis / ComputeSkewnessFromInfluence (COMPUTED then DISCARDED --
-//     see the X8 PROVENANCE note above).
-//   * SHIPPED in X9, reworked in T20 (this header): GetParameterSetsFromPivotalBootstrap (the
-//     BiasCorrectedBootstrap dispatch arm) -- the three-phase pivotal bootstrap (bootstrap fits
-//     collecting theta*_b + Sigma*_b, guarded Yeo-Johnson/Log link fitting, and the seeded pivot
-//     draws), plus its CreatePivotYeoJohnsonLink helper. DEFERRED / dropped: the ~617-line GMM
-//     report generator, C# 3168-3785 -- GenerateGMMReport + its ReportAppend* / covariance-table
-//     StringBuilder helpers (pure plain-text formatting, no compute content). AFormulaOverride is a
-//     deferred A9-adjacent member (not declared here).
-//   * T19 UPDATE (this header; upstream-sync, BestFit v2.0.0 @ c2e6192, commits 1b424e3 "Discard
-//     failed bootstrap replicates instead of substituting parent parameters" + 71b7d4b "Extend
-//     bootstrap diagnostics, report, and persistence for discard semantics" + 7efa9d0 "Improving
-//     the bootstrap for B17C" -- the parametric-bootstrap arm ONLY):
-//       - `get_parameter_sets_from_parametric_bootstrap` now matches the NET v2.0.0 C# exactly:
-//         `maxRetries` 5 -> 10; the Mahalanobis rejection threshold is the ADAPTIVE
-//         `ChiSquared(p).InverseCDF(1 - 1/(5B))` (was the fixed 0.9999); and each replicate warm-
-//         starts via Task 18's `clone_with_data_frame()` + `set_parameter_values(thetaHat)` when
-//         low outliers / uncertain / interval / threshold series are present on the parent
-//         DataFrame (the C# `cloneWithDataFrame` local, mirrored EXACTLY) -- otherwise it clones
-//         via the plain `clone()` + `set_data_frame()` path, unchanged from A8.
-//       - IMPORTANT GROUND-TRUTH NOTE (the shipped v2.0.0 C# does NOT match every planning-doc
-//         summary of 1b424e3's *commit message*): 1b424e3 introduced true discard-without-
-//         substitution semantics (a null parameter-set slot, filtered downstream) plus a relaxed
-//         "reject only hard Failure / non-finite" acceptance gate and a >50%-discarded abort
-//         guard, but 7efa9d0 ("Improving the bootstrap for B17C", the LAST commit on this method
-//         before the v2.0.0 tag) REVERTED both of those for GetParameterSetsFromParametricBootstrap
-//         specifically -- the shipped acceptance gate is still the strict `!= Success`, and a
-//         replicate that exhausts every retry still falls back to the parent vector `thetaHat`
-//         (never discarded), so every bootstrap replicate slot is always populated and there is no
-//         abort-on-high-discard-rate path in this arm. This port reproduces the ACTUAL shipped
-//         behavior (verified by re-reading `Bulletin17CAnalysis.cs` at the `c2e6192` pin
-//         byte-for-byte, not the commit message), since that is what the dotnet oracle gate
-//         replays against. The per-replicate retry loop is factored into the new private
-//         `collect_bootstrap_replicate_fit` helper (BootstrapReplicateFit), which T20's
-//         pivot-bootstrap Phase 1 rewrite now shares (the SAME two 7efa9d0 changes above apply
-//         there too -- see `get_parameter_sets_from_pivotal_bootstrap`).
-//       - `BootstrapDiagnostics` gained `AttemptedReplicates` / `RetainedReplicates` (legacy
-//         fallback to `TotalReplicates` / `ValidReplicates`) / `TransformFailures` / the five GMM
-//         `OptimizationStatus` counters / `OptimizerFallbacks` (see its own header); NONE of these
-//         are populated by this arm (the shipped C# never calls their increment/record methods
-//         from GetParameterSetsFromParametricBootstrap), so a diagnostics object built by this
-//         method always reads them through their legacy-fallback defaults.
-//       - `UncertaintyDiagnosticMessage` (C# 409, a plain read-only string property + private
-//         setter): ported as a class member/accessor for API completeness, but NOT populated by
-//         this arm either (the shipped GetParameterSetsFromParametricBootstrap never calls
-//         `SetUncertaintyDiagnosticMessage`); the other uncertainty paths that DO call it keep
-//         their existing "silent no-throw guard" ports, unwired here.
-//   * T20 UPDATE (this header; upstream-sync, BestFit v2.0.0 @ c2e6192 -- the PIVOT arm, renamed
-//     upstream from GetParameterSetsFromPivotBootstrap to `GetParameterSetsFromPivotalBootstrap`):
-//     the pivot arm is where the discard semantics 7efa9d0 reverted for the parametric arm
-//     ACTUALLY shipped. `get_parameter_sets_from_pivotal_bootstrap` now reproduces the shipped
-//     method exactly -- maxRetries 10, the parent covariance through `TryGetCovariance` +
-//     `MakeSymmetricPositiveDefinite` (abort + diagnostic message on failure), the adaptive
-//     `1 - 1/(5B)` Mahalanobis threshold, the conditional `cloneWithDataFrame` warm start, the
-//     per-replicate covariance validation (TryGetCovariance -> regularize -> a throwaway Cholesky)
-//     inside the retry loop, the guarded `CreatePivotYeoJohnsonLink` link builder, an abort (not a
-//     parametric fallback) on a parent-Cholesky failure, a CLIPPED rather than rejected pivot, an
-//     explicit non-finite check on the inverse-linked draw, and a Phase-3 failure that DISCARDS
-//     the slot while incrementing `TransformFailures`, with `RetainedReplicates` set from the
-//     survivors. `IncrementTransformFailure` + the `RetainedReplicates` setter are the ONLY two
-//     new BootstrapDiagnostics members the shipped analysis populates ANYWHERE (IncrementAttempted
-//     / RecordGMMStatus / AddOptimizerFallbacks are never called in the file), and
-//     `IncrementPivotRejection` is now called nowhere (the z-limit became a clip). The single
-//     numerically LIVE change: the pivot arm's `{ PenaltyIsRandom = false }` GMM initializer was
-//     deleted upstream (0 occurrences at c2e6192), so the GMM default `true` applies and H is back
-//     in the sandwich meat of every Sigma*_b. NOT a change (the planning text said otherwise; the
-//     SHIPPED SOURCE GOVERNS): the links are still fitted over ALL B replicates -- there is no
-//     compaction to accepted replicates -- and nothing is dropped for exceeding the z-limit.
-//
-// `EvaluateLogQuantileSafe` (C# 856-880) IS ported below per the A7 brief, though the shipped MVN
-// path does not itself call it (the C# MVN sampler validates via ValidateParameters); it is the
-// safe-quantile guard the LinkedMVN / Cohn paths use and lands here for structural fidelity.
+// DROPPED C# surface (GUI/threading/XML/text-report plumbing, no compute content):
+//   * XML deserialization ctor + ToXElement, INotifyPropertyChanged handlers, cancellation/progress/
+//     reprocess-gate/Stopwatch plumbing, GenerateGMMReport plain-text formatting, AFormulaOverride.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -148,24 +57,27 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "corehydro/analyses/support/analysis_base.hpp"
 #include "corehydro/analyses/support/bootstrap_diagnostics.hpp"
 #include "corehydro/analyses/support/cohn_confidence_interval_result.hpp"
+#include "corehydro/analyses/support/goodness_of_fit_guards.hpp"
 #include "corehydro/analyses/support/i_univariate_analysis.hpp"
 #include "corehydro/estimation/bayesian_analysis.hpp"
 #include "corehydro/estimation/generalized_method_of_moments.hpp"
 #include "corehydro/models/link_functions/asinh_link.hpp"
 #include "corehydro/models/link_functions/log_asinh_link.hpp"
 #include "corehydro/models/support/model_base.hpp"
+#include "corehydro/models/support/model_parameter.hpp"
 #include "corehydro/models/univariate_distribution/bulletin17c_distribution.hpp"
 #include "corehydro/models/univariate_distribution/univariate_distribution_model.hpp"
 #include "corehydro/numerics/data/goodness_of_fit.hpp"
 #include "corehydro/numerics/data/probability_ordinates.hpp"
+#include "corehydro/numerics/data/yeo_johnson.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
-#include "corehydro/numerics/distributions/chi_squared.hpp"
 #include "corehydro/numerics/distributions/multivariate/multivariate_normal.hpp"
 #include "corehydro/numerics/distributions/normal.hpp"
 #include "corehydro/numerics/distributions/pearson_type_iii.hpp"
@@ -182,6 +94,7 @@
 #include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
 #include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
+#include "corehydro/numerics/tools.hpp"
 #include "corehydro/numerics/utilities/extension_methods.hpp"
 
 namespace corehydro::analyses {
@@ -420,58 +333,68 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         return result;
     }
 
-    // C# `ComputeCohnStyleConfidenceIntervals` (C# 2513-2643): the flagship Cohn-style delta-method
-    // confidence intervals. A DETERMINISTIC nested Gaussian-quadrature delta method over the GMM
-    // fit (no MCMC/bootstrap seed dependence). Builds the outer 2^p Cholesky quadrature grid at
-    // theta_hat, recomputes the covariance (with the degeneracy sanity check) and an inner grid per
-    // outer node, then per probability level forms the 2x2 Cov(Q_hat, SE(Q_hat)) and applies Cohn's
-    // adjusted Student-t CI. Returns nullopt when the GMM is null / not estimated (C# `return null`).
+    // C# `ComputeCohnStyleConfidenceIntervals` (C# 2951-3096): LP3 exact-data confidence
+    // intervals via Cohn's delta method with nested Gaussian quadrature. Throws std::logic_error
+    // (corehydro's mapping for C# NotSupportedException) unless DistributionType ==
+    // LogPearsonTypeIII and exact-only data with zero low outliers and zero uncertain/interval/
+    // threshold observations. Returns nullopt when GMM is not estimated or outer covariance fails.
     std::optional<CohnConfidenceIntervalResult> compute_cohn_style_confidence_intervals() {
         using corehydro::numerics::math::linalg::Matrix;
         using corehydro::numerics::math::linalg::MatrixRegularization;
 
-        // C# `if (_gmm == null || !_gmm.IsEstimated) return null;` (C# 2515-2516).
+        std::optional<std::string> unavailable_reason = get_cohn_diagnostic_unavailable_reason();
+        if (unavailable_reason.has_value()) {
+            throw std::logic_error(*unavailable_reason);
+        }
+
         if (!gmm_ || !gmm_->is_estimated()) return std::nullopt;
 
-        int n_prob = static_cast<int>(probability_ordinates_.count());       // C# 2518
-        int p = bulletin17c_distribution_->number_of_parameters();           // C# 2519
-        const std::vector<double> theta_hat = gmm_->best_parameter_set().values;  // C# 2521
+        int n_prob = static_cast<int>(probability_ordinates_.count());
+        int p = bulletin17c_distribution_->number_of_parameters();
+        const std::vector<double> theta_hat = gmm_->best_parameter_set().values;
 
-        // Outer covariance from the GMM sandwich estimator at theta_hat (C# 2525-2526).
-        Matrix sigma_hat = gmm_->get_covariance(clamp_for_covariance(theta_hat));
+        // Outer covariance at theta_hat; failure returns nullopt rather than throwing (C# 2968).
+        Matrix sigma_hat(p);
+        if (!gmm_->try_get_covariance(clamp_for_covariance(theta_hat), true, sigma_hat)) {
+            return std::nullopt;
+        }
         sigma_hat = MatrixRegularization::make_symmetric_positive_definite(sigma_hat);
 
-        // Outer 2^p Cholesky quadrature grid (C# 2529-2531).
+        // Outer 2^p Cholesky quadrature grid.
         const int n_nodes_per_dim = 2;
         auto [outer_grid, outer_weights] =
             build_quadrature_grid(theta_hat, sigma_hat, p, n_nodes_per_dim);
         int n_outer = static_cast<int>(outer_grid.size());
 
-        // Per outer node: recompute the covariance + build the inner grid (C# 2540-2577).
+        // Per outer node: recompute the covariance + build the inner grid (C# 2985-3031).
         std::vector<std::vector<std::vector<double>>> inner_grids(static_cast<std::size_t>(n_outer));
         std::vector<std::vector<double>> inner_weights(static_cast<std::size_t>(n_outer));
         for (int i = 0; i < n_outer; ++i) {
             std::size_t iu = static_cast<std::size_t>(i);
             Matrix sigma_at_i = sigma_hat;
-            // C# try/catch + Debug.WriteLine -> silent no-throw guard falling back to sigma_hat.
             try {
-                Matrix candidate = gmm_->get_covariance(clamp_for_covariance(outer_grid[iu]));
-                candidate = MatrixRegularization::make_symmetric_positive_definite(candidate);
+                Matrix candidate(p);
+                if (!gmm_->try_get_covariance(clamp_for_covariance(outer_grid[iu]), true,
+                                              candidate)) {
+                    sigma_at_i = sigma_hat;
+                } else {
+                    candidate = MatrixRegularization::make_symmetric_positive_definite(candidate);
 
-                // Degeneracy sanity check (C# 2554-2567): fall back to baseline when any diagonal is
-                // NaN/Inf/<=0 or differs from the baseline diagonal by more than 10x or less than 0.1x.
-                bool degenerate = false;
-                for (int d = 0; d < p; ++d) {
-                    double base_var = sigma_hat(d, d);
-                    double grid_var = candidate(d, d);
-                    if (std::isnan(grid_var) || std::isinf(grid_var) || grid_var <= 0.0 ||
-                        (base_var > 0.0 &&
-                         (grid_var > 10.0 * base_var || grid_var < 0.1 * base_var))) {
-                        degenerate = true;
-                        break;
+                    // Degeneracy sanity check: fall back to baseline when any diagonal is
+                    // NaN/Inf/<=0 or differs from baseline by more than 10x or less than 0.1x.
+                    bool degenerate = false;
+                    for (int d = 0; d < p; ++d) {
+                        double base_var = sigma_hat(d, d);
+                        double grid_var = candidate(d, d);
+                        if (std::isnan(grid_var) || std::isinf(grid_var) || grid_var <= 0.0 ||
+                            (base_var > 0.0 &&
+                             (grid_var > 10.0 * base_var || grid_var < 0.1 * base_var))) {
+                            degenerate = true;
+                            break;
+                        }
                     }
+                    sigma_at_i = degenerate ? sigma_hat : candidate;
                 }
-                sigma_at_i = degenerate ? sigma_hat : candidate;
             } catch (...) {
                 sigma_at_i = sigma_hat;
             }
@@ -689,7 +612,7 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         if (!raw_sets) {
             if (uncertainty_diagnostic_message_.empty()) {
                 set_uncertainty_diagnostic_message(
-                    "Uncertainty quantification failed — the covariance matrix from GMM "
+                    "Uncertainty quantification failed - the covariance matrix from GMM "
                     "estimation is not positive-definite. The point estimate is still valid but "
                     "confidence intervals cannot be computed. Consider using a different "
                     "distribution or the Bootstrap/Bias-Corrected Bootstrap uncertainty method.");
@@ -748,30 +671,32 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         bayesian_analysis_.set_custom_mcmc_results(std::move(mcmc), /*skip_information_criteria=*/true);
     }
 
-    // C# `GetParameterSetsFromMultivariateNormal` (C# 865-967 @ c2e6192): draws B parameter sets
+    // C# `TryGetUncertaintyCovariance` (C# 870-879): attempts to retrieve the GMM parameter
+    // covariance for uncertainty sampling, recording the shared "point estimate is still valid"
+    // diagnostic message when it cannot be computed.
+    bool try_get_uncertainty_covariance(const std::vector<double>& theta_hat,
+                                        corehydro::numerics::math::linalg::Matrix& sigma_hat) {
+        if (gmm_->try_get_covariance(theta_hat, true, sigma_hat)) return true;
+
+        set_uncertainty_diagnostic_message(
+            "Uncertainty quantification failed - " +
+            gmm_->covariance_diagnostic().value_or("the GMM covariance matrix is unavailable.") +
+            " The point estimate is still valid but confidence intervals cannot be computed.");
+        return false;
+    }
+
+    // C# `GetParameterSetsFromMultivariateNormal` (C# 884-985): draws B parameter sets
     // from MVN(thetaHat, sigmaHat) via Latin Hypercube (seeded by the BayesianAnalysis PRNG seed),
     // validating each draw and retrying exactly as the C#. Returns nullopt when the GMM sandwich
-    // covariance is not positive-definite, when the rejection rate exceeds 50%, or when fewer than
-    // two draws survive (C# `return null` in all three cases). The C# Parallel.For -> a serial loop
-    // (independent per-index writes; the Interlocked rejection counter and the per-index retry
-    // seeds make the result order-independent, so serial and parallel agree). Progress/cancellation
-    // dropped.
-    //
-    // T20b (v2.0.0 delta): the `acceptedTheta ??= thetaHat` parent substitution the pre-2.0.0
-    // method ended its retry loop with is DELETED upstream, and the shipped source states why
-    // verbatim -- rejected draws "stay as default(ParameterSet) (Values == null) and are filtered
-    // below -- no parent fallback, which would inject zero-variance mass at the parent fit and bias
-    // the uncertainty bounds narrow." So a slot that fails its LHS draw and all ten retries is
-    // counted, left unset, and dropped, and the RETURNED ARRAY IS THE FILTERED ONE (C# 956) -- it
-    // can be shorter than B. That is safe downstream because MultivariateNormal is not in
-    // run_uncertainty_quantification's `is_bootstrap_method` set, so the exact-count guard there is
-    // bypassed and only the shared `< 2` guard applies.
+    // covariance cannot be computed or is not positive-definite, when the rejection rate exceeds
+    // 50%, or when fewer than two draws survive.
     std::optional<std::vector<ParameterSet>> get_parameter_sets_from_multivariate_normal() {
         int b = bayesian_analysis_.output_length();
         std::vector<ParameterSet> results(static_cast<std::size_t>(b));
 
         const std::vector<double> theta_hat = gmm_->best_parameter_set().values;
-        corehydro::numerics::math::linalg::Matrix sigma_hat = gmm_->get_covariance(theta_hat);
+        corehydro::numerics::math::linalg::Matrix sigma_hat(static_cast<int>(theta_hat.size()));
+        if (!try_get_uncertainty_covariance(theta_hat, sigma_hat)) return std::nullopt;
 
         // Validate positive-definiteness by constructing the MVN (throws otherwise) (C# 773-782).
         std::optional<MultivariateNormal> mvn;
@@ -859,236 +784,194 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         return valid_results;
     }
 
-    // T19: one accepted bootstrap-replicate fit, returned by collect_bootstrap_replicate_fit().
-    // T20: `covariance` carries the regularized, Cholesky-factorable replicate covariance
-    // Sigma*_b -- populated ONLY when the caller sets `collect_covariance` (the pivot arm; the
-    // parametric arm never asks for it, exactly as the C# only computes it in the pivot method).
-    struct BootstrapReplicateFit {
-        std::vector<double> params;
-        int function_evaluations = 0;
-        std::optional<corehydro::numerics::math::linalg::Matrix> covariance;
-    };
-
-    // T19/T20: the shared per-replicate bootstrap-fit attempt loop, factored out of
-    // GetParameterSetsFromParametricBootstrap (C# 1990-2045) and reused verbatim by
-    // GetParameterSetsFromPivotalBootstrap's Phase 1 (C# 2227-2288) -- at the c2e6192 pin the two
-    // C# loops are byte-identical except for the pivot arm's extra covariance step (guarded here
-    // by `collect_covariance`), so one helper reproduces both.
-    //
-    // Resamples a bootstrap data frame from `parent_distribution` via the parent's
-    // BootstrapDataFrame, warm-starts the B17C clone through Task 18's `clone_with_data_frame()` +
-    // `set_parameter_values(theta_hat)` when `clone_with_data_frame_flag` is set (mirroring the C#
-    // `cloneWithDataFrame` local EXACTLY -- see the callers), otherwise clones via the plain
-    // `clone()` + `set_data_frame()` path; sets a randomized penalty function; re-fits via GMM
-    // (the GMM's own `penalty_is_random` default `true` is left alone -- T20: the pivot arm's
-    // `new GeneralizedMethodOfMoments(...) { PenaltyIsRandom = false }` initializer was REMOVED
-    // upstream and has ZERO occurrences in the file at c2e6192, so BOTH arms now run the default);
-    // and retries up to `max_retries` times on any exception (a non-Success GMM status, a
-    // Mahalanobis distance from `theta_hat` beyond `mahal_threshold`, or -- when
-    // `collect_covariance` is set -- a covariance that TryGetCovariance rejects, that is not
-    // Cholesky-factorable after regularization), incrementing `diag`'s Mahalanobis-rejection /
-    // retry counters exactly as the C#. Returns the accepted parameter vector + its GMM
-    // function-evaluation count (+ the regularized covariance when requested) on success; nullopt
-    // when every attempt failed -- the CALLER decides fallback-vs-discard semantics for its own
-    // arm (both shipped arms fall back to the parent fit; see the callers below).
-    std::optional<BootstrapReplicateFit> collect_bootstrap_replicate_fit(
-        corehydro::numerics::sampling::MersenneTwister& prng,
-        const UnivariateDistributionBase& parent_distribution,
-        const std::vector<double>& theta_hat,
-        const corehydro::numerics::math::linalg::Matrix& sigma_inv, double mahal_threshold,
-        bool clone_with_data_frame_flag, bool collect_covariance, int max_retries,
-        BootstrapDiagnostics& diag) {
-        int p = static_cast<int>(theta_hat.size());
-        std::optional<std::vector<double>> accepted_params;
-        std::optional<corehydro::numerics::math::linalg::Matrix> accepted_sigma;
-        int accepted_fn_evals = 0;
-
-        for (int attempt = 0; attempt < max_retries && !accepted_params; ++attempt) {
-            try {
-                // Resample a bootstrap frame from the parent (clone used only for sampling).
-                std::unique_ptr<UnivariateDistributionBase> sampling_dist =
-                    parent_distribution.clone();
-                corehydro::models::DataFrame boot_data_frame =
-                    bulletin17c_distribution_->data_frame().BootstrapDataFrame(*sampling_dist,
-                                                                               prng);
-
-                std::unique_ptr<Bulletin17CDistribution> boot_b17c;
-                if (clone_with_data_frame_flag) {
-                    // Warm start at the parent fit: preserves parameter bounds/priors/penalty
-                    // configuration instead of re-deriving defaults from the boot data.
-                    boot_b17c = bulletin17c_distribution_->clone_with_data_frame(boot_data_frame);
-                    boot_b17c->set_parameter_values(theta_hat);
-                } else {
-                    std::unique_ptr<corehydro::models::IGMMModel> cloned =
-                        bulletin17c_distribution_->clone();
-                    boot_b17c.reset(static_cast<Bulletin17CDistribution*>(cloned.release()));
-                    boot_b17c->set_data_frame(std::move(boot_data_frame));
-                }
-                boot_b17c->set_random_penalty_function(theta_hat, &prng);
-
-                // T20: NO PenaltyIsRandom override -- the C# `{ PenaltyIsRandom = false }`
-                // initializer was deleted upstream, so the GMM default (true) governs both arms.
-                GeneralizedMethodOfMoments boot_gmm(*boot_b17c);
-                boot_gmm.estimate();
-                if (boot_gmm.status() != OptimizationStatus::Success)
-                    throw std::runtime_error("bootstrap GMM solver failed");
-
-                // Mahalanobis distance of the bootstrap fit from theta_hat.
-                const std::vector<double>& boot_params = boot_gmm.best_parameter_set().values;
-                double mahal_dist = 0.0;
-                for (int j = 0; j < p; ++j) {
-                    double tmp = 0.0;
-                    for (int k = 0; k < p; ++k)
-                        tmp += sigma_inv(j, k) * (boot_params[static_cast<std::size_t>(k)] -
-                                                  theta_hat[static_cast<std::size_t>(k)]);
-                    mahal_dist += (boot_params[static_cast<std::size_t>(j)] -
-                                   theta_hat[static_cast<std::size_t>(j)]) *
-                                  tmp;
-                }
-                if (mahal_dist > mahal_threshold) {
-                    diag.increment_mahalanobis_rejection();
-                    throw std::runtime_error("bootstrap replicate rejected: Mahalanobis");
-                }
-
-                // T20 (C# 2274-2277, pivot arm only): the replicate covariance must be finite,
-                // regularizable, and Cholesky-factorable -- a failure here retries the WHOLE
-                // replicate, which is why this step lives inside the attempt loop.
-                if (collect_covariance) {
-                    corehydro::numerics::math::linalg::Matrix boot_covariance(p);
-                    if (!boot_gmm.try_get_covariance(boot_params, true, boot_covariance))
-                        throw std::runtime_error(
-                            "the pivot bootstrap GMM covariance could not be computed");
-                    boot_covariance = corehydro::numerics::math::linalg::MatrixRegularization::
-                        make_symmetric_positive_definite(boot_covariance);
-                    // C# `_ = new CholeskyDecomposition(bootCovariance);` -- constructed purely to
-                    // throw on a non-factorable matrix; the factor itself is discarded.
-                    (void)corehydro::numerics::math::linalg::CholeskyDecomposition(boot_covariance);
-                    accepted_sigma = std::move(boot_covariance);
-                }
-
-                accepted_params = boot_params;
-                accepted_fn_evals = boot_gmm.total_function_evaluations();
-            } catch (...) {
-                // C# Debug.WriteLine dropped (silent guard); count a retry when more remain.
-                if (attempt < max_retries - 1) diag.add_retries(1);
-            }
+   public:
+    // C# `internal static T ResolveBootstrapReplicate<T>` (C# 1964-1998): bounded outer retry and
+    // parent-fallback policy shared by ordinary and pivotal bootstrap. Catches attempt exceptions,
+    // retries on nullopt/exception up to max_attempts, adds 1 retry per failed non-final attempt,
+    // and substitutes parent_fallback while incrementing failed_replicates after exhaustion.
+    template <typename T, typename TryAttempt, typename ExceptionHandler = std::nullptr_t>
+    static T resolve_bootstrap_replicate(TryAttempt&& try_attempt, const T& parent_fallback,
+                                         int max_attempts, BootstrapDiagnostics& diagnostics,
+                                         ExceptionHandler&& exception_handler = nullptr) {
+        if (max_attempts < 1) {
+            throw std::out_of_range("max_attempts must be at least 1.");
         }
 
-        if (!accepted_params) return std::nullopt;
-        return BootstrapReplicateFit{std::move(*accepted_params), accepted_fn_evals,
-                                     std::move(accepted_sigma)};
+        for (int attempt = 0; attempt < max_attempts; ++attempt) {
+            std::optional<T> accepted;
+            try {
+                accepted = try_attempt(attempt);
+            } catch (const std::exception& ex) {
+                if constexpr (!std::is_same_v<std::decay_t<ExceptionHandler>, std::nullptr_t>) {
+                    exception_handler(attempt, ex);
+                }
+            } catch (...) {
+                // Non-std::exception caught and retried.
+            }
+
+            if (accepted.has_value()) return std::move(*accepted);
+            if (attempt < max_attempts - 1) diagnostics.add_retries(1);
+        }
+
+        diagnostics.increment_failed();
+        return parent_fallback;
     }
 
-    // C# `GetParameterSetsFromParametricBootstrap` (C# 1941-2073 @ c2e6192): the parametric-
-    // bootstrap UQ path. Draws B resampled data frames from the fitted parent distribution,
-    // re-fits the GMM on each via collect_bootstrap_replicate_fit() (T19), and keeps the accepted
-    // parameter vectors. A degenerate fit (GMM failure, or a Mahalanobis distance from thetaHat
-    // beyond the ADAPTIVE `chi2(p, 1 - 1/(5B))` threshold, T19: was the fixed 0.9999) is retried
-    // up to maxRetries (T19: 10, was 5) times before falling back to the parent vector -- the
-    // shipped v2.0.0 C# still falls back rather than discarding; see the file header's T19 note
-    // for why. The up-front seed cascade (masterPRNG(PRNGSeed) -> B integer seeds -> a
-    // per-replicate MersenneTwister) is IDENTICAL to the ported Bootstrap and is load-bearing for
-    // MersenneTwister parity with the emitter -- do NOT reorder. The C# Parallel.For -> a serial
-    // loop; per-index writes are independent, so the serial counts/results match.
-    // Progress/cancellation/stopwatch lines dropped.
+   private:
+    // C# `TryFitBootstrapRealization` (C# 2130-2255): fits one bootstrap data realization by
+    // cloning via `clone_with_data_frame`, drawing the randomized penalty ONCE, iterating ranked
+    // starting candidates from `get_ranked_bootstrap_initial_values`, recording evals/fallbacks/
+    // GMM status for every candidate tried, applying the relaxed converged-within-tolerance gate
+    // (`gmm_iterations >= 2 && finite(final_obj) && final_obj < q(candidate)`), and optionally
+    // validating a regularizable Cholesky-factorable replicate covariance.
+    bool try_fit_bootstrap_realization(
+        const corehydro::models::DataFrame& bootstrap_data_frame,
+        const std::vector<double>& parent_parameters,
+        corehydro::numerics::sampling::MersenneTwister& prng, bool require_covariance,
+        BootstrapDiagnostics& diagnostics, std::vector<double>& accepted_parameters,
+        std::optional<corehydro::numerics::math::linalg::Matrix>& accepted_covariance) {
+        using corehydro::numerics::math::linalg::CholeskyDecomposition;
+        using corehydro::numerics::math::linalg::Matrix;
+        using corehydro::numerics::math::linalg::MatrixRegularization;
+
+        accepted_parameters.clear();
+        accepted_covariance.reset();
+
+        std::unique_ptr<Bulletin17CDistribution> bootstrap_model =
+            bulletin17c_distribution_->clone_with_data_frame(bootstrap_data_frame);
+        bootstrap_model->set_random_penalty_function(parent_parameters, &prng);
+        std::vector<std::vector<double>> candidates =
+            bootstrap_model->get_ranked_bootstrap_initial_values(parent_parameters);
+
+        for (std::size_t candidate_index = 0; candidate_index < candidates.size();
+             ++candidate_index) {
+            const std::vector<double>& candidate = candidates[candidate_index];
+            for (std::size_t parameter_index = 0; parameter_index < candidate.size();
+                 ++parameter_index) {
+                bootstrap_model->parameters()[parameter_index].set_value(
+                    candidate[parameter_index]);
+            }
+
+            GeneralizedMethodOfMoments bootstrap_gmm(*bootstrap_model);
+            try {
+                bootstrap_gmm.estimate();
+            } catch (...) {
+                // Silent guard (C# Debug.WriteLine dropped); diagnostics recorded below.
+            }
+            diagnostics.add_function_evaluations(bootstrap_gmm.total_function_evaluations());
+            diagnostics.add_optimizer_fallbacks(bootstrap_gmm.optimizer_fallback_count());
+            diagnostics.record_gmm_status(bootstrap_gmm.status());
+
+            const std::vector<double>& best_values = bootstrap_gmm.best_parameter_set().values;
+            bool best_values_finite =
+                best_values.size() == parent_parameters.size() &&
+                std::all_of(best_values.begin(), best_values.end(),
+                            [](double value) { return corehydro::numerics::is_finite(value); });
+            if ((bootstrap_gmm.status() != OptimizationStatus::Success &&
+                 !bootstrap_gmm.converged_within_tolerance()) ||
+                !best_values_finite) {
+                continue;
+            }
+
+            if (bootstrap_gmm.status() != OptimizationStatus::Success) {
+                double start_objective = bootstrap_gmm.q(candidate);
+                double final_objective = bootstrap_gmm.objective_function_value();
+                if (bootstrap_gmm.gmm_iterations() < 2 ||
+                    !corehydro::numerics::is_finite(final_objective) ||
+                    !(final_objective < start_objective)) {
+                    continue;
+                }
+            }
+
+            std::optional<Matrix> bootstrap_covariance;
+            if (require_covariance) {
+                Matrix candidate_covariance(static_cast<int>(parent_parameters.size()));
+                if (!bootstrap_gmm.try_get_covariance(best_values, true, candidate_covariance)) {
+                    continue;
+                }
+                try {
+                    Matrix regularized = MatrixRegularization::make_symmetric_positive_definite(
+                        candidate_covariance);
+                    (void)CholeskyDecomposition(regularized);
+                    bootstrap_covariance = std::move(regularized);
+                } catch (...) {
+                    continue;
+                }
+            }
+
+            accepted_parameters = best_values;
+            accepted_covariance = std::move(bootstrap_covariance);
+            return true;
+        }
+
+        return false;
+    }
+
+    // C# `GetParameterSetsFromParametricBootstrap` (C# 2022-2093): draws B resampled data frames
+    // from the fitted parent distribution and refits via `resolve_bootstrap_replicate` +
+    // `try_fit_bootstrap_realization` (always cloning with DataFrame, ranked initial starts, no
+    // Mahalanobis rejection, parent substitution after 10 attempts).
     std::optional<std::vector<ParameterSet>> get_parameter_sets_from_parametric_bootstrap() {
-        const int max_retries = 10;                                   // T19: 5 -> 10
+        const int max_retries = 10;
         int b = bayesian_analysis_.output_length();
-        int p = bulletin17c_distribution_->number_of_parameters();
         std::vector<ParameterSet> results(static_cast<std::size_t>(b));
 
-        // Up-front seed cascade: master PRNG seeds B per-replicate integers, keyed to the
-        // ORIGINAL replicate index (load-bearing for MT parity -- do NOT reorder).
         corehydro::numerics::sampling::MersenneTwister master_prng(
             static_cast<std::uint32_t>(bayesian_analysis_.prng_seed()));
         std::vector<int> seeds = corehydro::numerics::utilities::next_integers(master_prng, b);
 
-        // Parent distribution cloned + set to thetaHat as the data-generating model.
         const std::vector<double> theta_hat = gmm_->best_parameter_set().values;
         std::unique_ptr<UnivariateDistributionBase> parent_distribution =
             bulletin17c_distribution_->distribution()->clone();
         parent_distribution->set_parameters(theta_hat);
 
-        // Sandwich covariance + inverse for the Mahalanobis rejection. On a singular inverse the
-        // C# regularizes via MatrixRegularization instead of aborting; ported as a try/catch
-        // falling back to the regularized inverse (the C# Debug.WriteLine is a dropped silent
-        // guard).
-        corehydro::numerics::math::linalg::Matrix sigma_hat = gmm_->get_covariance(theta_hat);
-        corehydro::numerics::math::linalg::Matrix sigma_inv(p);
-        try {
-            sigma_inv = sigma_hat.inverse();
-        } catch (...) {
-            sigma_inv = corehydro::numerics::math::linalg::MatrixRegularization::
-                            make_symmetric_positive_definite(sigma_hat)
-                                .inverse();
-        }
-        // T19: adaptive Mahalanobis threshold ChiSq(p) at 1 - 1/(5B) (was the fixed 0.9999) --
-        // rejects extreme draws with p-value < 1/(5B).
-        double mahal_pvalue = 1.0 - 1.0 / (b * 5.0);
-        double mahal_threshold =
-            corehydro::numerics::distributions::ChiSquared(p).inverse_cdf(mahal_pvalue);
-
-        // Diagnostics: TotalReplicates = B.
         BootstrapDiagnostics diag;
         diag.set_total_replicates(b);
 
-        // T19: warm-start every replicate via clone_with_data_frame() (Task 18) when low
-        // outliers / uncertain / interval / threshold series are present on the parent DataFrame
-        // -- mirrors the C# `cloneWithDataFrame` local EXACTLY (C# "Determine if we should clone
-        // with the parent data frame or not").
-        bool clone_with_data_frame_flag =
-            bulletin17c_distribution_->data_frame().number_of_low_outliers() > 0 ||
-            bulletin17c_distribution_->data_frame().uncertain_series().count() > 0 ||
-            bulletin17c_distribution_->data_frame().interval_series().count() > 0 ||
-            bulletin17c_distribution_->data_frame().threshold_series().count() > 0;
-
-        // Serial replicate loop (C# Parallel.For).
         for (int idx = 0; idx < b; ++idx) {
             corehydro::numerics::sampling::MersenneTwister prng(
                 static_cast<std::uint32_t>(seeds[static_cast<std::size_t>(idx)]));
-            std::optional<BootstrapReplicateFit> fit = collect_bootstrap_replicate_fit(
-                prng, *parent_distribution, theta_hat, sigma_inv, mahal_threshold,
-                clone_with_data_frame_flag, /*collect_covariance=*/false, max_retries, diag);
+            std::vector<double> accepted_params = resolve_bootstrap_replicate<std::vector<double>>(
+                [&](int) -> std::optional<std::vector<double>> {
+                    std::unique_ptr<UnivariateDistributionBase> sampling_dist =
+                        parent_distribution->clone();
+                    corehydro::models::DataFrame boot_data_frame =
+                        bulletin17c_distribution_->data_frame().BootstrapDataFrame(*sampling_dist,
+                                                                                   prng);
+                    // Guard against DataFrame::BootstrapDataFrame omitting
+                    // calculate_plotting_positions() (C# DataFrame.cs:3106 calls it unconditionally;
+                    // idempotent no-op once DataFrame::BootstrapDataFrame calls it directly).
+                    if (boot_data_frame.plotting_position_version() == 0) {
+                        boot_data_frame.calculate_plotting_positions();
+                    }
+                    diag.increment_attempted();
 
-            // Fall back to the parent vector after all retries fail -- the shipped v2.0.0 C#
-            // does NOT discard (see the file header's T19 note).
-            std::vector<double> accepted_params;
-            if (fit) {
-                diag.add_function_evaluations(fit->function_evaluations);
-                accepted_params = std::move(fit->params);
-            } else {
-                diag.increment_failed();
-                accepted_params = theta_hat;
-            }
+                    std::vector<double> candidate;
+                    std::optional<corehydro::numerics::math::linalg::Matrix> unused_cov;
+                    if (!try_fit_bootstrap_realization(boot_data_frame, theta_hat, prng,
+                                                       /*require_covariance=*/false, diag,
+                                                       candidate, unused_cov)) {
+                        return std::nullopt;
+                    }
+                    return candidate;
+                },
+                theta_hat, max_retries, diag);
 
             results[static_cast<std::size_t>(idx)] =
                 ParameterSet(std::move(accepted_params), std::numeric_limits<double>::quiet_NaN());
         }
 
-        // Persist the diagnostics on the analysis and return the sets.
+        diag.set_retained_replicates(static_cast<int>(results.size()) - diag.failed_replicates());
         bootstrap_results_ = std::move(diag);
         return results;
     }
 
-    // ================= X9/T20: BiasCorrectedBootstrap (pivotal bootstrap) uncertainty path =================
+    // ================= BiasCorrectedBootstrap (pivotal bootstrap) uncertainty path =================
 
    public:
-    // C# `internal static ILinkFunction CreatePivotYeoJohnsonLink(IReadOnlyList<double> samples,
-    // string parameterName)` (C# 2081-2117; NEW at c2e6192). Fits a Numerics YeoJohnsonLink to one
-    // parameter's bootstrap samples, then VALIDATES it before handing it to the pivot transform:
-    //   * at least two samples, every sample finite (C# 2087-2095);
-    //   * |lambda| < 4.999 -- a fit railed at the YeoJohnson::fit_lambda [-5, 5] optimizer boundary
-    //     is rejected as degenerate (C# 2098-2099);
-    //   * link / d_link / inverse_link finite at EVERY sample (C# 2101-2108).
-    // Any failure -- including the exceptions the ported YeoJohnsonLink values-constructor throws
-    // for a degenerate sample (T2's NaN fit_lambda hardening) -- falls back to an IdentityLink
-    // (C# 2112-2116; the C# Debug.WriteLine is a dropped silent guard). `parameter_name` is kept
-    // for signature parity even though the log line is dropped. Public here because the C#
-    // `internal` + InternalsVisibleTo makes it directly test-visible (see the two transcribed
-    // Bulletin17CAnalysisTests cases in core/tests/test_bulletin17c_analysis.cpp).
-    //
-    // NOTE (T17): the YeoJohnsonLink used here is the NUMERICS one -- upstream deleted the
-    // duplicate RMC.BestFit.Models.LinkFunctions.YeoJohnsonLink, so there is only one left.
+    // C# `internal static ILinkFunction CreatePivotYeoJohnsonLink` (C# 2268-2307): fits lambda via
+    // `YeoJohnson::fit_lambda`, falling back to IdentityLink when non-finite, `|lambda| >= 4.999`,
+    // or any sample produces non-finite link / derivative / inverse_link values.
     static std::unique_ptr<corehydro::numerics::functions::ILinkFunction>
     create_pivot_yeo_johnson_link(const std::vector<double>& samples,
                                   const std::string& parameter_name) {
@@ -1098,19 +981,23 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
                 throw std::invalid_argument(
                     "At least two samples are required to fit a Yeo-Johnson pivot link.");
             for (std::size_t i = 0; i < samples.size(); ++i)
-                if (!std::isfinite(samples[i]))
+                if (!corehydro::numerics::is_finite(samples[i]))
                     throw std::out_of_range("Yeo-Johnson pivot link samples must be finite.");
 
-            auto link = std::make_unique<corehydro::numerics::functions::YeoJohnsonLink>(samples);
-            if (std::abs(link->lambda()) >= 4.999)
-                throw std::runtime_error(
-                    "Yeo-Johnson pivot link lambda fit railed at the optimizer boundary.");
+            double lambda = corehydro::numerics::data::YeoJohnson::fit_lambda(samples);
+            if (!corehydro::numerics::is_finite(lambda) || std::fabs(lambda) >= 4.999) {
+                return std::make_unique<corehydro::numerics::functions::IdentityLink>();
+            }
+
+            auto link = std::make_unique<corehydro::numerics::functions::YeoJohnsonLink>(lambda);
 
             for (std::size_t i = 0; i < samples.size(); ++i) {
                 double eta = link->link(samples[i]);
                 double derivative = link->d_link(samples[i]);
                 double round_trip = link->inverse_link(eta);
-                if (!std::isfinite(eta) || !std::isfinite(derivative) || !std::isfinite(round_trip))
+                if (!corehydro::numerics::is_finite(eta) ||
+                    !corehydro::numerics::is_finite(derivative) ||
+                    !corehydro::numerics::is_finite(round_trip))
                     throw std::runtime_error(
                         "Yeo-Johnson pivot link produced non-finite behavior.");
             }
@@ -1121,89 +1008,92 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         }
     }
 
+    // C# `internal static bool RepairPivotParametersToBounds` (C# 2325-2391): repairs inverse-
+    // linked pivotal parameters into the numerical interior of their model bounds. Non-finite
+    // values substitute the corresponding parent component (or midpoint if parent is non-finite)
+    // before applying the same interior clamp. Returns true if any component was modified.
+    static bool repair_pivot_parameters_to_bounds(
+        std::vector<double>& pivot_parameters, const std::vector<double>& parent_parameters,
+        const std::vector<corehydro::models::ModelParameter>& model_parameters) {
+        if (pivot_parameters.size() != parent_parameters.size() ||
+            pivot_parameters.size() != model_parameters.size()) {
+            throw std::invalid_argument(
+                "Pivot, parent, and model parameter vectors must have the same dimension.");
+        }
+
+        bool repaired = false;
+        for (std::size_t parameter_index = 0; parameter_index < pivot_parameters.size();
+             ++parameter_index) {
+            double lower_bound = model_parameters[parameter_index].lower_bound();
+            double upper_bound = model_parameters[parameter_index].upper_bound();
+            if (!corehydro::numerics::is_finite(lower_bound) ||
+                !corehydro::numerics::is_finite(upper_bound) || lower_bound > upper_bound) {
+                throw std::runtime_error("Pivot parameter " + std::to_string(parameter_index) +
+                                         " has invalid model bounds.");
+            }
+
+            if (lower_bound == upper_bound) {
+                if (pivot_parameters[parameter_index] != lower_bound) {
+                    pivot_parameters[parameter_index] = lower_bound;
+                    repaired = true;
+                }
+                continue;
+            }
+
+            double width = upper_bound - lower_bound;
+            double scale =
+                std::max(1.0, std::max(std::fabs(lower_bound), std::fabs(upper_bound)));
+            double margin = std::min(
+                0.25 * width,
+                std::max(1e-8 * width, 32.0 * corehydro::numerics::kDoubleMachineEpsilon * scale));
+            double interior_lower = lower_bound + margin;
+            double interior_upper = upper_bound - margin;
+            double value = pivot_parameters[parameter_index];
+
+            if (!corehydro::numerics::is_finite(value)) {
+                value = parent_parameters[parameter_index];
+                if (!corehydro::numerics::is_finite(value)) value = lower_bound + 0.5 * width;
+                repaired = true;
+            }
+
+            double repaired_value = std::max(interior_lower, std::min(interior_upper, value));
+            if (repaired_value != pivot_parameters[parameter_index]) {
+                pivot_parameters[parameter_index] = repaired_value;
+                repaired = true;
+            }
+        }
+
+        return repaired;
+    }
+
    private:
-    // C# `GetParameterSetsFromPivotalBootstrap` (C# 2158-2459 @ c2e6192; RENAMED from
-    // GetParameterSetsFromPivotBootstrap): the bias-corrected / pivotal-bootstrap UQ path. THREE
-    // phases:
-    //   Phase 1 (C# 2209-2312): B parametric-bootstrap GMM re-fits through the SHARED
-    //     collect_bootstrap_replicate_fit() helper (T19) -- at c2e6192 this loop is byte-identical
-    //     to the parametric arm's except that it ALSO demands a usable covariance Sigma*_b
-    //     (TryGetCovariance -> MakeSymmetricPositiveDefinite -> a throwaway CholeskyDecomposition
-    //     that throws on a non-factorable matrix, C# 2274-2277) inside the same try, so a bad
-    //     covariance retries the whole replicate. A replicate that exhausts every retry falls back
-    //     to (thetaHat, sigmaHat) and increments Failed (C# 2291-2296).
-    //   Phase 2 (C# 2314-2363): fit link functions from ALL B bootstrap samples -- location
-    //     (idx 0) -> CreatePivotYeoJohnsonLink; scale (idx 1) -> plain LogLink; shape (idx 2, if
-    //     p >= 3) -> CreatePivotYeoJohnsonLink. Transform the parent to link-space, delta-method
-    //     V_eta = G Sigma G', regularize, and take its Cholesky lower factor LHat.
-    //   Phase 3 (C# 2365-2458): per draw, z = LStar^-1 (etaHat - etaStar) + StandardZ*smoothStd
-    //     jitter, CLIPPED to +/- zLimit (6.0), etaDraw = etaHat + LHat*z, InverseLink, a
-    //     finiteness check, then validate. On any failure the slot is LEFT UNSET and
-    //     TransformFailures is incremented; RetainedReplicates counts the populated slots.
-    //
-    // T20 DELTAS from the previous (fc28c0c-era) port, ALL verified against the shipped file:
-    //   1. maxRetries 5 -> 10 (C# 2160).
-    //   2. The parent covariance goes through TryGetCovariance(thetaHat, true, out sigmaHat); a
-    //      failure sets the uncertainty diagnostic message and returns null (C# 2174-2180), and
-    //      the accepted sigmaHat is then REGULARIZED (C# 2181) before every downstream use
-    //      (sigmaInv, the Phase-1 fallback, and V_eta_hat).
-    //   3. The Mahalanobis threshold is the ADAPTIVE ChiSquared(p) at 1 - 1/(5B) (C# 2191-2192;
-    //      was the fixed 0.999 -- numerically identical only at B = 200).
-    //   4. The conditional cloneWithDataFrame warm start (C# 2204-2207), shared with the
-    //      parametric arm through the collector.
-    //   5. `new GeneralizedMethodOfMoments(...) { PenaltyIsRandom = false }` is GONE from the file
-    //      (0 occurrences at c2e6192), so the GMM default `true` now applies -- H is back in the
-    //      sandwich meat of Sigma*_b. This is numerically live and moves the pivot draws.
-    //   6. The Yeo-Johnson links are built through the guarded CreatePivotYeoJohnsonLink (C# 2322,
-    //      2332) rather than `new YeoJohnsonLink(samples)` directly, and the unused scaleSamples
-    //      local is gone.
-    //   7. A parent-Cholesky failure no longer falls back to the parametric bootstrap: it sets the
-    //      diagnostic message and returns null (C# 2353-2360).
-    //   8. Phase 3 CLIPS the pivot to +/- zLimit instead of rejecting the draw (C# 2409), so
-    //      IncrementPivotRejection is no longer called anywhere and the PRNG always consumes
-    //      exactly p StandardZ draws per replicate (the old early `break` made the draw count
-    //      data-dependent).
-    //   9. Phase 3 adds an explicit non-finite check on the inverse-linked theta (C# 2424-2425).
-    //  10. A Phase-3 failure DISCARDS the slot (leaves default(ParameterSet), C# 2437-2438) and
-    //      increments TransformFailures (C# 2434) instead of substituting thetaHat; RetainedReplicates
-    //      is then set from the populated slots (C# 2447-2450). These two are the ONLY new
-    //      BootstrapDiagnostics members the shipped analysis populates anywhere. A discard here is
-    //      made user-visible by the T19 exact-count guard in run_uncertainty_quantification().
-    //
-    // NOT a delta (the brief's planning text said otherwise; the SHIPPED SOURCE GOVERNS): there is
-    // NO compaction to accepted replicates before link fitting. Phase 1 always populates every
-    // bootTheta[idx] (falling back to thetaHat), and Phase 2 fits the links over ALL B samples via
-    // `bootTheta.Select(t => t[0])` (C# 2321, 2331). Likewise the z-limit is a CLIP, not a
-    // rejection -- nothing is dropped for exceeding it.
-    //
-    // The C# Parallel.For -> a serial loop; the MersenneTwister draw cadence (seeds[idx] Phase 1,
-    // seeds[idx]+B Phase 3, one StandardZ(NextDouble()) draw per parameter) is load-bearing for the
-    // emitter's MT parity -- DO NOT reorder. Async/progress/cancellation/stopwatch lines dropped.
+    // C# `GetParameterSetsFromPivotalBootstrap` (C# 2433-2694): three-phase pivotal bootstrap
+    // with ranked multi-start Phase 1 (no Mahalanobis rejection), guarded Yeo-Johnson/Log link
+    // fitting in Phase 2, and z-limit clipping (counted via increment_pivot_rejection), in-place
+    // bound repair (counted via increment_bound_repair), and non-throwing domain validation
+    // (counted via increment_transform_failure) in Phase 3.
     std::optional<std::vector<ParameterSet>> get_parameter_sets_from_pivotal_bootstrap() {
         using corehydro::numerics::math::linalg::Matrix;
         using corehydro::numerics::math::linalg::MatrixRegularization;
+        using FitPair = std::pair<std::vector<double>, Matrix>;
 
-        const int max_retries = 10;              // C# 2160 (T20: was 5)
-        const double smooth_std_scale = 0.01;    // C# 2161
-        const double z_limit = 6.0;              // C# 2162
+        const int max_retries = 10;
+        const double smooth_std_scale = 0.01;
+        const double z_limit = 6.0;
 
-        int b = bayesian_analysis_.output_length();                      // C# 2164
-        int p = bulletin17c_distribution_->number_of_parameters();       // C# 2165
-        std::vector<ParameterSet> results(static_cast<std::size_t>(b));  // C# 2166
+        int b = bayesian_analysis_.output_length();
+        int p = bulletin17c_distribution_->number_of_parameters();
+        std::vector<ParameterSet> results(static_cast<std::size_t>(b));
 
-        // Up-front seed cascade (C# 2167-2168): master PRNG seeds B per-replicate integers.
         corehydro::numerics::sampling::MersenneTwister master_prng(
             static_cast<std::uint32_t>(bayesian_analysis_.prng_seed()));
         std::vector<int> seeds = corehydro::numerics::utilities::next_integers(master_prng, b);
 
-        // Parent distribution cloned + set to thetaHat as the data-generating model (C# 2170-2172).
         const std::vector<double> theta_hat = gmm_->best_parameter_set().values;
         std::unique_ptr<UnivariateDistributionBase> parent_distribution =
             bulletin17c_distribution_->distribution()->clone();
         parent_distribution->set_parameters(theta_hat);
 
-        // T20 (C# 2174-2181): the parent sandwich covariance must be finite and non-degenerate, or
-        // the whole method aborts with a specific diagnostic; the accepted matrix is regularized.
         Matrix sigma_hat(p);
         if (!gmm_->try_get_covariance(theta_hat, true, sigma_hat)) {
             set_uncertainty_diagnostic_message(
@@ -1213,71 +1103,59 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         }
         sigma_hat = MatrixRegularization::make_symmetric_positive_definite(sigma_hat);
 
-        // Sandwich inverse for the Mahalanobis rejection (C# 2184-2190). On a singular inverse the
-        // C# regularizes; port as a try/catch falling back to the regularized inverse
-        // (Debug.WriteLine is a dropped silent guard).
-        Matrix sigma_inv(p);
-        try {
-            sigma_inv = sigma_hat.inverse();
-        } catch (...) {
-            sigma_inv = MatrixRegularization::make_symmetric_positive_definite(sigma_hat).inverse();
-        }
-        // T20: adaptive Mahalanobis threshold ChiSq(p) at 1 - 1/(5B) (C# 2191-2192; was 0.999).
-        double mahal_pvalue = 1.0 - 1.0 / (b * 5.0);
-        double mahal_threshold =
-            corehydro::numerics::distributions::ChiSquared(p).inverse_cdf(mahal_pvalue);
-
-        // Diagnostics (C# 2197): TotalReplicates = B.
         BootstrapDiagnostics diag;
         diag.set_total_replicates(b);
 
-        // T20: the same cloneWithDataFrame warm-start condition the parametric arm uses
-        // (C# 2204-2207) -- mirrored EXACTLY.
-        bool clone_with_data_frame_flag =
-            bulletin17c_distribution_->data_frame().number_of_low_outliers() > 0 ||
-            bulletin17c_distribution_->data_frame().uncertain_series().count() > 0 ||
-            bulletin17c_distribution_->data_frame().interval_series().count() > 0 ||
-            bulletin17c_distribution_->data_frame().threshold_series().count() > 0;
-
-        // --- Phase 1: collect bootstrap fits theta*_b AND Sigma*_b (C# 2209-2312) ---
+        // --- Phase 1: collect bootstrap fits theta*_b AND Sigma*_b (C# 2468-2520) ---
         std::vector<std::vector<double>> boot_theta(static_cast<std::size_t>(b));
         std::vector<Matrix> boot_sigma(static_cast<std::size_t>(b), Matrix(p));
+        FitPair parent_fit(theta_hat, sigma_hat);
         for (int idx = 0; idx < b; ++idx) {
             std::size_t iu = static_cast<std::size_t>(idx);
             corehydro::numerics::sampling::MersenneTwister prng(
-                static_cast<std::uint32_t>(seeds[iu]));  // C# 2223
-            std::optional<BootstrapReplicateFit> fit = collect_bootstrap_replicate_fit(
-                prng, *parent_distribution, theta_hat, sigma_inv, mahal_threshold,
-                clone_with_data_frame_flag, /*collect_covariance=*/true, max_retries, diag);
+                static_cast<std::uint32_t>(seeds[iu]));
+            FitPair accepted_fit = resolve_bootstrap_replicate<FitPair>(
+                [&](int) -> std::optional<FitPair> {
+                    std::unique_ptr<UnivariateDistributionBase> sampling_dist =
+                        parent_distribution->clone();
+                    corehydro::models::DataFrame boot_data_frame =
+                        bulletin17c_distribution_->data_frame().BootstrapDataFrame(*sampling_dist,
+                                                                                   prng);
+                    // Guard against DataFrame::BootstrapDataFrame omitting
+                    // calculate_plotting_positions() (C# DataFrame.cs:3106 calls it unconditionally;
+                    // idempotent no-op once DataFrame::BootstrapDataFrame calls it directly).
+                    if (boot_data_frame.plotting_position_version() == 0) {
+                        boot_data_frame.calculate_plotting_positions();
+                    }
+                    diag.increment_attempted();
 
-            if (fit && fit->covariance) {
-                diag.add_function_evaluations(fit->function_evaluations);  // C# 2281
-                boot_theta[iu] = std::move(fit->params);                   // C# 2298
-                boot_sigma[iu] = std::move(*fit->covariance);              // C# 2299
-            } else {
-                // Fall back to the parent fit if all retries failed (C# 2291-2296).
-                boot_theta[iu] = theta_hat;
-                boot_sigma[iu] = sigma_hat;
-                diag.increment_failed();
-            }
+                    std::vector<double> candidate_parameters;
+                    std::optional<Matrix> candidate_covariance;
+                    if (!try_fit_bootstrap_realization(boot_data_frame, theta_hat, prng,
+                                                       /*require_covariance=*/true, diag,
+                                                       candidate_parameters,
+                                                       candidate_covariance) ||
+                        !candidate_covariance.has_value()) {
+                        return std::nullopt;
+                    }
+                    return FitPair(std::move(candidate_parameters),
+                                   std::move(*candidate_covariance));
+                },
+                parent_fit, max_retries, diag);
+
+            boot_theta[iu] = std::move(accepted_fit.first);
+            boot_sigma[iu] = std::move(accepted_fit.second);
         }
 
-        // --- Phase 2: fit link functions from the bootstrap parameter samples (C# 2314-2363) ---
-        // NO compaction: the links are fitted over ALL B replicates (C# 2321/2331).
+        // --- Phase 2: fit link functions from the bootstrap parameter samples (C# 2525-2575) ---
         std::vector<double> location_samples(static_cast<std::size_t>(b));
         for (int idx = 0; idx < b; ++idx)
             location_samples[static_cast<std::size_t>(idx)] =
                 boot_theta[static_cast<std::size_t>(idx)][0];
 
         std::vector<std::unique_ptr<ILinkFunction>> links(static_cast<std::size_t>(p));
-        // Location (idx 0): guarded Yeo-Johnson fitted to the bootstrap location estimates
-        // (C# 2321-2322).
         links[0] = create_pivot_yeo_johnson_link(location_samples, "location");
-        // Scale (idx 1): plain Log link -- scale is strictly positive (C# 2325; T20: the unused
-        // `scaleSamples` local and its commented-out YeoJohnson alternative are gone upstream).
         links[1] = std::make_unique<corehydro::numerics::functions::LogLink>();
-        // Shape (idx 2, if present): guarded Yeo-Johnson fitted to the shape estimates
-        // (C# 2328-2333).
         if (p >= 3) {
             std::vector<double> shape_samples(static_cast<std::size_t>(b));
             for (int idx = 0; idx < b; ++idx)
@@ -1285,9 +1163,8 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
                     boot_theta[static_cast<std::size_t>(idx)][2];
             links[2] = create_pivot_yeo_johnson_link(shape_samples, "shape");
         }
-        LinkController link_controller(std::move(links));  // C# 2336-2340
+        LinkController link_controller(std::move(links));
 
-        // Transform the parent to link-space and take the parent Cholesky factor (C# 2343-2360).
         std::vector<double> eta_hat = link_controller.link(theta_hat);
         Matrix g_hat = link_controller.link_jacobian(theta_hat);
         Matrix v_eta_hat = g_hat * sigma_hat * g_hat.transpose();
@@ -1296,57 +1173,53 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         try {
             l_hat = corehydro::numerics::math::linalg::CholeskyDecomposition(v_eta_hat).l();
         } catch (...) {
-            // T20 (C# 2353-2359): a parent-Cholesky failure now ABORTS with a diagnostic message
-            // instead of falling back to the parametric bootstrap.
             set_uncertainty_diagnostic_message(
                 "Pivot bootstrap could not factor the parent link-space covariance matrix. Use "
                 "the plain Bootstrap uncertainty method for this analysis.");
             return std::nullopt;
         }
 
-        // --- Phase 3: generate the pivot draws (C# 2365-2458) ---
-        double smooth_std = smooth_std_scale / std::sqrt(static_cast<double>(p));  // C# 2369
-
-        // A single reusable validator clone (serial loop; C# clones per Parallel.For thread).
+        // --- Phase 3: generate the pivot draws (C# 2577-2694) ---
+        double smooth_std = smooth_std_scale / std::sqrt(static_cast<double>(p));
         std::unique_ptr<UnivariateDistributionBase> validator = parent_distribution->clone();
 
         for (int idx = 0; idx < b; ++idx) {
             std::size_t iu = static_cast<std::size_t>(idx);
             corehydro::numerics::sampling::MersenneTwister prng(
-                static_cast<std::uint32_t>(seeds[iu] + b));  // C# 2378
+                static_cast<std::uint32_t>(seeds[iu] + b));
             std::optional<std::vector<double>> accepted_theta;
 
             try {
-                // Transform the bootstrap fit to link-space (C# 2386-2389).
                 std::vector<double> eta_star = link_controller.link(boot_theta[iu]);
                 Matrix g_star = link_controller.link_jacobian(boot_theta[iu]);
                 Matrix v_eta_star = g_star * boot_sigma[iu] * g_star.transpose();
                 v_eta_star = MatrixRegularization::make_symmetric_positive_definite(v_eta_star);
 
                 Matrix l_star =
-                    corehydro::numerics::math::linalg::CholeskyDecomposition(v_eta_star).l();  // C# 2391-2392
-                Matrix l_star_inv = l_star.inverse();  // C# 2393
+                    corehydro::numerics::math::linalg::CholeskyDecomposition(v_eta_star).l();
+                Matrix l_star_inv = l_star.inverse();
 
-                // Pivot: z = L*^-1 (etaHat - etaStar) (C# 2396-2402).
                 Matrix diff_matrix(p, 1);
                 for (int j = 0; j < p; ++j)
                     diff_matrix(j, 0) = eta_hat[static_cast<std::size_t>(j)] -
                                         eta_star[static_cast<std::size_t>(j)];
                 Matrix z_matrix = l_star_inv * diff_matrix;
 
-                // Add the smoothing jitter and CLIP to the z-limit (C# 2405-2410; T20: the old
-                // reject-and-break is gone, so exactly p StandardZ draws are always consumed).
+                // Extract z, add smoothing jitter, and clip to z_limit; clipped draws are
+                // retained and counted via increment_pivot_rejection().
                 std::vector<double> z(static_cast<std::size_t>(p));
+                bool clipped = false;
                 for (int j = 0; j < p; ++j) {
                     std::size_t ju = static_cast<std::size_t>(j);
                     z[ju] = z_matrix(j, 0) +
                             corehydro::numerics::distributions::Normal::standard_z(
                                 prng.next_double()) *
                                 smooth_std;
+                    if (std::fabs(z[ju]) > z_limit) clipped = true;
                     z[ju] = std::max(-z_limit, std::min(z_limit, z[ju]));
                 }
+                if (clipped) diag.increment_pivot_rejection();
 
-                // Map back: etaDraw = etaHat + LHat * z (C# 2413-2420).
                 Matrix z_col(p, 1);
                 for (int j = 0; j < p; ++j) z_col(j, 0) = z[static_cast<std::size_t>(j)];
                 Matrix lz_matrix = l_hat * z_col;
@@ -1355,41 +1228,42 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
                     eta_draw[static_cast<std::size_t>(j)] =
                         eta_hat[static_cast<std::size_t>(j)] + lz_matrix(j, 0);
 
-                // Inverse transform back to real-space, check finiteness, then validate
-                // (C# 2423-2429). The C# `ValidateParameters(theta, true)` throws on an invalid
-                // vector -> the catch below.
                 std::vector<double> theta = link_controller.inverse_link(eta_draw);
-                if (!std::all_of(theta.begin(), theta.end(),
-                                 [](double value) { return std::isfinite(value); }))
-                    throw std::runtime_error("the pivot transform produced non-finite parameters");
-                validator->set_parameters(theta);
-                if (!validator->parameters_valid())
-                    throw std::runtime_error("pivot draw failed parameter validation");
-                accepted_theta = std::move(theta);
+                bool repaired = repair_pivot_parameters_to_bounds(
+                    theta, theta_hat, bulletin17c_distribution_->parameters());
+                if (repaired) diag.increment_bound_repair();
+
+                // Non-throwing parameter validation (C# `validator.ValidateParameters(theta, false)`).
+                bool valid = false;
+                try {
+                    validator->set_parameters(theta);
+                    valid = validator->parameters_valid();
+                } catch (...) {
+                    valid = false;
+                }
+                if (valid) {
+                    accepted_theta = std::move(theta);
+                } else {
+                    diag.increment_transform_failure();
+                }
             } catch (...) {
-                // T20 (C# 2431-2435): the C# Debug.WriteLine is a dropped silent guard; the slot is
-                // DISCARDED (no thetaHat substitution) and TransformFailures is incremented.
                 diag.increment_transform_failure();
             }
 
-            // C# 2437-2438: only a successful draw populates the slot; a failure leaves
-            // default(ParameterSet) (an empty `values`, this port's "unset" -- see parameter_set.hpp).
             if (accepted_theta)
                 results[iu] = ParameterSet(std::move(*accepted_theta),
                                            std::numeric_limits<double>::quiet_NaN());
         }
 
-        // T20 (C# 2447-2450): RetainedReplicates counts the slots that survived Phase 3.
         long long retained = 0;
         for (const ParameterSet& parameter_set : results) {
             if (static_cast<int>(parameter_set.values.size()) == p &&
                 std::all_of(parameter_set.values.begin(), parameter_set.values.end(),
-                            [](double value) { return std::isfinite(value); }))
+                            [](double value) { return corehydro::numerics::is_finite(value); }))
                 ++retained;
         }
         diag.set_retained_replicates(static_cast<int>(retained));
 
-        // Persist the diagnostics on the analysis and return the sets (C# 2451-2453).
         bootstrap_results_ = std::move(diag);
         return results;
     }
@@ -1423,9 +1297,10 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
             ~LinkControllerRestore() { dist->set_link_controller(LinkController()); }
         } restore_guard{bulletin17c_distribution_.get()};
 
-        // Step 1: thetaHat + sandwich covariance from GMM (C# 929-930). BEFORE any link install.
+        // Step 1: thetaHat + sandwich covariance from GMM (C# 1071-1073). BEFORE any link install.
         const std::vector<double> theta_hat = gmm_->best_parameter_set().values;
-        Matrix sigma_hat = gmm_->get_covariance(theta_hat);
+        Matrix sigma_hat(static_cast<int>(theta_hat.size()));
+        if (!try_get_uncertainty_covariance(theta_hat, sigma_hat)) return std::nullopt;
 
         // Step 2: WEDS in natural parameter space (C# 939) -- computed before the temporary links.
         std::vector<double> weds = bulletin17c_distribution_->weighted_error_direction_score(theta_hat);
@@ -1895,53 +1770,60 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         return m3 / (sigma * sigma * sigma);
     }
 
-    // C# `AccelerationConstants(double[] thetaHats)` (C# 2408-2464): the BCa jackknife acceleration
-    // constant a_i = I3_i / (6 * I2_i^1.5), where I2/I3 accumulate the squared/cubed leave-one-out
-    // deltas of each parameter. Ported per the A8 brief for structural fidelity; the C# NEVER calls
-    // it on any shipped path (it is BCa building-block machinery the C# never wires -- the X9 pivot
-    // bootstrap does not use it), so it lands here UNCALLED -- mirroring the A7
-    // evaluate_log_quantile_safe precedent. The
-    // jackknife is fully deterministic (no PRNG). The C# Parallel.For -> a serial loop and
-    // Tools.ParallelAdd -> plain `+=`; a GMM failure is the C#'s swallowed exception (silent guard).
+    // C# `AccelerationConstants(double[] thetaHats)` (C# 2844-2905): BCa jackknife acceleration
+    // constant a_i = I3_i / (6 * I2_i^1.5). Each jackknife slot writes its moment contributions
+    // independently, and the slots are summed sequentially in index order for determinism.
     std::vector<double> acceleration_constants(const std::vector<double>& theta_hats) {
-        bulletin17c_distribution_->data_frame().create_full_time_series();  // C# 2417
-        // C# also reads N = SampleSize (C# 2418) but never uses it downstream; omitted.
+        bulletin17c_distribution_->data_frame().create_full_time_series();
         const auto& full = bulletin17c_distribution_->data_frame().full_time_series();
-        int start_index = full.front()->index();                        // C# 2419
-        int end_index = full.back()->index();                           // C# 2420
-        int p = bulletin17c_distribution_->number_of_parameters();      // C# 2421
-        std::vector<double> i2(static_cast<std::size_t>(p), 0.0);       // C# 2422
-        std::vector<double> i3(static_cast<std::size_t>(p), 0.0);       // C# 2423
-        std::vector<double> a(static_cast<std::size_t>(p), 0.0);        // C# 2424
-        DistributionType type = bulletin17c_distribution_->distribution_type();  // C# `dist.Type`
+        int start_index = full.front()->index();
+        int end_index = full.back()->index();
+        int p = bulletin17c_distribution_->number_of_parameters();
+        std::vector<double> a(static_cast<std::size_t>(p), 0.0);
+        DistributionType type = bulletin17c_distribution_->distribution_type();
 
-        // Serial jackknife over the full inclusive index range (C# Parallel.For 2427-2455).
+        int jackknife_count = end_index - start_index + 1;
+        std::vector<std::vector<double>> second_moments(
+            static_cast<std::size_t>(jackknife_count),
+            std::vector<double>(static_cast<std::size_t>(p), 0.0));
+        std::vector<std::vector<double>> third_moments(
+            static_cast<std::size_t>(jackknife_count),
+            std::vector<double>(static_cast<std::size_t>(p), 0.0));
+
         for (int idx = start_index; idx <= end_index; ++idx) {
             corehydro::models::DataFrame jack_data =
-                bulletin17c_distribution_->data_frame().JackKnife(idx);  // C# 2430
+                bulletin17c_distribution_->data_frame().JackKnife(idx);
             try {
-                Bulletin17CDistribution model(std::move(jack_data), type);  // C# 2437
-                GeneralizedMethodOfMoments gmm(model);                       // C# 2438
-                gmm.estimate();                                             // C# 2439
-                if (gmm.status() == OptimizationStatus::Success) {          // C# 2440
+                Bulletin17CDistribution model(std::move(jack_data), type);
+                GeneralizedMethodOfMoments gmm(model);
+                gmm.estimate();
+                if (gmm.status() == OptimizationStatus::Success) {
                     const std::vector<double>& theta_jack = gmm.best_parameter_set().values;
+                    std::size_t slot = static_cast<std::size_t>(idx - start_index);
                     for (int i = 0; i < p; ++i) {
                         double d = theta_hats[static_cast<std::size_t>(i)] -
                                    theta_jack[static_cast<std::size_t>(i)];
-                        i2[static_cast<std::size_t>(i)] += std::pow(d, 2);  // C# 2445
-                        i3[static_cast<std::size_t>(i)] += std::pow(d, 3);  // C# 2446
+                        second_moments[slot][static_cast<std::size_t>(i)] = std::pow(d, 2);
+                        third_moments[slot][static_cast<std::size_t>(i)] = std::pow(d, 3);
                     }
                 }
             } catch (...) {
-                // C# swallows: the GMM solver can fail to find a solution (silent guard).
+                // Silent guard: failed jackknife slot stays zero.
             }
         }
 
-        // Acceleration constant (C# 2458-2461).
-        for (int i = 0; i < p; ++i)
+        for (int i = 0; i < p; ++i) {
+            double second_moment = 0.0;
+            double third_moment = 0.0;
+            for (int slot = 0; slot < jackknife_count; ++slot) {
+                second_moment += second_moments[static_cast<std::size_t>(slot)]
+                                               [static_cast<std::size_t>(i)];
+                third_moment += third_moments[static_cast<std::size_t>(slot)]
+                                             [static_cast<std::size_t>(i)];
+            }
             a[static_cast<std::size_t>(i)] =
-                i3[static_cast<std::size_t>(i)] /
-                (std::pow(i2[static_cast<std::size_t>(i)], 1.5) * 6.0);
+                third_moment / (std::pow(second_moment, 1.5) * 6.0);
+        }
         return a;
     }
 
@@ -1983,6 +1865,43 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
     }
 
     // ================= A9: Cohn-style delta-method CI helpers =================
+
+    // C# `GetCohnDiagnosticUnavailableReason` (C# 3109-3128): enforces that Cohn diagnostics are
+    // defined only for Log-Pearson Type III with exact-only data and zero low outliers.
+    std::optional<std::string> get_cohn_diagnostic_unavailable_reason() const {
+        if (bulletin17c_distribution_->distribution_type() !=
+            DistributionType::LogPearsonTypeIII) {
+            return std::string(
+                "Cohn-style confidence intervals are supported only for Log-Pearson Type III "
+                "analyses.");
+        }
+
+        if (!bulletin17c_distribution_->has_data_frame()) {
+            return std::string(
+                "Cohn-style confidence intervals require exact data without low outliers, "
+                "uncertain observations, interval censoring, or threshold censoring.");
+        }
+
+        const corehydro::models::DataFrame& data_frame = bulletin17c_distribution_->data_frame();
+        bool has_low_outliers = data_frame.number_of_low_outliers() > 0;
+        if (!has_low_outliers) {
+            for (std::size_t i = 0; i < data_frame.exact_series().count(); ++i) {
+                if (data_frame.exact_series()[i].is_low_outlier()) {
+                    has_low_outliers = true;
+                    break;
+                }
+            }
+        }
+        if (has_low_outliers || data_frame.uncertain_series().count() > 0 ||
+            data_frame.interval_series().count() > 0 ||
+            data_frame.threshold_series().count() > 0) {
+            return std::string(
+                "Cohn-style confidence intervals require exact data without low outliers, "
+                "uncertain observations, interval censoring, or threshold censoring.");
+        }
+
+        return std::nullopt;
+    }
 
     // C# `BuildQuadratureGrid` (C# 2672-2767): Cohn (2013) GRIDMAKE. Regularizes the covariance,
     // builds standardized per-dimension nodes/weights (Gamma quadrature for the scale dim sigma;
@@ -2265,44 +2184,45 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         update_point_estimate_results();
     }
 
-    // C# `UpdatePointEstimateResultsAsync` (C# 2313-2354), synchronous. Sets the model to the
+   public:
+    // C# `UpdatePointEstimateResultsAsync` (C# 2736-2783), synchronous. Sets the model to the
     // selected point estimator, rebuilds the mode curve on the non-exceedance grid, and writes
-    // AIC/BIC (at MAP), RMSE (over Exact + Interval data with plotting-position complements), and
-    // the effective record length (ERL) from the covariance eigen-decomposition.
+    // pseudo-AIC/BIC (data log-likelihood at MAP), RMSE (guarded for positive residual df), and
+    // ERL (NaN on covariance failure).
     void update_point_estimate_results() {
         if (!bayesian_analysis_.results() || !analysis_results_ || !gmm_) return;
 
         const auto& results = *bayesian_analysis_.results();
 
-        // Set point estimator parameters (C# 2319-2323).
+        // Set point estimator parameters.
         const std::vector<double>& parms =
             bayesian_analysis_.point_estimator() == PointEstimateType::PosteriorMean
                 ? results.posterior_mean.values
                 : results.map.values;
         bulletin17c_distribution_->set_parameter_values(parms);
 
-        // Mode curve on the non-exceedance grid (C# 2326-2328).
+        // Mode curve on the non-exceedance grid.
         std::size_t count = probability_ordinates_.count();
         analysis_results_->mode_curve.assign(count, 0.0);
         for (std::size_t i = 0; i < count; ++i)
             analysis_results_->mode_curve[i] =
                 bulletin17c_distribution_->distribution()->inverse_cdf(1.0 - probability_ordinates_[i]);
 
-        // Goodness-of-fit metrics (C# 2330-2345). nt drops the low outliers (C# 2331-2333).
+        // Goodness-of-fit metrics. nt drops the low outliers.
         const corehydro::models::DataFrame& df = bulletin17c_distribution_->data_frame();
         int nt = static_cast<int>(df.exact_series().count()) - df.number_of_low_outliers() +
                  static_cast<int>(df.interval_series().count());
 
-        // logLH at the MAP through a UnivariateDistribution over the frame + distribution (C# 2335).
+        // Pseudo-AIC/BIC: evaluate data log-likelihood at the GMM solution stored in MAP.
         UnivariateDistributionModel univariate_dist(df.clone(),
                                                     bulletin17c_distribution_->distribution()->clone());
-        std::vector<double> map_values = results.map.values;  // log_likelihood takes a mutable ref
-        double log_lh = univariate_dist.log_likelihood(map_values);
+        std::vector<double> map_values = results.map.values;
+        double pseudo_log_likelihood = univariate_dist.data_log_likelihood(map_values);
         int k = bulletin17c_distribution_->number_of_parameters();
-        analysis_results_->aic = GoodnessOfFit::aic(k, log_lh);
-        analysis_results_->bic = GoodnessOfFit::bic(nt, k, log_lh);
+        analysis_results_->aic = GoodnessOfFit::aic(k, pseudo_log_likelihood);
+        analysis_results_->bic = GoodnessOfFit::bic(nt, k, pseudo_log_likelihood);
 
-        // RMSE over Exact + Interval data (C# 2340-2345).
+        // RMSE over Exact + Interval data. Undefined (NaN) when residual df <= 0.
         std::vector<double> values = df.exact_series().values_to_list();
         {
             std::vector<double> iv = df.interval_series().values_to_list();
@@ -2315,14 +2235,20 @@ class Bulletin17CAnalysis : public AnalysisBase, public IUnivariateAnalysis {
         for (std::size_t i = 0; i < df.interval_series().count(); ++i)
             pp.push_back(df.interval_series()[i].plotting_position_complement());
         analysis_results_->rmse =
-            GoodnessOfFit::rmse(values, pp, *bulletin17c_distribution_->distribution());
+            GoodnessOfFitGuards::rmse_or_nan(values, pp, *bulletin17c_distribution_->distribution());
 
-        // Effective record length from the covariance eigen-decomposition (C# 2348-2351).
+        // Effective record length. Falls back to NaN when covariance cannot be computed.
         const std::vector<double> theta_hat = gmm_->best_parameter_set().values;
-        corehydro::numerics::math::linalg::Matrix sigma_hat = gmm_->get_covariance(theta_hat);
-        corehydro::numerics::math::linalg::EigenValueDecomposition eig(sigma_hat);
-        analysis_results_->erl = eig.effective_sample_size();
+        corehydro::numerics::math::linalg::Matrix sigma_hat(k);
+        if (gmm_->try_get_covariance(theta_hat, true, sigma_hat)) {
+            corehydro::numerics::math::linalg::EigenValueDecomposition eig(sigma_hat);
+            analysis_results_->erl = eig.effective_sample_size();
+        } else {
+            analysis_results_->erl = std::numeric_limits<double>::quiet_NaN();
+        }
     }
+
+   private:
 
     // Owned model (deviation). Declared FIRST so it is constructed before gmm_ points into it.
     std::unique_ptr<Bulletin17CDistribution> bulletin17c_distribution_;

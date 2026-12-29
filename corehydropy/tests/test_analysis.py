@@ -201,10 +201,12 @@ def test_estimation_diagnostics_returns_all_three():
     assert len(d["leverage"]["value"]) == len(SMOKE_PEAKS)
     assert math.isfinite(d["leverage"]["total_leverage"])
     assert all(math.isfinite(v) for v in d["leverage"]["leverage"])
-    # Influence (PSIS-LOO)
+    # Influence (PSIS-LOO): at BestFit v2.0.1 (R loo 2.10.0), degenerate tails on short
+    # unconverged chains report +Inf Pareto-k (which propagates to mean_pareto_k).
     assert d["influence"]["count"] == len(SMOKE_PEAKS)
     assert len(d["influence"]["pareto_k"]) == len(SMOKE_PEAKS)
-    assert math.isfinite(d["influence"]["mean_pareto_k"])
+    assert not math.isnan(d["influence"]["mean_pareto_k"])
+    assert any(math.isfinite(v) for v in d["influence"]["pareto_k"])
     assert isinstance(d["influence"]["is_reliable"], bool)
     # Prior influence
     assert d["prior_influence"]["count"] > 0

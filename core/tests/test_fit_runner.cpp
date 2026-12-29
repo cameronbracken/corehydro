@@ -381,6 +381,33 @@ static void test_gmm_diagnostics_shape() {
     CHECK_TRUE(d.prior_influence.empty());
 }
 
+static void test_bayesian_mixture_k_minus_one_shape() {
+    // At BestFit v2.0.1, BayesianAnalysis samples a K-component MixtureModel in K-1 identified
+    // weight coordinates (5 sampled parameters for 2 Normal components, while model_spec carries
+    // all 6 physical parameters). Verify shapes, names, and diagnostics stay aligned with zero
+    // out-of-bounds access.
+    std::vector<double> bimodal = {520, 580, 610, 700, 760, 850, 950, 5000, 5400, 5800, 6300, 6800};
+    std::string construct =
+        R"({"model":{"type":"mixture","families":["Normal","Normal"],"dataset":"bimodal"},)"
+        R"("sampler":"DEMCzs","seed":42,"iterations":100,"warmup_iterations":50,)"
+        R"("number_of_chains":4,"thinning_interval":1,"output_length":100})";
+    support::FitResult r = support::run_fit("BayesianAnalysis", construct, bimodal);
+    CHECK_TRUE(r.parameters.size() == 5u);
+    CHECK_TRUE(r.parameter_names.size() == 5u);
+    CHECK_TRUE(r.chain_dims.size() == 3u && r.chain_dims[2] == 5);
+    CHECK_TRUE(r.draws.size() == static_cast<std::size_t>(r.chain_dims[0]) *
+                                     static_cast<std::size_t>(r.chain_dims[1]) * 5u);
+    CHECK_TRUE(r.posterior.size() == r.posterior_rows * 5u);
+    CHECK_TRUE(r.rhat.size() == 5u && r.ess.size() == 5u);
+    CHECK_TRUE(std::isfinite(r.aic) && std::isfinite(r.bic));
+    spec::JsonValue parsed = spec::parse_json(r.model_spec);
+    CHECK_TRUE(parsed.at("parameter_values").items().size() == 6u);
+
+    support::FitDiagnostics d = support::run_fit_diagnostics("BayesianAnalysis", construct, bimodal);
+    CHECK_TRUE(d.prior_influence.size() == 5u);
+    CHECK_TRUE(d.prior_influence_names.size() == 5u);
+}
+
 int main() {
     test_mle_shape();
     test_hessian_can_be_disabled();
@@ -400,5 +427,6 @@ int main() {
     test_diagnostics_shape();
     test_bayesian_diagnostics_shape();
     test_gmm_diagnostics_shape();
+    test_bayesian_mixture_k_minus_one_shape();
     return chtest::summary("fit_runner");
 }

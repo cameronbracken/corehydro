@@ -261,6 +261,10 @@ inline ExtendedAnalysisResult run_composite(const models::spec::JsonValue& const
         double cl = construct.at("credible_level").as_double();
         if (cl > 0.0 && cl < 1.0) composite.bayesian_analysis().set_credible_interval_width(cl);
     }
+    if (construct.contains("seed")) {
+        int seed = construct.at("seed").as_int();
+        if (seed >= 0) composite.bayesian_analysis().set_prng_seed(seed);
+    }
     composite.run();
 
     ExtendedAnalysisResult r;
@@ -275,7 +279,7 @@ inline ExtendedAnalysisResult run_composite(const models::spec::JsonValue& const
 
 // SpatialGEVAnalysis (X4): fit + regional/site bands (+ optional leave-one-site-out CV).
 inline ExtendedAnalysisResult run_spatial_gev(const models::spec::JsonValue& construct,
-                                              const models::spec::JsonValue& datasets) {
+                                              const models::spec::JsonValue& /*datasets*/) {
     const models::spec::JsonValue& model = construct.at("model");
     std::vector<double> unused;  // spatial_gev carries inline at_site_data / coordinates
     auto base = models::spec::build_model(model, unused);
@@ -401,6 +405,10 @@ inline ExtendedAnalysisResult run_coincident(const models::spec::JsonValue& cons
     if (construct.contains("credible_level")) {
         double cl = construct.at("credible_level").as_double();
         if (cl > 0.0 && cl < 1.0) cfa.bayesian_analysis().credible_interval_width = cl;
+    }
+    if (construct.contains("seed")) {
+        int seed = construct.at("seed").as_int();
+        if (seed >= 0) cfa.bayesian_analysis().prng_seed = seed;
     }
     cfa.run();
 

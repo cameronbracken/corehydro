@@ -1,4 +1,6 @@
-// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Support/AnalysisBase.cs @ fc28c0c
+// ported from: RMC-BestFit/src/RMC.BestFit/Analyses/Support/AnalysisBase.cs @ 0d478ef
+// (v2.0.1 added RaisePropertyChange("AnalysisResults") inside ReprocessIfEstimated's catch block
+// -- GUI/INPC plumbing, dropped here; no numerical change.)
 //
 // Abstract base implementation for analysis classes. This port keeps ONLY the compute contract:
 // the pure-virtual run()/validate() every concrete analysis implements, and the IsEstimated state
