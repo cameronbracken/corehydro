@@ -1,17 +1,22 @@
 // corehydro ADDITION -- toolbox group header, no upstream C# counterpart.
 //
-// Holds the `linalg` group's dispatch arms over QRDecomposition and gauss_jordan_solve
-// (numerics/math/linalg/{qr_decomposition,gauss_jordan_elimination}.hpp). Matrices travel
-// as ONE flattened row-major data vector with `rows`/`cols` in `options` -- the same
-// convention `interpolation.hpp`'s `bilinear` arm uses for its flattened `y` -- rather than
-// as a nested array, keeping the toolbox grammar (flat double vectors + a small options
-// object) uniform across every group. `to_matrix` is this group's local reassembly helper.
+// Holds the `linalg` group's dispatch arms over QRDecomposition, gauss_jordan_solve,
+// EigenValueDecomposition (Jacobi / QL), CholeskyDecomposition::try_cholesky, and
+// Matrix::transpose_multiply. Matrices travel as ONE flattened row-major data vector with
+// `rows`/`cols` in `options` -- the same convention `interpolation.hpp`'s `bilinear` arm uses
+// for its flattened `y` -- rather than as a nested array, keeping the toolbox grammar (flat
+// double vectors + a small options object) uniform across every group. `to_matrix` is this
+// group's local reassembly helper.
 #pragma once
 
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "corehydro/numerics/math/linalg/cholesky_decomposition.hpp"
+#include "corehydro/numerics/math/linalg/eigen_solver_method.hpp"
+#include "corehydro/numerics/math/linalg/eigenvalue_decomposition.hpp"
 #include "corehydro/numerics/math/linalg/gauss_jordan_elimination.hpp"
 #include "corehydro/numerics/math/linalg/matrix.hpp"
 #include "corehydro/numerics/math/linalg/qr_decomposition.hpp"
@@ -19,6 +24,12 @@
 #include "corehydro/numerics/support/toolbox/common.hpp"
 
 namespace corehydro::numerics::support::detail {
+
+inline math::linalg::EigenSolverMethod parse_eigen_solver_method(const std::string& s) {
+    if (s == "jacobi" || s == "Jacobi") return math::linalg::EigenSolverMethod::Jacobi;
+    if (s == "ql" || s == "QL") return math::linalg::EigenSolverMethod::QL;
+    throw std::runtime_error("unknown linalg eigen method '" + s + "'; expected jacobi or ql");
+}
 
 // Reassembles a row-major flattened matrix from a data vector plus its declared shape.
 inline math::linalg::Matrix to_matrix(const std::string& method, const std::vector<double>& flat,
@@ -95,6 +106,69 @@ inline ToolboxResult run_linalg(const std::string& method,
         math::linalg::Matrix B = to_matrix(method, b_flat, rows, b_cols);
         math::linalg::gauss_jordan_solve(A, B);  // in-place: A -> inverse, B -> solution set
         return matrix_result(method == "gauss_jordan_inverse" ? A : B);
+    }
+
+    if (method == "eigen_values" || method == "eigen_vectors" || method == "eigen_summary") {
+        math::linalg::EigenSolverMethod solver =
+            parse_eigen_solver_method(options.value_or("method", "jacobi"));
+        math::linalg::EigenValueDecomposition eig(A, solver);
+        if (method == "eigen_values") {
+            ToolboxResult r;
+            r.values = eig.eigen_values().to_array();
+            return r;
+        }
+        if (method == "eigen_vectors") return matrix_result(eig.eigen_vectors());
+        ToolboxResult r;
+        r.values = {eig.is_converged() ? 1.0 : 0.0, eig.effective_sample_size()};
+        r.names = {"converged", "effective_sample_size"};
+        return r;
+    }
+
+    if (method == "try_cholesky" || method == "try_cholesky_status") {
+        std::optional<math::linalg::CholeskyDecomposition> decomp;
+        double jitter = 0.0;
+        bool ok = false;
+        const bool has_min =
+            options.contains("min_relative_jitter") && !options.at("min_relative_jitter").is_null();
+        const bool has_max =
+            options.contains("max_relative_jitter") && !options.at("max_relative_jitter").is_null();
+        if (has_min || has_max) {
+            double min_jitter = options.value_or(
+                "min_relative_jitter",
+                math::linalg::CholeskyDecomposition::kDefaultMinRelativeJitter);
+            double max_jitter = options.value_or(
+                "max_relative_jitter",
+                math::linalg::CholeskyDecomposition::kDefaultMaxRelativeJitter);
+            ok = math::linalg::CholeskyDecomposition::try_cholesky(A, min_jitter, max_jitter,
+                                                                   decomp, jitter);
+        } else {
+            ok = math::linalg::CholeskyDecomposition::try_cholesky(A, decomp, jitter);
+        }
+        if (method == "try_cholesky_status") {
+            ToolboxResult r;
+            r.values = {ok ? 1.0 : 0.0, jitter};
+            r.names = {"succeeded", "jitter"};
+            return r;
+        }
+        if (!ok) {
+            ToolboxResult r;
+            r.dims = {0, 0};
+            return r;
+        }
+        return matrix_result(decomp->l());
+    }
+
+    if (method == "transpose_multiply") {
+        if (data.size() == 1) return matrix_result(A.transpose_multiply(A));
+        if (!options.contains("b_cols"))
+            throw std::runtime_error(
+                "toolbox method 'linalg.transpose_multiply' needs a 'b_cols' option when matrix B "
+                "is supplied");
+        int b_rows = options.value_or("b_rows", rows);
+        int b_cols = options.at("b_cols").as_int();
+        const std::vector<double>& b_flat = data_at(data, 1, "linalg", method);
+        math::linalg::Matrix B = to_matrix(method, b_flat, b_rows, b_cols);
+        return matrix_result(A.transpose_multiply(B));
     }
 
     throw std::runtime_error("unknown linalg method: " + method);

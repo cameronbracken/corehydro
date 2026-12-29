@@ -18,14 +18,16 @@
 // `optim_minimize()`/`optim_maximize()` call always supplies the objective directly, in R or
 // Python, never by name.
 //
-// Two of the fourteen ported optimizers -- NelderMead and BrentSearch -- deliberately do NOT derive
-// from the Optimizer base (see optimizer.hpp's file header); this runner handles that difference
-// explicitly rather than forcing a common base onto them. Their maximize()/minimize() have no
-// OptimizationStatus, no function_evaluations()/iterations() accessor, and (NelderMead only) no
-// fitness accessor at all -- see run_optimizer's "nelder_mead"/"brent" arms below for how each
-// gap is closed without touching either class's ported algorithm.
+// One of the seventeen ported optimizers -- NelderMead -- deliberately does NOT derive from the
+// Optimizer base (see optimizer.hpp's file header); BrentSearch now derives from Optimizer as of
+// v2.3.0 but remains in its own 1-D arm with compute_hessian defaulting to false so existing
+// callers that omit control.compute_hessian still receive an empty Hessian without extra probes.
+// NelderMead has no OptimizationStatus, no function_evaluations()/iterations() accessor, and no
+// fitness accessor at all -- see run_optimizer's "nelder_mead" arm below for how each gap is
+// closed without touching its ported algorithm.
 #pragma once
 #include <cmath>
+#include <cstddef>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -38,12 +40,15 @@
 #include "corehydro/numerics/math/optimization/augmented_lagrange.hpp"
 #include "corehydro/numerics/math/optimization/bfgs.hpp"
 #include "corehydro/numerics/math/optimization/brent_search.hpp"
+#include "corehydro/numerics/math/optimization/cmaes.hpp"
 #include "corehydro/numerics/math/optimization/constraint/constraint.hpp"
 #include "corehydro/numerics/math/optimization/constraint/constraint_type.hpp"
 #include "corehydro/numerics/math/optimization/constraint/i_constraint.hpp"
 #include "corehydro/numerics/math/optimization/differential_evolution.hpp"
+#include "corehydro/numerics/math/optimization/dynamically_dimensioned_search.hpp"
 #include "corehydro/numerics/math/optimization/golden_section.hpp"
 #include "corehydro/numerics/math/optimization/gradient_descent.hpp"
+#include "corehydro/numerics/math/optimization/lbfgsb.hpp"
 #include "corehydro/numerics/math/optimization/mlsl.hpp"
 #include "corehydro/numerics/math/optimization/multi_start.hpp"
 #include "corehydro/numerics/math/optimization/nelder_mead.hpp"
@@ -54,6 +59,7 @@
 #include "corehydro/numerics/math/optimization/support/local_method.hpp"
 #include "corehydro/numerics/math/optimization/support/optimization_status.hpp"
 #include "corehydro/numerics/math/optimization/support/optimizer.hpp"
+#include "corehydro/numerics/math/optimization/support/optimizer_polish.hpp"
 #include "corehydro/numerics/support/callback_guard.hpp"
 
 namespace corehydro::numerics::support {
@@ -70,13 +76,13 @@ using corehydro::models::spec::JsonValue;
 using Objective = std::function<double(const std::vector<double>&)>;
 
 // A gradient callback: the trial point in, one partial derivative per parameter out. Read only by
-// the three gradient-taking methods ("bfgs", "adam", "gradient_descent"), which mirror the C# classes'
-// optional `Gradient` field -- absent, both fall back to the ported NumericalDerivative.Gradient
-// exactly as a null C# delegate does.
+// the four gradient-taking methods ("bfgs", "lbfgsb", "adam", "gradient_descent"), which mirror
+// the C# classes' optional `Gradient` field -- absent, all fall back to the ported
+// NumericalDerivative.Gradient exactly as a null C# delegate does.
 using Gradient = std::function<std::vector<double>(const std::vector<double>&)>;
 
 // Everything a run may need from the host language. `objective` is always required; `gradient` is
-// read only by the "bfgs"/"adam"/"gradient_descent" methods, and `constraints` only by
+// read only by the "bfgs"/"lbfgsb"/"adam"/"gradient_descent" methods, and `constraints` only by
 // "augmented_lagrange", whose spec's `constraints[i]` object pairs POSITIONALLY with
 // `constraints[i]` here (the serializable half of a constraint -- its type, value and tolerance --
 // travels in the spec; its function half travels here, because a constraint is a callable). Every
@@ -159,11 +165,35 @@ namespace detail {
 inline std::string optim_status_name(opt::OptimizationStatus s) { return opt::status_name(s); }
 
 inline std::vector<double> spec_vector(const JsonValue& spec, const char* key) {
-    if (!spec.contains(key)) return {};
+    if (!spec.contains(key) || spec.at(key).is_null()) return {};
     return spec.at(key).as_double_vector();
 }
 
-// Applies the three tolerance/iteration knobs every one of the fourteen optimizer classes exposes
+// Like spec_vector, plus accepts "-inf"/"inf" string literals so L-BFGS-B callers can express
+// unbounded box coordinates through JSON (json_lite has no non-finite number literals).
+inline std::vector<double> spec_bound_vector(const JsonValue& spec, const char* key) {
+    if (!spec.contains(key) || spec.at(key).is_null()) return {};
+    const auto& items = spec.at(key).items();
+    std::vector<double> out;
+    out.reserve(items.size());
+    for (const JsonValue& v : items) {
+        if (v.type() == JsonValue::Type::String) {
+            const std::string& s = v.as_string();
+            if (s == "-inf" || s == "-Infinity") {
+                out.push_back(-std::numeric_limits<double>::infinity());
+                continue;
+            }
+            if (s == "inf" || s == "+inf" || s == "Infinity") {
+                out.push_back(std::numeric_limits<double>::infinity());
+                continue;
+            }
+        }
+        out.push_back(v.as_double());
+    }
+    return out;
+}
+
+// Applies the three tolerance/iteration knobs every one of the seventeen optimizer classes exposes
 // (max_iterations, absolute_tolerance, relative_tolerance), only when the spec's control object
 // carries the key -- an absent key leaves the ported class's own default untouched.
 template <typename TOpt>
@@ -175,16 +205,17 @@ void apply_common_controls(TOpt& o, const JsonValue& control) {
         o.relative_tolerance = control.at("relative_tolerance").as_double();
 }
 
-// Parses the LocalMethod control shared by "mlsl" and "multi_start". Only the three methods the
-// two classes actually construct are accepted (ADAM/GradientDescent throw "Unsupported local
-// method" inside both -- see local_method.hpp), so rejecting them here names the option rather
-// than surfacing the inner class's message.
+// Parses the LocalMethod control shared by "mlsl", "multi_start", and the global optimizers'
+// `polish_method`. MultiStart and MLSL construct BFGS, NelderMead, Powell, and LBFGSB; global
+// polishing validates against BFGS, NelderMead, and Powell inside Optimizer::validate_polish_method
+// (see local_method.hpp and optimizer.hpp).
 inline opt::LocalMethod parse_local_method(const std::string& s) {
     if (s == "bfgs") return opt::LocalMethod::BFGS;
     if (s == "nelder_mead") return opt::LocalMethod::NelderMead;
     if (s == "powell") return opt::LocalMethod::Powell;
+    if (s == "lbfgsb") return opt::LocalMethod::LBFGSB;
     throw std::runtime_error("unknown local_method: " + s +
-                             " (expected \"bfgs\", \"nelder_mead\" or \"powell\")");
+                             " (expected \"bfgs\", \"nelder_mead\", \"powell\" or \"lbfgsb\")");
 }
 
 // The short spec names for the three ConstraintType members, used by "augmented_lagrange"'s
@@ -257,28 +288,28 @@ struct OptimizerBuild {
 inline OptimizerBuild read_build(const JsonValue& spec) {
     OptimizerBuild b;
     b.method = spec.at("method").as_string();
-    b.lower = spec_vector(spec, "lower");
-    b.upper = spec_vector(spec, "upper");
+    b.lower = spec_bound_vector(spec, "lower");
+    b.upper = spec_bound_vector(spec, "upper");
     b.initial = spec_vector(spec, "initial");
-    b.has_seed = spec.contains("seed");
+    b.has_seed = spec.contains("seed") && !spec.at("seed").is_null();
     if (b.has_seed) b.seed = spec.at("seed").as_int();
-    b.has_control = spec.contains("control");
+    b.has_control = spec.contains("control") && !spec.at("control").is_null();
     if (b.has_control) b.control = spec.at("control");
     return b;
 }
 
 // Builds one fully configured optimizer from `b`, for the top-level dispatch AND for
-// augmented_lagrange's `inner` sub-spec. Returns NULL for the two standalone classes
-// ("nelder_mead"/"brent"), which do not derive from the Optimizer base at all (see the file
-// header) and therefore can be neither returned through this pointer nor used as an
-// AugmentedLagrange inner optimizer -- run_optimizer keeps its own arms for those two, and the
-// "augmented_lagrange" arm rejects them by name before ever calling this.
+// augmented_lagrange's `inner` sub-spec. Returns NULL for "nelder_mead" (which does not derive
+// from the Optimizer base) and "brent" (kept in its own 1-D arm with default compute_hessian =
+// false) -- run_optimizer keeps its own arms for those two, and the "augmented_lagrange" arm
+// rejects them by name before ever calling this.
 //
 // `grad_fn` is the already-guarded analytic gradient, empty unless the caller supplied one; only
-// the "bfgs"/"adam"/"gradient_descent" branches read it. The seed and every method-specific control key
-// are applied here on the DERIVED type (the base has neither); the six base-wide control keys are
-// applied at the bottom, after construction, because MultiStart's constructor sets max_iterations
-// to 100 itself and a caller-supplied value has to win.
+// the "bfgs"/"lbfgsb"/"adam"/"gradient_descent" branches read it. The seed and every
+// method-specific control key are applied here on the DERIVED type (the base has neither); the
+// six base-wide control keys are applied at the bottom, after construction, because MultiStart's
+// constructor sets max_iterations to 100 and CMAES's constructor sets max_function_evaluations to
+// 10000 * D, and a caller-supplied value has to win.
 inline std::unique_ptr<opt::Optimizer> make_optimizer(const OptimizerBuild& b,
                                                       const opt::Optimizer::Objective& adapted,
                                                       const opt::ADAM::GradientFunction& grad_fn) {
@@ -292,14 +323,99 @@ inline std::unique_ptr<opt::Optimizer> make_optimizer(const OptimizerBuild& b,
     if (method == "de") {
         auto de = std::make_unique<opt::DifferentialEvolution>(adapted, Dl, b.lower, b.upper);
         if (b.has_seed) de->prng_seed = b.seed;
-        if (has_control && control.contains("population_size"))
-            de->population_size = control.at("population_size").as_int();
+        if (has_control) {
+            if (control.contains("population_size"))
+                de->population_size = control.at("population_size").as_int();
+            if (control.contains("polish")) de->polish = control.at("polish").as_bool();
+            if (control.contains("polish_method"))
+                de->polish_method = parse_local_method(control.at("polish_method").as_string());
+            if (control.contains("integer_parameters") &&
+                !control.at("integer_parameters").is_null()) {
+                const auto& items = control.at("integer_parameters").items();
+                if (!items.empty()) {
+                    if (items[0].type() == JsonValue::Type::Boolean) {
+                        std::vector<bool> flags;
+                        flags.reserve(items.size());
+                        for (const JsonValue& v : items) {
+                            if (v.type() != JsonValue::Type::Boolean)
+                                throw std::invalid_argument(
+                                    "control 'integer_parameters' cannot mix booleans and indices");
+                            flags.push_back(v.as_bool());
+                        }
+                        de->integer_parameters = std::move(flags);
+                    } else if (items[0].type() == JsonValue::Type::Number) {
+                        std::vector<bool> flags(static_cast<std::size_t>(Dl), false);
+                        for (const JsonValue& v : items) {
+                            if (v.type() != JsonValue::Type::Number)
+                                throw std::invalid_argument(
+                                    "control 'integer_parameters' cannot mix indices and booleans");
+                            double raw = v.as_double();
+                            if (raw != std::trunc(raw))
+                                throw std::invalid_argument(
+                                    "control 'integer_parameters' indices must be whole numbers");
+                            int idx = v.as_int();
+                            if (idx < 0 || idx >= Dl)
+                                throw std::out_of_range(
+                                    "control 'integer_parameters' index " + std::to_string(idx) +
+                                    " out of range for " + std::to_string(Dl) + " parameter(s)");
+                            flags[static_cast<std::size_t>(idx)] = true;
+                        }
+                        de->integer_parameters = std::move(flags);
+                    } else {
+                        throw std::invalid_argument(
+                            "control 'integer_parameters' must be an array of booleans or "
+                            "0-based integer parameter indices");
+                    }
+                }
+            }
+            if (control.contains("initial_population") &&
+                !control.at("initial_population").is_null()) {
+                const auto& items = control.at("initial_population").items();
+                if (!items.empty()) {
+                    if (items[0].type() == JsonValue::Type::Array) {
+                        std::vector<std::vector<double>> pop;
+                        pop.reserve(items.size());
+                        for (const JsonValue& row : items) pop.push_back(row.as_double_vector());
+                        de->initial_population = std::move(pop);
+                    } else if (items[0].type() == JsonValue::Type::Number) {
+                        std::vector<double> flat =
+                            control.at("initial_population").as_double_vector();
+                        if (Dl <= 0 || flat.size() % static_cast<std::size_t>(Dl) != 0)
+                            throw std::invalid_argument(
+                                "flat 'initial_population' length (" +
+                                std::to_string(flat.size()) +
+                                ") must be a multiple of the number of parameters (" +
+                                std::to_string(Dl) + ")");
+                        const std::size_t rows = flat.size() / static_cast<std::size_t>(Dl);
+                        std::vector<std::vector<double>> pop;
+                        pop.reserve(rows);
+                        for (std::size_t r = 0; r < rows; ++r) {
+                            pop.emplace_back(
+                                flat.begin() +
+                                    static_cast<std::ptrdiff_t>(r * static_cast<std::size_t>(Dl)),
+                                flat.begin() + static_cast<std::ptrdiff_t>(
+                                                   (r + 1) * static_cast<std::size_t>(Dl)));
+                        }
+                        de->initial_population = std::move(pop);
+                    } else {
+                        throw std::invalid_argument(
+                            "control 'initial_population' must be a 2D array of rows or a flat "
+                            "row-major array of numbers");
+                    }
+                }
+            }
+        }
         o = std::move(de);
     } else if (method == "particle_swarm") {
         auto ps = std::make_unique<opt::ParticleSwarm>(adapted, Dl, b.lower, b.upper);
         if (b.has_seed) ps->prng_seed = b.seed;
-        if (has_control && control.contains("population_size"))
-            ps->population_size = control.at("population_size").as_int();
+        if (has_control) {
+            if (control.contains("population_size"))
+                ps->population_size = control.at("population_size").as_int();
+            if (control.contains("polish")) ps->polish = control.at("polish").as_bool();
+            if (control.contains("polish_method"))
+                ps->polish_method = parse_local_method(control.at("polish_method").as_string());
+        }
         o = std::move(ps);
     } else if (method == "sce") {
         auto sce = std::make_unique<opt::ShuffledComplexEvolution>(adapted, Dl, b.lower, b.upper);
@@ -312,6 +428,9 @@ inline std::unique_ptr<opt::Optimizer> make_optimizer(const OptimizerBuild& b,
                 sce->cce_iterations = control.at("cce_iterations").as_int();
             if (control.contains("tolerance_steps"))
                 sce->tolerance_steps = control.at("tolerance_steps").as_int();
+            if (control.contains("polish")) sce->polish = control.at("polish").as_bool();
+            if (control.contains("polish_method"))
+                sce->polish_method = parse_local_method(control.at("polish_method").as_string());
         }
         o = std::move(sce);
     } else if (method == "simulated_annealing") {
@@ -328,13 +447,48 @@ inline std::unique_ptr<opt::Optimizer> make_optimizer(const OptimizerBuild& b,
                 sa->update_cycles = control.at("update_cycles").as_int();
             if (control.contains("temperature_cycles"))
                 sa->temperature_cycles = control.at("temperature_cycles").as_int();
-            // SimulatedAnnealing declares and validates tolerance_steps and then never reads it
-            // (see simulated_annealing.hpp's hazard 1); applied anyway so the class's own
-            // validation still sees what the caller asked for.
             if (control.contains("tolerance_steps"))
                 sa->tolerance_steps = control.at("tolerance_steps").as_int();
+            if (control.contains("polish")) sa->polish = control.at("polish").as_bool();
+            if (control.contains("polish_method"))
+                sa->polish_method = parse_local_method(control.at("polish_method").as_string());
         }
         o = std::move(sa);
+    } else if (method == "cmaes") {
+        std::unique_ptr<opt::CMAES> cmaes =
+            b.initial.empty()
+                ? std::make_unique<opt::CMAES>(adapted, Dl, b.lower, b.upper)
+                : std::make_unique<opt::CMAES>(adapted, Dl, b.initial, b.lower, b.upper);
+        if (b.has_seed) cmaes->prng_seed = b.seed;
+        if (has_control) {
+            if (control.contains("population_size"))
+                cmaes->population_size = control.at("population_size").as_int();
+            if (control.contains("initial_step_size"))
+                cmaes->initial_step_size = control.at("initial_step_size").as_double();
+            if (control.contains("restarts"))
+                cmaes->restarts = control.at("restarts").as_int();
+            if (control.contains("polish")) cmaes->polish = control.at("polish").as_bool();
+            if (control.contains("polish_method"))
+                cmaes->polish_method = parse_local_method(control.at("polish_method").as_string());
+        }
+        o = std::move(cmaes);
+    } else if (method == "dds") {
+        std::unique_ptr<opt::DynamicallyDimensionedSearch> dds =
+            b.initial.empty()
+                ? std::make_unique<opt::DynamicallyDimensionedSearch>(adapted, Dl, b.lower, b.upper)
+                : std::make_unique<opt::DynamicallyDimensionedSearch>(adapted, Dl, b.initial,
+                                                                      b.lower, b.upper);
+        if (b.has_seed) dds->prng_seed = b.seed;
+        if (has_control) {
+            if (control.contains("evaluation_budget"))
+                dds->evaluation_budget = control.at("evaluation_budget").as_int();
+            if (control.contains("perturbation_size"))
+                dds->perturbation_size = control.at("perturbation_size").as_double();
+            if (control.contains("polish")) dds->polish = control.at("polish").as_bool();
+            if (control.contains("polish_method"))
+                dds->polish_method = parse_local_method(control.at("polish_method").as_string());
+        }
+        o = std::move(dds);
     } else if (method == "multi_start") {
         auto ms = std::make_unique<opt::MultiStart>(adapted, Di, b.initial, b.lower, b.upper);
         if (b.has_seed) ms->prng_seed = b.seed;
@@ -355,7 +509,21 @@ inline std::unique_ptr<opt::Optimizer> make_optimizer(const OptimizerBuild& b,
             mlsl->method = parse_local_method(control.at("local_method").as_string());
         o = std::move(mlsl);
     } else if (method == "bfgs") {
-        o = std::make_unique<opt::BFGS>(adapted, Di, b.initial, b.lower, b.upper, grad_fn);
+        auto bfgs = std::make_unique<opt::BFGS>(adapted, Di, b.initial, b.lower, b.upper, grad_fn);
+        if (has_control && control.contains("scale_initial_inverse_hessian"))
+            bfgs->scale_initial_inverse_hessian =
+                control.at("scale_initial_inverse_hessian").as_bool();
+        o = std::move(bfgs);
+    } else if (method == "lbfgsb") {
+        auto lbfgsb =
+            std::make_unique<opt::LBFGSB>(adapted, Di, b.initial, b.lower, b.upper, grad_fn);
+        if (has_control) {
+            if (control.contains("memory_size"))
+                lbfgsb->memory_size = control.at("memory_size").as_int();
+            if (control.contains("max_line_search_steps"))
+                lbfgsb->max_line_search_steps = control.at("max_line_search_steps").as_int();
+        }
+        o = std::move(lbfgsb);
     } else if (method == "powell") {
         o = std::make_unique<opt::Powell>(adapted, Di, b.initial, b.lower, b.upper);
     } else if (method == "adam" || method == "gradient_descent") {
@@ -407,12 +575,13 @@ inline std::unique_ptr<opt::Optimizer> make_optimizer(const OptimizerBuild& b,
 }  // namespace detail
 
 // Runs the optimizer named by `spec_json["method"]` (one of "de", "particle_swarm", "sce",
-// "simulated_annealing", "multi_start", "mlsl", "bfgs", "powell", "adam", "gradient_descent",
-// "nelder_mead", "brent", "golden_section", "augmented_lagrange") against `callbacks.objective`,
-// and returns a flat OptimResult. Spec grammar:
+// "simulated_annealing", "cmaes", "dds", "multi_start", "mlsl", "bfgs", "lbfgsb", "powell",
+// "adam", "gradient_descent", "nelder_mead", "brent", "golden_section", "augmented_lagrange")
+// against `callbacks.objective`, and returns a flat OptimResult. Spec grammar:
 //
-//   {"method": "de|particle_swarm|sce|simulated_annealing|multi_start|mlsl|bfgs|powell|adam|
-//               gradient_descent|nelder_mead|brent|golden_section|augmented_lagrange",
+//   {"method": "de|particle_swarm|sce|simulated_annealing|cmaes|dds|multi_start|mlsl|bfgs|
+//               lbfgsb|powell|adam|gradient_descent|nelder_mead|brent|golden_section|
+//               augmented_lagrange",
 //    "lower": [...], "upper": [...], "initial": [...],
 //    "maximize": false, "seed": 12345,
 //    "constraints": [{"type": "eq|le|ge", "value": 22.0, "tolerance": 1e-8}],
@@ -421,37 +590,48 @@ inline std::unique_ptr<opt::Optimizer> make_optimizer(const OptimizerBuild& b,
 //    "control": {"max_iterations": 1000, "max_function_evaluations": 100000,
 //                "absolute_tolerance": 1e-8, "relative_tolerance": 1e-8,
 //                "report_failure": true, "compute_hessian": false,
-//                "population_size": 30, "complexes": 5, "cce_iterations": 5,
-//                "tolerance_steps": 20, "initial_temperature": 10, "min_temperature": 0.1,
-//                "cooling_rate": 0.95, "update_cycles": 4, "temperature_cycles": 10,
-//                "local_method": "bfgs", "local_absolute_tolerance": 1e-8,
-//                "local_relative_tolerance": 1e-8, "polish": true,
+//                "population_size": 30, "integer_parameters": [0, 2],
+//                "initial_population": [[...], ...],
+//                "complexes": 5, "cce_iterations": 5, "tolerance_steps": 20,
+//                "initial_temperature": 10, "min_temperature": 0.1, "cooling_rate": 0.95,
+//                "update_cycles": 4, "temperature_cycles": 10,
+//                "initial_step_size": 0.3, "restarts": 9,
+//                "evaluation_budget": 1000, "perturbation_size": 0.2,
+//                "polish": true, "polish_method": "nelder_mead",
+//                "local_method": "bfgs|nelder_mead|powell|lbfgsb",
+//                "local_absolute_tolerance": 1e-8, "local_relative_tolerance": 1e-8,
+//                "scale_initial_inverse_hessian": false,
+//                "memory_size": 10, "max_line_search_steps": 20,
 //                "alpha": 0.001, "beta1": 0.9, "beta2": 0.999}}
 //
 // "de"/"particle_swarm"/"sce"/"simulated_annealing"/"brent"/"golden_section" need "lower"/"upper"
-// only; "bfgs"/"powell"/"mlsl"/"multi_start"/"adam"/"gradient_descent"/"nelder_mead" additionally
-// need "initial" (all three are then required to be the same length -- the underlying ctors
-// validate this; see each optimizer's own header). "brent" and "golden_section" are one-dimensional and read only the
-// first bound of each. "seed" only applies to the six stochastic methods ("de", "particle_swarm",
-// "sce", "simulated_annealing", "multi_start", "mlsl": all six default their own prng_seed to
-// 12345 when omitted, matching the ported class field default). Every "control" key is applied
-// only when present; an absent key leaves the ported class's own default -- which for
-// "multi_start" includes max_iterations, set to 100 by ITS CONSTRUCTOR rather than by a field
-// initializer, so the control application below must (and does) come after construction. Each
-// method reads only the control keys of its own class; the R and Python surfaces reject the rest
-// by name rather than letting them look like they did something (see R/optim.R's kOptimMethods).
-// "alpha" is read by "adam" and "gradient_descent"; "beta1"/"beta2" by "adam" alone.
-// `callbacks.gradient` is likewise read only by those three methods -- absent, all fall back to the
-// ported NumericalDerivative.Gradient exactly as a null C# `Gradient` delegate does.
+// only; "cmaes" and "dds" accept optional "initial" (selecting the 5-arg constructor when
+// present); "bfgs"/"lbfgsb"/"powell"/"mlsl"/"multi_start"/"adam"/"gradient_descent"/"nelder_mead"
+// require "initial" (all three are then required to be the same length -- the underlying ctors
+// validate this; see each optimizer's own header). "brent" and "golden_section" are
+// one-dimensional and read only the first bound of each. "lower"/"upper" accept "-inf"/"inf"
+// string literals so "lbfgsb" callers can express unbounded coordinates through JSON. "seed"
+// applies to the eight stochastic methods ("de", "particle_swarm", "sce", "simulated_annealing",
+// "cmaes", "dds", "multi_start", "mlsl": all eight default their own prng_seed to 12345 when
+// omitted, matching the ported class field default). Every "control" key is applied only when
+// present; an absent key leaves the ported class's own default -- which for "multi_start"
+// includes max_iterations = 100 and for "cmaes" includes max_function_evaluations = 10000 * D,
+// both set by THEIR CONSTRUCTORS rather than by field initializers, so the control application
+// below must (and does) come after construction. Each method reads only the control keys of its
+// own class; the R and Python surfaces reject the rest by name rather than letting them look like
+// they did something (see R/optim.R's kOptimMethods). "alpha" is read by "adam" and
+// "gradient_descent"; "beta1"/"beta2" by "adam" alone. `callbacks.gradient` is read by "bfgs",
+// "lbfgsb", "adam", and "gradient_descent" -- absent, all fall back to the ported
+// NumericalDerivative.Gradient exactly as a null C# `Gradient` delegate does.
 //
 // "constraints" and "inner" belong to "augmented_lagrange" and to nothing else. Each
 // `constraints[i]` object carries the SERIALIZABLE half of one constraint (its type, the value it
 // is compared against, and the feasibility tolerance, default 1E-8); its FUNCTION half is
 // `callbacks.constraints[i]`, paired positionally. "inner" names the borrowed inner optimizer,
-// which may be any method except "augmented_lagrange" itself and the two standalone classes
-// ("nelder_mead"/"brent", which do not derive from the Optimizer base); each vector it omits falls
-// back to the top-level one, and an absent "inner" means BFGS over the top-level vectors, the
-// shape every upstream C# test uses. AugmentedLagrange::optimize() still drives the inner
+// which may be any Optimizer-subclass multi-dimensional method (including "lbfgsb", "cmaes",
+// "dds") except "augmented_lagrange" itself, "nelder_mead", and "brent"; each vector it omits
+// falls back to the top-level one, and an absent "inner" means BFGS over the top-level vectors,
+// the shape every upstream C# test uses. AugmentedLagrange::optimize() still drives the inner
 // optimizer through minimize(), but v2.2.0 scales the primary objective inside the augmented
 // Lagrangian, so an outer maximize request searches in the requested direction.
 // Argument-shape validation beyond what the ported constructors
@@ -478,11 +658,11 @@ inline OptimResult run_optimizer(const std::string& spec_json, const OptimCallba
     JsonValue spec = corehydro::models::spec::parse_json(spec_json);
     std::string method = spec.at("method").as_string();
     bool maximize = spec.value_or("maximize", false);
-    bool has_control = spec.contains("control");
+    bool has_control = spec.contains("control") && !spec.at("control").is_null();
     JsonValue control = has_control ? spec.at("control") : JsonValue{};
 
-    std::vector<double> lower = detail::spec_vector(spec, "lower");
-    std::vector<double> upper = detail::spec_vector(spec, "upper");
+    std::vector<double> lower = detail::spec_bound_vector(spec, "lower");
+    std::vector<double> upper = detail::spec_bound_vector(spec, "upper");
     std::vector<double> initial = detail::spec_vector(spec, "initial");
 
     GuardedObjective guarded = make_guarded_objective(objective, maximize);
@@ -494,14 +674,15 @@ inline OptimResult run_optimizer(const std::string& spec_json, const OptimCallba
 
     OptimResult result;
 
-    // The eleven Optimizer-subclass methods all take the same shape: build and configure the
-    // class (detail::make_optimizer, shared with the "augmented_lagrange" arm's inner optimizer),
-    // drive it through ITS OWN minimize()/maximize(), and read the base's accessor surface.
-    // "nelder_mead" and "brent" are handled by their own arms below because neither derives from
-    // that base; "augmented_lagrange" has its own arm because it takes a borrowed inner optimizer
-    // and a set of constraint callbacks that no other method has.
-    if (method == "bfgs" || method == "adam" || method == "gradient_descent") {
-        // The three methods that take a SECOND host-language callback. Its guard shares the
+    // The Optimizer-subclass methods all take the same shape: build and configure the class
+    // (detail::make_optimizer, shared with the "augmented_lagrange" arm's inner optimizer), drive
+    // it through ITS OWN minimize()/maximize(), and read the base's accessor surface.
+    // "nelder_mead" (standalone) and "brent" (1-D arm with default compute_hessian = false) have
+    // their own arms below; "augmented_lagrange" has its own arm because it takes a borrowed
+    // inner optimizer and a set of constraint callbacks that no other method has.
+    if (method == "bfgs" || method == "lbfgsb" || method == "adam" ||
+        method == "gradient_descent") {
+        // The four methods that take a SECOND host-language callback. Its guard shares the
         // objective guard's abort state so a throw in either callback stops both, and so the
         // single rethrow below covers both.
         int D = static_cast<int>(initial.size());
@@ -593,11 +774,14 @@ inline OptimResult run_optimizer(const std::string& spec_json, const OptimCallba
         if (inner_build.method == "augmented_lagrange")
             throw std::runtime_error(
                 "the inner optimizer cannot also be an augmented_lagrange optimizer");
-        if (inner_build.method == "nelder_mead" || inner_build.method == "brent")
+        if (inner_build.method == "nelder_mead")
             throw std::runtime_error(
-                "optimizer '" + inner_build.method +
-                "' cannot be an augmented_lagrange inner optimizer: it does not derive from the "
-                "ported Optimizer base");
+                "optimizer 'nelder_mead' cannot be an augmented_lagrange inner optimizer: it does "
+                "not derive from the ported Optimizer base");
+        if (inner_build.method == "brent")
+            throw std::runtime_error(
+                "optimizer 'brent' cannot be an augmented_lagrange inner optimizer: it is a 1D "
+                "scalar search");
         std::unique_ptr<opt::Optimizer> inner =
             detail::make_optimizer(inner_build, adapted, nullptr);
 
@@ -694,7 +878,15 @@ inline OptimResult run_optimizer(const std::string& spec_json, const OptimCallba
             throw std::runtime_error("optimizer 'brent' needs 'lower' and 'upper' bounds");
         opt::BrentSearch brent(
             [&guarded](double x) { return guarded(std::vector<double>{x}); }, lower[0], upper[0]);
-        if (has_control) detail::apply_common_controls(brent, control);
+        // BrentSearch derives from Optimizer as of v2.3.0 (carrying iterations/status/hessian/
+        // max_function_evaluations/report_failure/compute_hessian). Default compute_hessian to
+        // false here so existing callers/tests that omit control.compute_hessian continue to see
+        // an empty Hessian and pay no extra finite-difference probes unless explicitly requested.
+        brent.compute_hessian = false;
+        if (has_control) {
+            detail::apply_common_controls(brent, control);
+            detail::apply_optimizer_controls(brent, control);
+        }
         try {
             if (maximize) brent.maximize(); else brent.minimize();
         } catch (...) {
@@ -702,25 +894,14 @@ inline OptimResult run_optimizer(const std::string& spec_json, const OptimCallba
             throw;
         }
         guarded.rethrow_if_aborted();
-        // BrentSearch exposes best_parameter() + best_fitness() (added in a prior task for
-        // Powell's LineMinimization) but no iterations()/status (see the file header) -- iterations
-        // left at OptimResult's default (0), status always "Success", matching NelderMead's
-        // convention above. best_fitness() is already in the internal function_scale sign
-        // convention (its own header documents this), so it un-applies exactly like
-        // fill_optimizer_result's `value` above. function_evaluations is GuardedObjective's own
-        // counter, every call here having gone through it (unlike NelderMead's arm, there is no
-        // extra unguarded probe -- best_fitness() already carries the value).
-        result.parameters = {brent.best_parameter()};
-        result.value = maximize ? -brent.best_fitness() : brent.best_fitness();
-        result.function_evaluations = guarded.call_count();
-        result.status = "Success";
+        detail::fill_optimizer_result(result, brent, maximize);
     }
 
     return result;
 }
 
 // The objective-only form, kept so every caller that needs no second callback -- which is every
-// method except "bfgs"/"adam"/"gradient_descent" -- compiles and reads unchanged.
+// method except "bfgs"/"lbfgsb"/"adam"/"gradient_descent" -- compiles and reads unchanged.
 inline OptimResult run_optimizer(const std::string& spec_json, const Objective& objective) {
     return run_optimizer(spec_json, OptimCallbacks{objective, nullptr, {}});
 }

@@ -78,12 +78,41 @@ inline int double_to_int(double v, const char* method) {
     return static_cast<int>(v);
 }
 
+inline std::vector<double> arg_numbers_allow_nonfinite(const JsonValue& arr) {
+    const auto& items = arr.items();
+    std::vector<double> out;
+    out.reserve(items.size());
+    for (const JsonValue& v : items) {
+        if (v.is_null()) {
+            out.push_back(std::numeric_limits<double>::quiet_NaN());
+        } else if (v.type() == JsonValue::Type::String) {
+            const std::string& s = v.as_string();
+            if (s == "nan" || s == "NaN")
+                out.push_back(std::numeric_limits<double>::quiet_NaN());
+            else if (s == "inf" || s == "+inf" || s == "Infinity")
+                out.push_back(std::numeric_limits<double>::infinity());
+            else if (s == "-inf" || s == "-Infinity")
+                out.push_back(-std::numeric_limits<double>::infinity());
+            else
+                throw std::invalid_argument("invalid numeric entry '" + s + "'");
+        } else {
+            out.push_back(v.as_double());
+        }
+    }
+    return out;
+}
+
 }  // namespace detail
 
 // Evaluates `method` against the univariate distribution described by `spec_json`.
 //
 // Methods, with their args and the length of `values`:
-//   pdf / log_pdf / cdf / quantile   args = the evaluation vector, values = same length
+//   pdf / log_pdf / cdf / quantile / inverse_ccdf
+//                                    args = the evaluation vector, values = same length
+//   parameter_set_quantiles          args = {"parameter_sets": [[...], ...], "probabilities": [...]}
+//                                           or [[[...], ...], [...]],
+//                                    values = M*K row-major quantiles followed by M valid flags
+//                                             (1.0 or 0.0)
 //   moments                          args = [],        values = 8, names set
 //   mean median mode sd skewness kurtosis minimum maximum
 //                                    args = [],        values = 1
@@ -109,13 +138,15 @@ inline DistResult run_dist_values(const std::string& spec_json, const std::strin
     JsonValue spec = models::spec::parse_json(spec_json);
     std::unique_ptr<UnivariateDistributionBase> d = build_univariate(spec);
     DistResult r;
-    if (method == "pdf" || method == "log_pdf" || method == "cdf" || method == "quantile") {
+    if (method == "pdf" || method == "log_pdf" || method == "cdf" || method == "quantile" ||
+        method == "inverse_ccdf") {
         r.values.reserve(args.size());
         for (double x : args) {
             if (method == "pdf") r.values.push_back(d->pdf(x));
             else if (method == "log_pdf") r.values.push_back(d->log_pdf(x));
             else if (method == "cdf") r.values.push_back(d->cdf(x));
-            else r.values.push_back(d->inverse_cdf(x));
+            else if (method == "quantile") r.values.push_back(d->inverse_cdf(x));
+            else r.values.push_back(d->inverse_ccdf(x));
         }
         return r;
     }
@@ -133,13 +164,47 @@ inline DistResult run_dist(const std::string& spec_json, const std::string& meth
     std::unique_ptr<UnivariateDistributionBase> d = build_univariate(spec);
     DistResult r;
 
-    if (method == "pdf" || method == "log_pdf" || method == "cdf" || method == "quantile") {
+    if (method == "pdf" || method == "log_pdf" || method == "cdf" || method == "quantile" ||
+        method == "inverse_ccdf") {
         for (double x : detail::arg_numbers(args)) {
             if (method == "pdf") r.values.push_back(d->pdf(x));
             else if (method == "log_pdf") r.values.push_back(d->log_pdf(x));
             else if (method == "cdf") r.values.push_back(d->cdf(x));
-            else r.values.push_back(d->inverse_cdf(x));
+            else if (method == "quantile") r.values.push_back(d->inverse_cdf(x));
+            else r.values.push_back(d->inverse_ccdf(x));
         }
+        return r;
+    }
+    if (method == "parameter_set_quantiles") {
+        const JsonValue* ps_json = nullptr;
+        const JsonValue* prob_json = nullptr;
+        if (args.type() == JsonValue::Type::Object) {
+            ps_json = &args.at("parameter_sets");
+            prob_json = &args.at("probabilities");
+        } else if (args.type() == JsonValue::Type::Array && args.items().size() == 2) {
+            ps_json = &args.items()[0];
+            prob_json = &args.items()[1];
+        } else {
+            throw std::invalid_argument(
+                "distribution method 'parameter_set_quantiles' expects "
+                "{\"parameter_sets\": [[...], ...], \"probabilities\": [...]} or "
+                "[[[...], ...], [...]]");
+        }
+        std::vector<std::vector<double>> parameter_sets;
+        const auto& ps_rows = ps_json->items();
+        parameter_sets.reserve(ps_rows.size());
+        for (const JsonValue& row : ps_rows)
+            parameter_sets.push_back(detail::arg_numbers_allow_nonfinite(row));
+        std::vector<double> probabilities = prob_json->as_double_vector();
+        std::vector<bool> valid_flags;
+        std::vector<std::vector<double>> quantiles =
+            d->parameter_set_quantiles(parameter_sets, probabilities, valid_flags);
+        const std::size_t m = quantiles.size();
+        const std::size_t k = probabilities.size();
+        r.values.reserve(m * k + m);
+        for (const auto& row : quantiles)
+            for (double v : row) r.values.push_back(v);
+        for (bool ok : valid_flags) r.values.push_back(ok ? 1.0 : 0.0);
         return r;
     }
     if (method == "parameter_names") {
@@ -420,6 +485,10 @@ inline std::string mvn_spec_string(const MultivariateNormal& m, const JsonValue&
 //   alpha                   args = [],                   values = dimension        (Dirichlet)
 //   alpha_sum               args = [],                   values = 1                (Dirichlet)
 //   number_of_trials        args = [],                   values = 1               (Multinomial)
+//   categorical_indices     args = {"uniforms": [...], "cumulative_weights"?: [...],
+//                                   "inclusive"?: false}
+//                                  or [[cw...], [u...], inclusive?] or [u...],
+//                           values = len(uniforms) 0-based indices                (Multinomial)
 //   parameters_valid        args = [],                   values = 1
 //
 // `median` and `mode` are MultivariateNormal and MultivariateStudentT (both return the centre)
@@ -571,6 +640,57 @@ inline DistResult run_mvdist(const std::string& spec_json, const std::string& me
     if (method == "number_of_trials") {
         if (!mn) return no_such("number_of_trials");
         r.values = {static_cast<double>(mn->number_of_trials())};
+        return r;
+    }
+    if (method == "categorical_indices") {
+        if (!mn) return no_such("categorical_indices");
+        auto default_cumulative = [&]() {
+            const std::vector<double>& p = mn->probabilities();
+            std::vector<double> cum(p.size());
+            double acc = 0.0;
+            for (std::size_t i = 0; i < p.size(); ++i) {
+                acc += p[i];
+                cum[i] = acc;
+            }
+            return cum;
+        };
+        std::vector<double> cumulative_weights;
+        std::vector<double> uniforms;
+        bool inclusive = false;
+        if (args.type() == JsonValue::Type::Object) {
+            uniforms = args.at("uniforms").as_double_vector();
+            inclusive = args.value_or("inclusive", false);
+            if (args.contains("cumulative_weights") && !args.at("cumulative_weights").is_null())
+                cumulative_weights = args.at("cumulative_weights").as_double_vector();
+            else
+                cumulative_weights = default_cumulative();
+        } else if (args.type() == JsonValue::Type::Array) {
+            const auto& items = args.items();
+            if (!items.empty() && items[0].type() == JsonValue::Type::Array) {
+                if (items.size() < 2 || items.size() > 3)
+                    throw std::invalid_argument(
+                        "multivariate method 'categorical_indices' nested-array args must be "
+                        "[cumulative_weights, uniforms] or [cumulative_weights, uniforms, "
+                        "inclusive]");
+                cumulative_weights = items[0].as_double_vector();
+                uniforms = items[1].as_double_vector();
+                if (items.size() == 3) {
+                    inclusive = items[2].type() == JsonValue::Type::Boolean
+                                    ? items[2].as_bool()
+                                    : (items[2].as_double() != 0.0);
+                }
+            } else {
+                cumulative_weights = default_cumulative();
+                uniforms = detail::arg_numbers(args);
+            }
+        } else {
+            throw std::invalid_argument(
+                "multivariate method 'categorical_indices' expects a JSON object or array");
+        }
+        std::vector<int> indices =
+            Multinomial::categorical_indices(cumulative_weights, uniforms, inclusive);
+        r.values.reserve(indices.size());
+        for (int idx : indices) r.values.push_back(static_cast<double>(idx));
         return r;
     }
     if (method == "covariance") {

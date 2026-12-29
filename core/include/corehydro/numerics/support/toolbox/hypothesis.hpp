@@ -1,30 +1,32 @@
 // corehydro ADDITION -- toolbox group header, no upstream C# counterpart.
 //
-// Holds the `hypothesis` group's dispatch arms over the thirteen ported hypothesis tests
+// Holds the `hypothesis` group's dispatch arms over the ported hypothesis tests
 // (numerics/data/hypothesis_tests.hpp, itself a port of the C# `Numerics.Data.Statistics.
 // HypothesisTests` static class). Every method but `f_models` reads one data vector (a
-// one-sample test) or two (a two-sample test) and returns `detail::scalar(p)`, the 2-sided
-// p-value; `f_models` takes NO data (its four inputs -- `sse_restricted`, `sse_full`,
-// `df_restricted`, `df_full` -- are all scalar options) and returns a NAMED two-value result,
+// one-sample test) or two (a two-sample test) and returns `detail::scalar(...)`; `f_models`
+// takes NO data (its four inputs -- `sse_restricted`, `sse_full`, `df_restricted`, `df_full` --
+// are all scalar options) and returns a NAMED two-value result,
 // `names = {"f_statistic", "p_value"}`.
 //
-// Each arm inherits the exact C# `ArgumentException` guard `hypothesis_tests.hpp` preserves
-// (see that header's own file comment for the two integer-arithmetic quirks and the `Math.Sign`
-// mirror it transcribes verbatim rather than "cleans up"):
+// Each arm inherits the exact C# `ArgumentException` guard `hypothesis_tests.hpp` preserves:
 //   one_sample_t          sample.size() >= 2
-//   equal_variance_t       combined sample size >= 3
-//   unequal_variance_t     no guard (mirrors upstream: there is none there either)
-//   paired_t               the two samples the same length
-//   f                      each sample >= 2 observations
-//   f_models               df_restricted != df_full; df_full > 0
-//   jarque_bera            no guard
-//   wald_wolfowitz          no guard
-//   mann_kendall             sample.size() >= 10
-//   ljung_box                no guard (returns NaN if the ACF cannot be computed)
-//   mann_whitney              sample1.size() <= sample2.size(); each > 3; combined > 20
-//   linear_trend              indices and sample the same length
-//   unimodality               sample.size() >= 10 (and returns NaN, not a throw, if either
-//                             internal GaussianMixtureModel fit fails -- upstream catches)
+//   equal_variance_t      combined sample size >= 3
+//   unequal_variance_t    no guard (mirrors upstream: there is none there either)
+//   paired_t              the two samples the same length
+//   f                     each sample >= 2 observations
+//   f_models              df_restricted > df_full; df_full > 0
+//   jarque_bera           no guard
+//   wald_wolfowitz        sample.size() >= 3
+//   mann_kendall          sample.size() >= 10
+//   ljung_box             sample.size() >= 2 (returns NaN if the ACF cannot be computed)
+//   mann_whitney          sample1.size() <= sample2.size(); each > 3; combined > 20
+//   linear_trend          indices and sample the same length
+//   unimodality           sample.size() >= 10 (returns NaN if internal GMM fit fails;
+//                         optional `realizations` + `seed` selects the parametric bootstrap)
+//   two_sample_ks         both samples non-empty, finite, and sorted ascending -> scalar D
+//   hartigan_dip          finite sample (empty -> 0.0) -> scalar dip statistic
+//   hartigan_dip_test     finite sample, `realizations` >= 1 (default 2000), `seed` (12345)
+//                         -> scalar Monte Carlo p-value
 #pragma once
 
 #include <string>
@@ -85,8 +87,26 @@ inline ToolboxResult run_hypothesis(const std::string& method,
     if (method == "linear_trend")
         return scalar(ht::linear_trend_test(data_at(data, 0, "hypothesis", method),
                                              data_at(data, 1, "hypothesis", method)));
-    if (method == "unimodality")
-        return scalar(ht::unimodality_test(data_at(data, 0, "hypothesis", method)));
+    if (method == "unimodality") {
+        const std::vector<double>& sample = data_at(data, 0, "hypothesis", method);
+        if (options.contains("realizations") && !options.at("realizations").is_null()) {
+            int realizations = options.at("realizations").as_int();
+            int seed = options.value_or("seed", 12345);
+            return scalar(ht::unimodality_test(sample, realizations, seed));
+        }
+        return scalar(ht::unimodality_test(sample));
+    }
+    if (method == "two_sample_ks")
+        return scalar(ht::two_sample_kolmogorov_smirnov(data_at(data, 0, "hypothesis", method),
+                                                        data_at(data, 1, "hypothesis", method)));
+    if (method == "hartigan_dip")
+        return scalar(ht::hartigan_dip(data_at(data, 0, "hypothesis", method)));
+    if (method == "hartigan_dip_test") {
+        int realizations = options.value_or("realizations", 2000);
+        int seed = options.value_or("seed", 12345);
+        return scalar(
+            ht::hartigan_dip_test(data_at(data, 0, "hypothesis", method), realizations, seed));
+    }
 
     throw std::runtime_error("unknown hypothesis method: " + method);
 }
