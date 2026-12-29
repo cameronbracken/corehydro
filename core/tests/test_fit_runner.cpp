@@ -349,7 +349,19 @@ static void test_bayesian_diagnostics_shape() {
     // Sizes tied to the input, not to a hardcoded literal.
     CHECK_TRUE(d.leverage.size() == kPeaks.size());
     CHECK_TRUE(d.pareto_k.size() == kPeaks.size());
-    CHECK_TRUE(std::isfinite(d.max_pareto_k));
+    // At BestFit v2.0.1 (R loo 2.10.0), degenerate tails on short unconverged chains report +Inf
+    // Pareto-k (propagating into max_pareto_k), whereas unpopulated arms (like GMM) leave
+    // max_pareto_k as NaN. Verify max_pareto_k is populated (non-NaN) and matches the vector max,
+    // with at least one finite observation Pareto-k.
+    CHECK_TRUE(!std::isnan(d.max_pareto_k));
+    bool any_finite_k = false;
+    double expected_max_k = -std::numeric_limits<double>::infinity();
+    for (double k : d.pareto_k) {
+        if (std::isfinite(k)) any_finite_k = true;
+        if (!std::isnan(k) && k > expected_max_k) expected_max_k = k;
+    }
+    CHECK_TRUE(any_finite_k);
+    CHECK_TRUE(d.max_pareto_k == expected_max_k);
     // Normal has 2 parameters; prior_influence and its names are per-parameter.
     CHECK_TRUE(d.prior_influence.size() == 2);
     CHECK_TRUE(d.prior_influence_names.size() == 2);

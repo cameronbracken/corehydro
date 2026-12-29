@@ -79,10 +79,10 @@ the `corehydropy` Python package) are documented here. The format follows
 
 ### Validation
 
-- C++ `ctest`: 126 of 126 tests passed, including `test_fixtures` (6,816 checks).
-- R `corehydror` `0.15.0`: 8,166 passed, 0 failed, 0 skipped, 0 warnings.
-- Python `corehydropy` `0.15.0`: 1,928 passed, 0 failed.
-- `.NET` oracle gate (`Numerics 2.2.0` @ `7e8e8d1`, `RMC.BestFit 2.0.1` @ `0d478ef`): 6,805
+- C++ `ctest`: 126 of 126 tests passed, including `test_fixtures` (6,820 checks).
+- R `corehydror` `0.15.0`: 8,170 passed, 0 failed, 0 skipped, 0 warnings.
+- Python `corehydropy` `0.15.0`: 1,929 passed, 0 failed.
+- `.NET` oracle gate (`Numerics 2.2.0` @ `7e8e8d1`, `RMC.BestFit 2.0.1` @ `0d478ef`): 6,809
   reproduced, 0 failed, 11 skipped (GEV std-err + oracle-exempt).
 
 ## [0.14.0] - 2026-09-22
