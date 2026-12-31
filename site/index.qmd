@@ -37,9 +37,11 @@ for the details of what is currently implemented in the core library and in the 
 - The Numerics time series container: moving windows, missing-value handling,
   block series and peaks over threshold, seasonal decomposition, and seeded
   resampling, with dates as `POSIXct` in R and `datetime64` in Python.
-- Fourteen optimizers over an objective you write, ten quadrature rules, root
-  finding, and the eight machine learning methods (k-means, Gaussian mixtures,
-  Jenks breaks, decision trees, random forests, kNN, naive Bayes, GLM).
+- Seventeen optimizers over an objective you write, ten quadrature rules, root
+  finding, Hosking-Wallis regional frequency analysis, and all twelve machine
+  learning methods (k-means, Gaussian mixtures, Jenks breaks, decision trees,
+  random forests, kNN, naive Bayes, GLM, Gaussian process regression, kriging,
+  elastic net, and PCA).
 
 ## Install
 

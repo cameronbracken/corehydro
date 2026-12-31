@@ -1,3 +1,66 @@
+# corehydror 0.16.0
+
+Numerics v2.3.0 sync (pinned alongside RMC.BestFit v2.0.1) plus post-sync C++ safety,
+distribution parity, and binding fixes. See `CHANGELOG.md` at the repository root for the
+complete account and verification evidence.
+
+## New features
+
+* Hosking-Wallis regional frequency analysis: `regional_data()`, `regional_growth_curve()`,
+  and `regional_homogeneity_test()` (discordancy, heterogeneity H1/H2/H3, goodness-of-fit Z,
+  and regional L-moment growth curves).
+* Four new machine learning workflows (12 total): `ml_gpr()`, `ml_kriging()` (with
+  `variogram_semivariance()` and `variogram_covariance()`), `ml_elastic_net()`, and
+  `ml_pca()` / `ml_pca_inverse_transform()`.
+* Three new optimizers (17 total): `lbfgsb`, `cmaes` (active + IPOP), and `dds` in
+  `optim_minimize()` / `optim_maximize()`, `local_method = "lbfgsb"`, global `polish` /
+  `polish_method`, `DE` `integer_parameters` / `initial_population`, plus `knapsack()` and
+  `pareto_*()` multi-objective helpers.
+* Additional linear algebra, Fourier, network, statistics, GOF, hypothesis-test, time-series,
+  quadrature, and distribution helpers: `eigen_symmetric()`, `try_cholesky()`,
+  `transpose_multiply()`, `shortest_distances()`, `bluestein_fft()`, `convolve_fft()`,
+  `two_sample_ks` / `hartigan_dip` / `hartigan_dip_test` / bootstrap `unimodality` in
+  `hypothesis_test()`, `wilson_score_interval()`, `effective_sample_size()`,
+  `weighted_plotting_positions()`, `column_statistics()`, `column_gof_uniform()`,
+  arbitrary-order `l_moments()`, `ts_anchored_dates()`, `ts_aggregate_by_interval()`,
+  QUADPACK `QAGS` in `quadrature()`, `dist_inverse_ccdf()`,
+  `dist_parameter_set_quantiles()`, `fixed_location` / `fixed_parameters` GPD fitting,
+  `mvdist_student_t()` Genz-Bretz settings, and `mvdist_categorical_indices()`.
+
+## Bug fixes
+
+* `fit_mle()` and `fit_map()` now default `optimizer` (`NULL`) to `"DifferentialEvolution"`
+  for `model_bivariate()` with Archimedean copulas (`Clayton`, `Gumbel`, `Joe`, `Frank`,
+  `AliMikhailHaq`) and `"NelderMead"` otherwise.
+* Fixed `fit_bayesian()` `$model` on `K >= 2` mixtures (full-K parameter vector),
+  `logLik.corehydro_fit()` / `AIC()` / `BIC()` alignment with `data_log_likelihood` on MAP
+  and Bayesian fits, `dist_fit(..., fixed_parameters = ...)` with logical `NA`, deterministic
+  `seed = 0` in `ml_gpr()` / `ml_elastic_net()`, and `optim_minimize()` / `hypothesis_test()` /
+  callback scalar-`NA` validation.
+* Closed C++ memory-safety, undefined-behavior, NaN-ordering, and remaining Numerics v2.3.0
+  distribution-parity issues (`CompetingRisks`, `Mixture`, `KernelDensity`,
+  `DistributionNumerics`, `DistributionSnapshot`, and `inverse_cdf()` parameter validation).
+
+## Notes
+
+* Local C++ (including Clang ASan/UBSan), R (`R CMD check --as-cran`), Python, and real C#
+  oracle gates pass. Remote Linux, macOS, and Windows C++, R, Python 3.10/3.12, and
+  documentation jobs pass.
+
+# corehydror 0.15.0
+
+RMC.BestFit v2.0.1 sync. Calls affected by upstream numerical changes include MAP and Bayesian
+AIC/BIC (evaluated on `DataLogLikelihood`), true re-optimized profile likelihoods and CIs,
+PSIS-LOO Pareto-k diagnostics, over-identified GMM Hansen's J-statistics, Bulletin 17C
+bootstrap and Cohn CI scope (restricted to exact-only Log-Pearson Type III records), K-1
+mixture MCMC coordinates, seasonal point-process models, rating-curve log10 Jacobians,
+time-series training windows, and spatial GEV kriging/cross-validation.
+
+## New features
+
+* Bulletin 17C bootstrap diagnostics expose `attempted_realizations`, `bound_repairs`, and
+  `bound_repair_rate`.
+
 # corehydror 0.14.0
 
 Numerics v2.2.0 sync. Calls affected by upstream numerical changes include tied-rank hypothesis
