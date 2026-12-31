@@ -64,17 +64,18 @@ is supplied. Default \code{FALSE}.}
 
 \item{seed}{integer PRNG seed for fold assignment. Default \code{12345L}.}
 
-\item{s}{optional CV selection rule for \code{newdata} predictions: \code{"lambda_min"} or
-\code{"lambda_1se"}. When \code{cv = TRUE} and \code{s = NULL}, predictions use \code{"lambda_min"}; when
-\code{cv = FALSE} and \code{s = NULL}, predictions use the last (smallest) lambda on the path.}
+\item{s}{optional selection rule for \code{newdata} predictions: \code{"lambda_min"}, \code{"lambda_1se"}
+(which automatically enables CV), or a single non-negative 0-based integer path index. When
+\code{cv = TRUE} and \code{s = NULL}, predictions use \code{"lambda_min"}; when \code{cv = FALSE} and \code{s = NULL},
+predictions use the last (smallest) lambda on the path.}
 }
 \value{
-a list with \code{lambdas}, \code{intercepts}, \code{deviance_ratio}, \code{nonzero_count}, and
-\code{coefficients} (a \code{length(lambdas)} by \code{ncol(x)} matrix). When \code{cv = TRUE} or \code{s} is
-supplied, also includes \code{lambda_min_index}, \code{lambda_1se_index} (0-based), \code{lambda_min},
-\code{lambda_1se}, \code{cvm}, \code{cvsd}, \code{intercept_min}, \code{coef_min}, \code{intercept_1se}, \code{coef_1se},
-\code{cv_curve}, \code{iterations}, and \code{converged}. When \code{newdata} is supplied, also includes
-\code{prediction}.
+a list with \code{lambdas}, \code{intercepts}, \code{deviance_ratio}, \code{nonzero_count},
+\code{coefficients} (a \code{length(lambdas)} by \code{ncol(x)} matrix), \code{alpha}, \code{iterations}, \code{converged},
+\code{n}, and \code{p}. When \code{cv = TRUE} or \code{s} names a CV rule (\code{"lambda_min"} / \code{"lambda_1se"}), also
+includes \code{lambda_min_index}, \code{lambda_1se_index} (0-based), \code{lambda_min}, \code{lambda_1se}, \code{cvm},
+\code{cvsd}, \code{intercept_min}, \code{coef_min}, \code{intercept_1se}, \code{coef_1se}, and \code{cv_curve}. When
+\code{newdata} is supplied, also includes \code{prediction}.
 }
 \description{
 Mirrors the C# \code{ElasticNetRegression} class: coordinate-descent regularization path over

@@ -14,6 +14,17 @@ known_optimizers <- c(
   "NelderMead", "Brent", "BFGS", "Powell", "DifferentialEvolution", "MultilevelSingleLinkage"
 )
 known_gmm_strategies <- c("OneStep", "TwoStep", "Iterative")
+archimedean_copulas <- c("Clayton", "Gumbel", "Joe", "Frank", "AliMikhailHaq")
+
+default_fit_optimizer <- function(model) {
+  if (inherits(model, "corehydro_model") &&
+      identical(model$spec$type, "bivariate") &&
+      isTRUE(model$spec$copula %in% archimedean_copulas)) {
+    "DifferentialEvolution"
+  } else {
+    "NelderMead"
+  }
+}
 
 # Internal: refuse an unrecognized name for an enumerated argument, with the sentence corehydropy
 # raises for the same mistake. Used in place of match.arg() throughout the fit and callback
@@ -128,8 +139,13 @@ new_fit_base <- function(result, base_spec, dataset, construct_json) {
   parameters <- result$parameters
   names(parameters) <- result$parameter_names
 
+  model_vals <- if (length(result$model_parameter_values)) {
+    result$model_parameter_values
+  } else {
+    parameters
+  }
   fitted_spec <- base_spec
-  fitted_spec$parameter_values <- spec_array(as.double(parameters))
+  fitted_spec$parameter_values <- spec_array(as.double(model_vals))
   fitted_model <- structure(
     list(spec = fitted_spec, dataset = dataset),
     class = "corehydro_model"
@@ -139,6 +155,7 @@ new_fit_base <- function(result, base_spec, dataset, construct_json) {
     method = result$method,
     parameters = parameters,
     log_likelihood = result$log_likelihood,
+    data_log_likelihood = result$data_log_likelihood,
     prior_log_likelihood = result$prior_log_likelihood,
     aic = result$aic,
     bic = result$bic,
@@ -328,6 +345,7 @@ new_fit_gmm <- function(result, base_spec, dataset, construct_json) {
   # spelling of "not available", so it agrees with logLik()/AIC()/BIC() on the same fit (which
   # have always returned NA), with the documentation, and with the Python surface (None).
   base$log_likelihood <- NA_real_
+  base$data_log_likelihood <- NA_real_
   base$aic <- NA_real_
   base$bic <- NA_real_
 
@@ -350,6 +368,7 @@ new_fit_gmm_moments <- function(result) {
         method = "GMM",
         parameters = parameters,
         log_likelihood = NA_real_,
+        data_log_likelihood = NA_real_,
         prior_log_likelihood = NA_real_,
         aic = NA_real_,
         bic = NA_real_,
@@ -378,6 +397,7 @@ new_fit_gmm_moments <- function(result) {
 # level without a public `alpha` argument nobody else needs.
 fit_optimized <- function(target, model, distribution, optimizer, hessian, profile, profile_bins,
                           alpha = 0.1) {
+  if (is.null(optimizer)) optimizer <- default_fit_optimizer(model)
   optimizer <- check_choice(optimizer, known_optimizers, "optimizer")
   profile <- isTRUE(profile)
   # `profile_bins` reaches profile_likelihood(bins) unguarded in the core, where a non-positive
@@ -408,8 +428,11 @@ fit_optimized <- function(target, model, distribution, optimizer, hessian, profi
 #'   [analysis_data()]), nonstationary trends (see [trend()]), and parameter bounds or priors
 #'   (see [model_parameter()]).
 #' @param distribution distribution family name, required only when `model` is a numeric vector.
-#' @param optimizer one of `"NelderMead"` (default), `"Brent"`, `"BFGS"`, `"Powell"`,
-#'   `"DifferentialEvolution"`, `"MultilevelSingleLinkage"`.
+#' @param optimizer one of `"NelderMead"`, `"Brent"`, `"BFGS"`, `"Powell"`,
+#'   `"DifferentialEvolution"`, `"MultilevelSingleLinkage"`, or `NULL` (default). When `NULL`,
+#'   defaults to `"DifferentialEvolution"` for [model_bivariate()] with an Archimedean copula
+#'   (`"Clayton"`, `"Gumbel"`, `"Joe"`, `"Frank"`, `"AliMikhailHaq"`), and `"NelderMead"`
+#'   otherwise.
 #' @param hessian logical; compute the covariance, standard errors and correlation. `TRUE` by
 #'   default. A model with fewer than two parameters reports `NaN` for all three.
 #' @param profile logical; also compute the profile likelihood and profile confidence intervals.
@@ -429,7 +452,7 @@ fit_optimized <- function(target, model, distribution, optimizer, hessian, profi
 #' f <- fit_mle(model_univariate("LogPearsonTypeIII", peaks))
 #' coef(f)
 #' AIC(f)
-fit_mle <- function(model, distribution = NULL, optimizer = "NelderMead", hessian = TRUE,
+fit_mle <- function(model, distribution = NULL, optimizer = NULL, hessian = TRUE,
                     profile = FALSE, profile_bins = 100) {
   fit_optimized("MaximumLikelihood", model, distribution, optimizer, hessian, profile, profile_bins)
 }
@@ -455,7 +478,7 @@ fit_mle <- function(model, distribution = NULL, optimizer = "NelderMead", hessia
 #' f <- fit_map(model_univariate("LogPearsonTypeIII", peaks))
 #' coef(f)
 #' AIC(f)
-fit_map <- function(model, distribution = NULL, optimizer = "NelderMead", hessian = TRUE,
+fit_map <- function(model, distribution = NULL, optimizer = NULL, hessian = TRUE,
                     profile = FALSE, profile_bins = 100) {
   fit_optimized("MaximumAPosteriori", model, distribution, optimizer, hessian, profile, profile_bins)
 }
@@ -909,7 +932,13 @@ vcov.corehydro_fit <- function(object, ...) object$covariance
 #' @seealso [fit_mle()], [fit_map()], [fit_bayesian()], [fit_gmm()].
 #' @export
 logLik.corehydro_fit <- function(object, ...) {
-  ll <- if (identical(object$method, "GMM")) NA_real_ else object$log_likelihood
+  ll <- if (identical(object$method, "GMM")) {
+    NA_real_
+  } else if (!is.null(object$data_log_likelihood)) {
+    object$data_log_likelihood
+  } else {
+    object$log_likelihood
+  }
   structure(ll,
     df = length(object$parameters), nobs = object$nobs, class = "logLik"
   )

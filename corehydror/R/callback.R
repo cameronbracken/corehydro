@@ -100,13 +100,15 @@ root_find <- function(f, lower = NULL, upper = NULL,
     opts$upper <- as.double(upper)
   }
   if (!is.null(tolerance)) {
-    if (!is.numeric(tolerance) || length(tolerance) != 1L || tolerance <= 0) {
+    if (!is.numeric(tolerance) || length(tolerance) != 1L || !is.finite(tolerance) ||
+        tolerance <= 0) {
       stop("`tolerance` must be a single positive number", call. = FALSE)
     }
     opts$tolerance <- as.double(tolerance)
   }
   if (!is.null(max_iterations)) {
-    if (!is.numeric(max_iterations) || length(max_iterations) != 1L || max_iterations < 1) {
+    if (!is.numeric(max_iterations) || length(max_iterations) != 1L || !is.finite(max_iterations) ||
+        max_iterations < 1) {
       stop("`max_iterations` must be a single positive integer", call. = FALSE)
     }
     opts$max_iterations <- as.integer(max_iterations)
@@ -167,13 +169,15 @@ root_find_system <- function(f, jacobian, first_guess, tolerance = NULL, max_ite
   }
   opts <- list(first_guess = spec_array(as.double(first_guess)))
   if (!is.null(tolerance)) {
-    if (!is.numeric(tolerance) || length(tolerance) != 1L || tolerance <= 0) {
+    if (!is.numeric(tolerance) || length(tolerance) != 1L || !is.finite(tolerance) ||
+        tolerance <= 0) {
       stop("`tolerance` must be a single positive number", call. = FALSE)
     }
     opts$tolerance <- as.double(tolerance)
   }
   if (!is.null(max_iterations)) {
-    if (!is.numeric(max_iterations) || length(max_iterations) != 1L || max_iterations < 1) {
+    if (!is.numeric(max_iterations) || length(max_iterations) != 1L || !is.finite(max_iterations) ||
+        max_iterations < 1) {
       stop("`max_iterations` must be a single positive integer", call. = FALSE)
     }
     opts$max_iterations <- as.integer(max_iterations)
@@ -267,7 +271,7 @@ quadrature <- function(f, lower, upper,
            method, "\"", call. = FALSE)
     }
     if (!is.numeric(absolute_tolerance) || length(absolute_tolerance) != 1L ||
-        absolute_tolerance < 1e-15 || absolute_tolerance > 1) {
+        !is.finite(absolute_tolerance) || absolute_tolerance < 1e-15 || absolute_tolerance > 1) {
       stop("`absolute_tolerance` must be a single number between 1e-15 and 1", call. = FALSE)
     }
     opts$absolute_tolerance <- as.double(absolute_tolerance)
@@ -278,7 +282,7 @@ quadrature <- function(f, lower, upper,
            method, "\"", call. = FALSE)
     }
     if (!is.numeric(relative_tolerance) || length(relative_tolerance) != 1L ||
-        relative_tolerance < 1e-15 || relative_tolerance > 1) {
+        !is.finite(relative_tolerance) || relative_tolerance < 1e-15 || relative_tolerance > 1) {
       stop("`relative_tolerance` must be a single number between 1e-15 and 1", call. = FALSE)
     }
     opts$relative_tolerance <- as.double(relative_tolerance)
@@ -289,7 +293,7 @@ quadrature <- function(f, lower, upper,
            method, "\"", call. = FALSE)
     }
     if (!is.numeric(max_function_evaluations) || length(max_function_evaluations) != 1L ||
-        max_function_evaluations < 1) {
+        !is.finite(max_function_evaluations) || max_function_evaluations < 1) {
       stop("`max_function_evaluations` must be a single positive integer", call. = FALSE)
     }
     opts$max_function_evaluations <- as.integer(max_function_evaluations)
@@ -317,13 +321,15 @@ quadrature <- function(f, lower, upper,
            "\"adaptive_simpsons\"", call. = FALSE)
     }
     if (!is.null(min_depth)) {
-      if (!is.numeric(min_depth) || length(min_depth) != 1L || min_depth < 0) {
+      if (!is.numeric(min_depth) || length(min_depth) != 1L || !is.finite(min_depth) ||
+          min_depth < 0) {
         stop("`min_depth` must be a single non-negative integer", call. = FALSE)
       }
       opts$min_depth <- as.integer(min_depth)
     }
     if (!is.null(max_depth)) {
-      if (!is.numeric(max_depth) || length(max_depth) != 1L || max_depth < 0) {
+      if (!is.numeric(max_depth) || length(max_depth) != 1L || !is.finite(max_depth) ||
+          max_depth < 0) {
         stop("`max_depth` must be a single non-negative integer", call. = FALSE)
       }
       opts$max_depth <- as.integer(max_depth)
@@ -395,33 +401,35 @@ quadrature_2d <- function(f, min_x, max_x, min_y, max_y, absolute_tolerance = NU
               min_y = as.double(min_y), max_y = as.double(max_y), method = method)
   if (!is.null(absolute_tolerance)) {
     if (!is.numeric(absolute_tolerance) || length(absolute_tolerance) != 1L ||
-        absolute_tolerance < 1e-15 || absolute_tolerance > 1) {
+        !is.finite(absolute_tolerance) || absolute_tolerance < 1e-15 || absolute_tolerance > 1) {
       stop("`absolute_tolerance` must be a single number between 1e-15 and 1", call. = FALSE)
     }
     opts$absolute_tolerance <- as.double(absolute_tolerance)
   }
   if (!is.null(relative_tolerance)) {
     if (!is.numeric(relative_tolerance) || length(relative_tolerance) != 1L ||
-        relative_tolerance < 1e-15 || relative_tolerance > 1) {
+        !is.finite(relative_tolerance) || relative_tolerance < 1e-15 || relative_tolerance > 1) {
       stop("`relative_tolerance` must be a single number between 1e-15 and 1", call. = FALSE)
     }
     opts$relative_tolerance <- as.double(relative_tolerance)
   }
   if (!is.null(min_depth)) {
-    if (!is.numeric(min_depth) || length(min_depth) != 1L || min_depth < 0) {
+    if (!is.numeric(min_depth) || length(min_depth) != 1L || !is.finite(min_depth) ||
+        min_depth < 0) {
       stop("`min_depth` must be a single non-negative integer", call. = FALSE)
     }
     opts$min_depth <- as.integer(min_depth)
   }
   if (!is.null(max_depth)) {
-    if (!is.numeric(max_depth) || length(max_depth) != 1L || max_depth < 0) {
+    if (!is.numeric(max_depth) || length(max_depth) != 1L || !is.finite(max_depth) ||
+        max_depth < 0) {
       stop("`max_depth` must be a single non-negative integer", call. = FALSE)
     }
     opts$max_depth <- as.integer(max_depth)
   }
   if (!is.null(max_function_evaluations)) {
     if (!is.numeric(max_function_evaluations) || length(max_function_evaluations) != 1L ||
-        max_function_evaluations < 1) {
+        !is.finite(max_function_evaluations) || max_function_evaluations < 1) {
       stop("`max_function_evaluations` must be a single positive integer", call. = FALSE)
     }
     opts$max_function_evaluations <- as.integer(max_function_evaluations)
@@ -494,7 +502,8 @@ ode_solve <- function(f, initial_value, start_time, end_time = NULL, time_steps 
            call. = FALSE)
     }
     check_number(end_time, "end_time")
-    if (!is.numeric(time_steps) || length(time_steps) != 1L || time_steps < 2) {
+    if (!is.numeric(time_steps) || length(time_steps) != 1L || !is.finite(time_steps) ||
+        time_steps < 2) {
       stop("`time_steps` must be a single integer of at least 2", call. = FALSE)
     }
     opts$end_time <- as.double(end_time)
@@ -515,7 +524,8 @@ ode_solve <- function(f, initial_value, start_time, end_time = NULL, time_steps 
     opts$dt <- as.double(dt)
     opts$dt_min <- as.double(dt_min)
     if (!is.null(tolerance)) {
-      if (!is.numeric(tolerance) || length(tolerance) != 1L || tolerance <= 0) {
+      if (!is.numeric(tolerance) || length(tolerance) != 1L || !is.finite(tolerance) ||
+          tolerance <= 0) {
         stop("`tolerance` must be a single positive number", call. = FALSE)
       }
       opts$tolerance <- as.double(tolerance)
@@ -1360,10 +1370,11 @@ bootstrap_custom <- function(
     stop("the BCa confidence interval method requires a `jackknife` function, called with ",
          "(data, index); supply one or choose another `ci_method`", call. = FALSE)
   }
-  if (!is.numeric(replicates) || length(replicates) != 1L || replicates < 1) {
+  if (!is.numeric(replicates) || length(replicates) != 1L || !is.finite(replicates) ||
+      replicates < 1) {
     stop("`replicates` must be a single positive whole number", call. = FALSE)
   }
-  if (!is.numeric(alpha) || length(alpha) != 1L || alpha <= 0 || alpha >= 1) {
+  if (!is.numeric(alpha) || length(alpha) != 1L || !is.finite(alpha) || alpha <= 0 || alpha >= 1) {
     stop("`alpha` must be a single number between 0 and 1", call. = FALSE)
   }
   if (is.null(seed)) {
@@ -1385,13 +1396,15 @@ bootstrap_custom <- function(
     opts$parameters <- spec_array(as.double(parameters))
   }
   if (!is.null(inner_replicates)) {
-    if (!is.numeric(inner_replicates) || length(inner_replicates) != 1L || inner_replicates < 1) {
+    if (!is.numeric(inner_replicates) || length(inner_replicates) != 1L ||
+        !is.finite(inner_replicates) || inner_replicates < 1) {
       stop("`inner_replicates` must be a single positive whole number", call. = FALSE)
     }
     opts$inner_replicates <- as.integer(inner_replicates)
   }
   if (!is.null(max_retries)) {
-    if (!is.numeric(max_retries) || length(max_retries) != 1L || max_retries < 1) {
+    if (!is.numeric(max_retries) || length(max_retries) != 1L || !is.finite(max_retries) ||
+        max_retries < 1) {
       stop("`max_retries` must be a single positive whole number", call. = FALSE)
     }
     opts$max_retries <- as.integer(max_retries)

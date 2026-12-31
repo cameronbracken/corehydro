@@ -377,6 +377,7 @@ dist_fit <- function(family, data, method = c("mle", "lmom", "mom"),
     fp_list <- if (is.list(fixed_parameters)) {
       lapply(unname(fixed_parameters), function(v) {
         if (is.null(v)) return(NULL)
+        if (is.logical(v) && length(v) == 1L && is.na(v)) return(NULL)
         if (!is.numeric(v) || length(v) != 1L) {
           stop("entries of `fixed_parameters` must be single numbers, NA, or NULL", call. = FALSE)
         }
@@ -384,6 +385,8 @@ dist_fit <- function(family, data, method = c("mle", "lmom", "mom"),
       })
     } else if (is.numeric(fixed_parameters)) {
       lapply(as.double(fixed_parameters), function(v) if (is.na(v) || is.nan(v)) NULL else v)
+    } else if (is.logical(fixed_parameters) && all(is.na(fixed_parameters))) {
+      rep(list(NULL), length(fixed_parameters))
     } else {
       stop("`fixed_parameters` must be a numeric vector or list", call. = FALSE)
     }

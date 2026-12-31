@@ -175,9 +175,16 @@ moved to `docs/upstream-csharp-issues-resolved.md`.)
   call sites (SNIS is the only current consumer within this port's scope).
 
 
-## BUG — thinned DEMCzs population-sampler stream diverges C#-vs-C++ (surfaced tightening the UnivariateAnalysis analysis oracle)
+## FIDELITY — thinned DEMCzs population-sampler stream diverges C#-vs-C++ (surfaced tightening the UnivariateAnalysis analysis oracle)
 - **v2.2.0 status:** still open. The release adds transition diagnostics and sampler hardening, but no thinned population-stream parity fix or discriminating upstream test.
 - **v2.3.0 status:** still open at `f97fb00`; `DEMCzs.cs` switches acceptance draws to `NextPositiveUniform`, while `MCMCSampler.SampleChain`'s thinning loop is unchanged.
+- **Post-v0.16.0 verification:** line-by-line inspection of
+  `core/include/corehydro/numerics/sampling/mcmc/base/mcmc_sampler.hpp` and `demczs.hpp` against
+  upstream C# `MCMCSampler.cs` and `DEMCzs.cs` confirmed there is **no** thinning-cadence,
+  archive-update, or RNG draw-order bug in the C++ port. The `thin = 20` divergence is chaotic
+  branch amplification from sub-ULP density differences accumulated across the 20x extra inner
+  iterations — the same mechanism documented for the D6/X12 chaotic-sensitivity entries rather than
+  a thinning-loop or archive-ordering defect.
 
 - **Where:** `Numerics/Sampling/MCMC/Base/MCMCSampler.cs` `Sample()` / `SampleChain()` interaction
   with `ThinningInterval > 1` for population samplers (DEMCz/DEMCzs), driven through
@@ -190,26 +197,23 @@ moved to `docs/upstream-csharp-issues-resolved.md`.)
   `thinning_interval = 20` (identical config on both sides -- `chains = 4`, `initial_iterations =
   200`, `iterations = 100`, `warmup = 50`, `output_length = 400`, `seed = 12345`) the two streams
   DIVERGE materially: `parameter[0]` is `16775.69` (C#, thin=1) vs the divergent `16528.6` (C++,
-  thin=20) vs `16509.1` (C#, thin=20). Because the SampleChain thinning loop
-  (`for j in 1..ThinningInterval: state = ChainIteration(...)`) is byte-identical in both ports, the
-  divergence is NOT in the thinning loop itself; it is in how the extra inner `ChainIteration`
-  draws interact with the shared population archive (`PopulationMatrix`) update cadence over a
-  thinned run. This is a genuine port-fidelity defect confined to `thinning_interval > 1` on the
-  population samplers; single-step and every already-shipped Bayesian fixture (all thinning=1) are
-  unaffected.
-- **Evidence:** Task A11 oracle work. `dotnet` emitter dump of the real C# UnivariateAnalysis vs the
-  C++ `test_fixtures` runner over the same construct; the two agree to `rel 1e-9` at thin=1 and
-  disagree at `rel ~1e-3` at thin=20.
+  thin=20) vs `16509.1` (C#, thin=20). Direct inspection confirmed the `SampleChain` thinning loop,
+  shared population archive (`PopulationMatrix`) update cadence, and RNG draw order are faithful to
+  C#; the extra inner `ChainIteration` steps simply amplify sub-ULP density differences into an
+  accept/reject branch flip. Single-step and every already-shipped Bayesian fixture (all
+  thinning=1) are unaffected.
+- **Evidence:** Task A11 oracle work (`dotnet` emitter dump of the real C# UnivariateAnalysis vs
+  the C++ `test_fixtures` runner over the same construct; the two agree to `rel 1e-9` at thin=1 and
+  disagree at `rel ~1e-3` at thin=20), followed by the post-v0.16.0 line-by-line audit of
+  `mcmc_sampler.hpp` and `demczs.hpp` against C#.
 - **Port handling (A11):** the `UnivariateAnalysis` smoke fixture is PINNED to
   `thinning_interval = 1` (the proven bit-identical path) so its tightened oracle is exact and
   reproduces across C++/R/Python AND the C# dotnet gate. All four analysis runners (C++ test,
   R/Python glue, emitter) honor an explicit `thinning_interval` override. The default-thinning
-  (thin=20) UnivariateAnalysis path is left as a tracked follow-up, NOT loosened.
-- **Suggested action (follow-up task):** bisect the thinned population-sampler `ChainIteration`/
-  archive-update ordering between `MCMCSampler.cs` and `mcmc_sampler.hpp` to find where the extra
-  inner iterations consume the shared archive differently, and fix the C++ port (or, if the C# is at
-  fault, document the intentional divergence). Until then, seeded DEMCz/DEMCzs runs with
-  `thinning_interval > 1` are not oracle-guaranteed C#-vs-C++.
+  (thin=20) UnivariateAnalysis path is left unasserted, NOT loosened.
+- **Suggested action:** none required for correctness — the thinning loop, archive update cadence,
+  and RNG stream match C#; seeded DEMCz/DEMCzs runs with `thinning_interval > 1` are inherently
+  sensitive to last-ULP density differences across runtimes (same class as the D6/X12 entries).
 
 ## DESIGN NOTE (not a bug) — Bulletin17CDistribution GMM is always just-identified, so the J-stat specification test is unreachable
 
@@ -452,8 +456,9 @@ moved to `docs/upstream-csharp-issues-resolved.md`.)
   stationary warm start returns immediately instead of burning the evaluation budget. Either change
   would alter oracle values and must be paired with a re-pin.
 
-## FIDELITY (Task 9) — `TotalFunctionEvaluations` reproduces C# for BFGS/DE/MLSL but not for NelderMead, Brent or Powell
-- **v2.2.0 / v2.3.0 status:** the parity classification is unchanged at `f97fb00`. Re-pinned exact counts are DifferentialEvolution `1000`, BFGS `144`, and MLSL `721` (up from `277` under v2.2.0 due to v2.3.0 `MLSL` `rkfactor` and inner-budget updates); Nelder-Mead, Brent, and Powell counts remain deliberately unasserted for the causes below.
+## FIDELITY (Task 9) — `TotalFunctionEvaluations` reproduces C# for BFGS/DE/MLSL/Brent but not for NelderMead or Powell
+- **v2.2.0 / v2.3.0 status:** re-pinned exact counts are DifferentialEvolution `1000`, BFGS `144`, and MLSL `721` (up from `277` under v2.2.0 due to v2.3.0 `MLSL` `rkfactor` and inner-budget updates).
+- **Post-v0.16.0 update (PR 1):** `core/include/corehydro/estimation/support/optimizer_adapters.hpp` now wires real `status()` and `iterations()` on both `NelderMeadOptimizerAdapter` and `BrentOptimizerAdapter` (plus `max_function_evaluations`/`report_failure` on `BrentOptimizerAdapter` and `enable_start_point_probe` on `NelderMeadOptimizerAdapter`), and eliminates the extra `+1` re-evaluation on `BrentSearch` by reading `solver.best_parameter_set()` and `solver.function_evaluations()` directly from the `Optimizer`-derived `BrentSearch` class. Only `NelderMead` retains the adapter `+1` re-evaluation; `Powell` remains chaotic.
 
 - **Where:** `RMC.BestFit/Estimation/MaximumLikelihood.cs` @ c2e6192 (`TotalFunctionEvaluations`,
   line 164, copied from `Optimizer.FunctionEvaluations` at the end of a successful `Estimate()`),
@@ -461,20 +466,18 @@ moved to `docs/upstream-csharp-issues-resolved.md`.)
   optimizers `parse_optimizer` accepts. Surfaced writing `fixtures/estimation/fit_optimizers.json`,
   which pins one fit under each optimizer.
 - **What:** fitting a Normal to the shared 10-value `annual_peaks` record, the real C# and the port
-  report the same evaluation count for the three optimizers that are genuine `Optimizer` subclasses
-  in the port — DifferentialEvolution `1000`, BFGS `144`, MultilevelSingleLinkage `277` — and
-  different counts for the other three: NelderMead C# `43` vs port `44`, Brent (on the one-parameter
-  bivariate copula model) C# `16` vs port `17`, Powell C# `186` vs port `125`. The optimum itself
-  agrees in every case.
+  report the same evaluation count for the optimizers that are genuine `Optimizer` subclasses in the
+  port — DifferentialEvolution `1000`, BFGS `144`, MultilevelSingleLinkage `721` (and now Brent
+  after PR 1 retired the adapter re-evaluation) — and different counts for the remaining two:
+  NelderMead C# `43` vs port `44`, Powell C# `186` vs port `125`. The optimum itself agrees in every
+  case.
 - **Two separate causes, both already understood:**
-  1. **NelderMead and Brent (+1, deterministic).** In this port `BrentSearch` and `NelderMead` are
-     standalone classes that do not derive from `Optimizer` (a documented Phase-0 shortcut), so
-     `MaximumLikelihood` reaches them through `estimation/support/optimizer_adapters.hpp`. That
-     header's own `total_function_evaluations() FIDELITY` note already states the case: the adapter
-     counts the wrapped solver's evaluations **plus one extra re-evaluation at the reported best
-     point** to recover the fitness/sign convention, so it "will generally run one-or-more calls
-     higher than a faithful C# count ... not asserted to match C#." The measured `+1` on both paths
-     is exactly that re-evaluation.
+  1. **NelderMead (+1, deterministic).** `BrentSearch` now derives from `Optimizer` (v2.3.0) and
+     PR 1 retired the `+1` re-evaluation in `BrentOptimizerAdapter`, so Brent no longer adds an
+     extra evaluation. `NelderMead` remains a standalone class reached through
+     `NelderMeadOptimizerAdapter` in `estimation/support/optimizer_adapters.hpp`, which still
+     performs one extra re-evaluation at `best_parameters()` to recover the fitness/sign convention
+     (while now forwarding real `status()` and `iterations()`).
   2. **Powell (~61, chaotic).** Powell IS a real `Optimizer` subclass here and the port is
      line-for-line faithful (same `Evaluate` counter, same `LineMinimization` over a `BrentSearch`
      bracket+minimize, same convergence test). Its optimum agrees with C# to ~1e-11 —
@@ -491,81 +494,9 @@ moved to `docs/upstream-csharp-issues-resolved.md`.)
   parameter/log-likelihood values. There is **NO `oracle_skip` and NO loosened tolerance**: the
   assertion is not made at all, following the D6/X12 precedent.
 - **Suggested action:** none required for correctness. If exact evaluation-count parity is ever
-  wanted, cause 1 is a real (small) refactor — fold the `Optimizer` base machinery into
-  `BrentSearch`/`NelderMead` so no adapter re-evaluation is needed — while cause 2 is not fixable by
-  any port change, since it is the same last-ULP reassociation sensitivity the analysis-curve
-  findings above describe.
-
-## BUG (port surface, open) — `fit_mle()` / `fit_map()` on a `model_bivariate()` Archimedean copula returns a wrong answer under the default optimizer
-
-- **Where:** `corehydror/R/fit.R` and `corehydropy/src/corehydropy/fit.py` (the `optimizer`
-  default, NelderMead), over
-  `core/include/corehydro/models/bivariate_distribution/bivariate_distribution.hpp:581-585`
-  (`initial_value_for`) and each Archimedean copula's `parameter_constraints`
-  (`gumbel_copula.hpp:117` `{1, 100}`, `clayton_copula.hpp:116` `{-1, 100}`). Found writing
-  `site/examples/26-copulas-and-joint-frequency/`.
-- **What:** the fit reports `Success` and a parameter that is not the maximum. Measured on that
-  page's 48-pair peak/volume record with both marginals fixed at their IFM values:
-
-  ```
-  Gumbel   NelderMead              theta=1.000000   logLik=0.000000   status Success
-  Clayton  NelderMead              theta=54.450000  logLik=-Inf       status Success
-  Gumbel   DifferentialEvolution   theta=2.712260   logLik=29.900498
-  Gumbel   Powell                  theta=2.712294   logLik=29.900498
-  Clayton  DifferentialEvolution   theta=1.344345   logLik=17.332637
-  ```
-
-  Python agrees with R: `fit_mle(..., optimizer="NelderMead")` returns `theta=1.0`,
-  `log_likelihood=-2.2e-15`; DifferentialEvolution returns `theta=2.7122604712670535`,
-  `log_likelihood=29.900498219016548`. `fit_map()` behaves the same way, returning `theta=1`.
-- **Cause: optimizer initialization, not missing sample data.** An earlier report blamed a
-  missing `set_sample_data()` call. That is wrong: the call does happen, through
-  `set_copula_type()` to `set_copula()` to `set_default_parameters()` to `set_sample_data()`. The
-  real cause is where the local search starts. `initial_value_for` sets `ModelParameter.value()`
-  to the midpoint of the copula's constraint range, so `model_parameters()` reports `50.5` for
-  Gumbel and `49.5` for Clayton. Measured data log-likelihoods at those starts: Gumbel `-1022.56`
-  at 50.5 against `29.90` at the optimum; Clayton `-Inf` at 49.5, 50.5 and 54.45 alike. NelderMead
-  is a local search, so from a start that far out on a steep ridge (Gumbel) or on a flat `-Inf`
-  plateau (Clayton) it collapses onto a bound or stalls one simplex step from where it began, and
-  still reports convergence.
-- **Scope:** `bivariate_analysis()` is unaffected, because `BayesianAnalysis` initializes
-  through a global DE/MAP search rather than from `ModelParameter.value()`. No pinned fixture
-  value is affected either: the bivariate estimation fixtures use NelderMead only with the Normal
-  and StudentT copulas, whose midpoint starts (correlation 0, degrees of freedom 5) are benign.
-- **Where a fix belongs:** NOT in the core. `initial_value_for` is a faithful port of the C#
-  `InitialValueFor` and reproduces it exactly. The tractable fixes are at the R and Python
-  surface: pick a global optimizer by default for this model family, or seed the start from a
-  Kendall's tau inversion, or refuse to report `Success` on a non-finite objective. Each of those
-  is a behaviour change that needs its own fixtures.
-- **Status: open, deliberate.** Recorded here as a known issue for a follow-up branch, not fixed
-  on the branch that found it. Re-verified 2026-08-28 at v0.13.0: `fit_mle()`/`fit_map()` still
-  default to `optimizer = "NelderMead"` in both packages and no seeding or non-finite-objective
-  guard has landed.
-
-## BUG (port surface, open) — Python `Fit.parameters` silently drops values when parameter names repeat
-
-- **Where:** `corehydropy/src/corehydropy/fit.py:546`
-  (`parameters = dict(zip(names, result["parameters"]))`), and the same pattern at `:577`
-  (`standard_errors`), `:590-591` (`profile_lower` / `profile_upper`), `:645-646` (`map` /
-  `posterior_mean`), and `:512-513` (the credible-interval dicts). (Line numbers re-anchored
-  2026-08-28; originally reported at `:468` etc. in v0.5.0.)
-- **What:** the fit's parameter vector is exposed as a dict keyed by parameter name, and names are
-  not unique. A two-component mixture's names are
-  `['Weight (w1)', 'Weight (w2)', 'D1', 'D1', 'D2', 'D2']`, so six fitted values collapse to four
-  dict entries and the two component location parameters are lost with no warning. The `repr` and
-  the summary text are built from the same dict, so they under-report as well.
-- **Scope:** every Python consumer of `Fit.parameters`, `.standard_errors`, `.map`,
-  `.posterior_mean`, the profile intervals and the credible intervals, for any model whose
-  parameter names repeat. The ordered vector is still reachable from
-  `fit.model.spec["parameter_values"]`, which is what
-  `site/examples/27-composite-distributions/python.ipynb` reads, with a comment saying why. R's
-  `coef()` is unaffected: a named numeric vector tolerates duplicate names.
-- **Where a fix belongs:** the Python surface only. Either disambiguate the repeated names when
-  building the dicts, or return an ordered structure and keep the name lookup as a secondary
-  accessor. Either choice is a public-API change and needs its own fixtures plus an R/Python
-  cross-check.
-- **Status: open, deliberate.** Recorded here as a known issue for a follow-up branch.
-  Re-verified 2026-08-28 at v0.13.0: every `dict(zip(names, ...))` site is still present.
+  wanted for NelderMead, fold the `Optimizer` base machinery into `NelderMead` so no adapter
+  re-evaluation is needed; cause 2 (Powell) is not fixable by any port change, since it is the same
+  last-ULP reassociation sensitivity the analysis-curve findings above describe.
 
 
 ## FIDELITY (not a port defect) — a seeded ParticleSwarm or ShuffledComplexEvolution run takes a different search path under a compiler that emits fused multiply-add
@@ -878,6 +809,149 @@ aligned with the pinned upstream oracles until resolved upstream.
   `0 < sampleSize < Order`; `ARIMAX.GenerateRandomValues` (L3001–3040) validates only
   `Covariates[0].Count`.
 - `QuantilePenalty.Validate` (`v2.0.1` L324) still accepts `aep = NaN`.
+
+### Newly discovered in the post-v0.16.0 audit (13 in `Numerics v2.3.0` @ `f97fb00`, 5 in `RMC-BestFit v2.0.1` @ `0d478ef`)
+
+#### BUG (`Numerics v2.3.0`, UB/OOB guarded in C++) — `ElasticNetRegression` empty `path_length == 0` OOB & `NaN` `cvm[0]`
+- **Where:** `Numerics/Machine Learning/Supervised/ElasticNetRegression.cs` (`v2.3.0` @ `f97fb00`,
+  L274–280, L397–403); ported in
+  `core/include/corehydro/numerics/machine_learning/supervised/elastic_net_regression.hpp`.
+- **What:** if `FitPoint()` fails on `m = 0`, `pathLength == 0` yet `IsFitted = true` with an empty
+  `Lambdas` vector; `CrossValidate()` then indexes `cvm[0]` out of bounds (`IndexOutOfRangeException`
+  in C#, UB in C++). Separately, if fold 0 leaves `cvm[0] == NaN`, `imin` stays stuck at `0` (`NaN`).
+- **Port handling:** PR 1 added explicit empty-path and index-bounds guards in
+  `ElasticNetRegression::cross_validate()`, `lambda_min()`, and `lambda_one_standard_error()`
+  (throwing `std::out_of_range` instead of reading out of bounds); the upstream bug remains open.
+
+#### BUG (`Numerics v2.3.0`, UB/overflow guarded in C++) — `KernelDensity.BinnedGridDensity` (`Mode`) integer overflow on large bandwidth `h`
+- **Where:** `Numerics/Distributions/Univariate/KernelDensity.cs` (`v2.3.0` @ `f97fb00`, L402–413);
+  ported in `core/include/corehydro/numerics/distributions/kernel_density.hpp`.
+- **What:** `BinnedGridDensity()` (called by `Mode`) casts `Math.Ceiling(reach * h / step)` to
+  `int`; a large explicit bandwidth (e.g. `h = 1e9`) overflows `INT_MAX`, causing float-to-int UB
+  and a negative-`size_t` allocation crash in C++ (`OverflowException` in C#).
+- **Port handling:** PR 1 added an overflow check before the `static_cast<int>` in
+  `KernelDensity::binned_grid_density()` throwing `std::overflow_error`; the upstream bug remains open.
+
+#### BUG (`Numerics v2.3.0`, UB/OOB guarded in C++) — `AdaptiveGaussKronrod` QAGS `Extrapolate` `epstab[52]` overflow
+- **Where:** `Numerics/Mathematics/Integration/AdaptiveGaussKronrod.cs` (`v2.3.0` @ `f97fb00`,
+  L1084, L1599–1656); ported in
+  `core/include/corehydro/numerics/math/integration/adaptive_gauss_kronrod.hpp`.
+- **What:** QAGS `Extrapolate` early return skips the table shift and `n == 50` cap while leaving
+  `epstab[n - 1] = double.MaxValue`; if `MinFunctionEvaluations` keeps QAGS running past
+  `numrl2 == 50`, the next call writes `epstab[52]` out of bounds (`IndexOutOfRangeException` in C#,
+  heap buffer overflow in C++).
+- **Port handling:** PR 1 added epsilon-table bounds checks in `AdaptiveGaussKronrod` QAGS and
+  `extrapolate()` throwing `std::out_of_range`; the upstream bug remains open.
+
+#### BUG (`Numerics v2.3.0`) — `GaussianProcessRegression.LeaveOneOut` (and `Kriging.CrossValidate`) divides by zero when `n == p`
+- **Where:** `Numerics/Machine Learning/Supervised/GaussianProcessRegression.cs` (`v2.3.0` @ `f97fb00`,
+  L1303–1324); ported in
+  `core/include/corehydro/numerics/machine_learning/supervised/gaussian_process_regression.hpp`.
+- **What:** `LeaveOneOut()` (and `Kriging.CrossValidate()`) divides by `qii == 0` when `n == p`,
+  yielding `mean = NaN` and `variance = +Inf` or `-1e16` (reproduced).
+
+#### BUG (`Numerics v2.3.0`) — `ShuffledComplexEvolution` accepts `cceIterations == 1`, producing `0/0 = NaN`
+- **Where:** `Numerics/Mathematics/Optimization/Global/ShuffledComplexEvolution.cs` (`v2.3.0` @
+  `f97fb00`, L142, L353–377); ported in
+  `core/include/corehydro/numerics/math/optimization/shuffled_complex_evolution.hpp`.
+- **What:** accepts `cceIterations == 1`, producing sub-complex size `q = 1`, dividing
+  `0.0 / (1 - 1) = NaN`, bypassing `IsFeasible()` (`false` on `NaN`), and evaluating the user
+  objective at `{NaN, ...}`.
+
+#### BUG (`Numerics v2.3.0`) — `RunningCovarianceMatrix.Push` increments `N` before validating vector length
+- **Where:** `Numerics/Data/Statistics/RunningCovarianceMatrix.cs` (`v2.3.0` @ `f97fb00`, L112–115);
+  ported in `core/include/corehydro/numerics/data/running_covariance_matrix.hpp`.
+- **What:** `Push()` increments `N++` *before* checking `values.Count == Size`; catching the
+  resulting throw leaves `N` inflated and corrupts subsequent `Mean()` (reproduced: `n = 2`,
+  `mean = x / 2` after one failed and one valid push).
+
+#### BUG (`Numerics v2.3.0`) — `LBFGSB` dead-code `nbreak == n` off-by-one in `Cauchy` & infinite equal bounds
+- **Where:** `Numerics/Mathematics/Optimization/Local/LBFGSB.cs` (`v2.3.0` @ `f97fb00`, L111–114,
+  L655); ported in `core/include/corehydro/numerics/math/optimization/lbfgsb.hpp`.
+- **What:** dead-code 1-based off-by-one `nbreak == n` (should be `n - 1`) in `Cauchy`; constructor
+  accepts `{+Inf, +Inf}` or `{-Inf, -Inf}` bounds and projects finite `x0` onto `±Inf`.
+
+#### BUG (`Numerics v2.3.0`) — `CMAES` omits `NaN`/`±Inf` bound validation and `z2 == 0` guard in active CMA update
+- **Where:** `Numerics/Mathematics/Optimization/Global/CMAES.cs` (`v2.3.0` @ `f97fb00`, L84–114,
+  L464); ported in `core/include/corehydro/numerics/math/optimization/cmaes.hpp`.
+- **What:** constructor does not reject `NaN` or `[-Inf, +Inf]` bounds or `NaN` `initialValues`;
+  active CMA negative-weight update divides by `z2` without guarding `z2 == 0` (reachable for
+  `n == 1`).
+
+#### BUG (`Numerics v2.3.0`) — `AMHCopula(1.0).InverseConditionalCDF(0.0, 0.5)` returns `0/0 = NaN`
+- **Where:** `Numerics/Distributions/Bivariate Copulas/AMHCopula.cs` (`v2.3.0` @ `f97fb00`,
+  L209–223); ported in `core/include/corehydro/numerics/distributions/copulas/amh_copula.hpp`.
+- **What:** `AMHCopula(1.0).InverseConditionalCDF(0.0, 0.5)` evaluates `0 / 0 = NaN` (reproduced;
+  the exact mathematical limit is `0.0`).
+
+#### BUG (`Numerics v2.3.0`) — `ElasticNetRegression` `PathSolver` unshifted `ss - mean^2` cancellation without intercept
+- **Where:** `Numerics/Machine Learning/Supervised/ElasticNetRegression.cs` (`v2.3.0` @ `f97fb00`,
+  L764–775); ported in
+  `core/include/corehydro/numerics/machine_learning/supervised/elastic_net_regression.hpp`.
+- **What:** `PathSolver` computes unshifted `ss - mean^2` when `hasIntercept = false` and
+  `standardize = true`, cancelling to `<= 0` and producing `NaN` on high-offset predictors.
+
+#### BUG (`Numerics v2.3.0`) — `BootstrapAnalysis.BCaQuantileCI` throws when `countLeq == 0`
+- **Where:** `Numerics/Distributions/Uncertainty Analysis/BootstrapAnalysis.cs` (`v2.3.0` @
+  `f97fb00`); ported in
+  `core/include/corehydro/numerics/distributions/uncertainty_analysis/bootstrap_analysis.hpp`.
+- **What:** `bca_quantile_ci()` throws when `count_leq == 0` (`P0 = 0`, `Z0 = -Inf`, `0 * (-Inf) =
+  NaN` -> `Statistics.Percentile(..., NaN)` throws; sibling of the logged `Bootstrap.ComputeBCaCI`
+  `countLeq == validN` bug).
+
+#### BUG (`Numerics v2.3.0`) — `PrincipalComponentAnalysis.Train` checks finiteness of column sums only, not Gram matrix `S`
+- **Where:** `Numerics/Machine Learning/Unsupervised/PrincipalComponentAnalysis.cs` (`v2.3.0` @
+  `f97fb00`, L212–238); ported in
+  `core/include/corehydro/numerics/machine_learning/unsupervised/principal_component_analysis.hpp`.
+- **What:** `Train()` validates finiteness of column sums only, not the Gram matrix `S`; finite
+  `1e200`-scale data overflows `S` to `+Inf` and yields `NaN` eigenvalues.
+
+#### BUG (`Numerics v2.3.0`) — `GeneralizedLinearModel` `TryFisherScoring` throws outside `try` & `Train` discards converged IRLS on optimizer `NaN`
+- **Where:** `Numerics/Machine Learning/Supervised/GeneralizedLinearModel.cs` (`v2.3.0` @ `f97fb00`,
+  L397–403); ported in
+  `core/include/corehydro/numerics/machine_learning/supervised/generalized_linear_model.hpp`.
+- **What:** `TryFisherScoring()` calls `LinkFunction.Link(mu0)` outside its `try` block (throwing in
+  the constructor on out-of-domain `y` instead of falling back), and `Train()` discards a converged
+  IRLS estimate if the optimizer diverges to `NaN`.
+
+#### BUG (`RMC-BestFit v2.0.1`) — `SpatialGEVAnalysis.RunSpatialBootstrapAsync` passes `fullMap` warm start that `DifferentialEvolution` silently discards
+- **Where:** `RMC-BestFit/src/RMC.BestFit/Analyses/SpatialExtremes/SpatialGEVAnalysis.cs`
+  (`v2.0.1` @ `0d478ef`, L2110–2116) and `Estimation/MaximumAPosteriori.cs` (L221–254); ported in
+  `core/include/corehydro/analyses/spatial_extremes/spatial_gev_analysis.hpp` and
+  `core/include/corehydro/estimation/maximum_a_posteriori.hpp`.
+- **What:** `RunSpatialBootstrapAsync` passes `fullMap` to
+  `MaximumAPosteriori(replicate, DifferentialEvolution, fullMap)`, but `SetUpOptimizer` never passes
+  `InitialValues` into `DifferentialEvolution`, silently discarding the warm start on every replicate.
+
+#### BUG (`RMC-BestFit v2.0.1`) — `Bulletin17CDistribution.GetGmmParameterConstraints` collapses `Exponential` upper bound when `N * min == mean`
+- **Where:** `RMC-BestFit/src/RMC.BestFit/Models/UnivariateDistribution/Bulletin17CDistribution.cs`
+  (`v2.0.1` @ `0d478ef`, L730–738); ported in
+  `core/include/corehydro/models/univariate_distribution/bulletin17c_distribution.hpp`.
+- **What:** `GetGmmParameterConstraints` for `Exponential` computes
+  `10^ceil(log10(|initials[0]|) + 1)`, collapsing `uppers[0]` to `0.0` (robust) or `1e-14` (legacy)
+  when `N * min == mean` (e.g. `[1, 1, 1, 13]`).
+
+#### BUG (`RMC-BestFit v2.0.1`) — `MaximumLikelihood` / `MaximumAPosteriori` `ParameterConfidenceIntervals` profiles `IsFixed` parameters in the outer loop
+- **Where:** `RMC-BestFit/src/RMC.BestFit/Estimation/MaximumLikelihood.cs` (`v2.0.1` @ `0d478ef`,
+  L432–474) and `MaximumAPosteriori.cs` (L561); ported in
+  `core/include/corehydro/estimation/maximum_likelihood.hpp` and `maximum_a_posteriori.hpp`.
+- **What:** `ParameterConfidenceIntervals()` excludes `IsFixed` parameters inside the nuisance
+  optimizer, but forgets to skip `IsFixed` parameters in the outer loop — moving fixed parameters
+  away from their fixed values.
+
+#### BUG (`RMC-BestFit v2.0.1`) — `Bulletin17CAnalysis.AccelerationConstants` unguarded `0/0` division and unchecked `FullTimeSeries.First()`/`Last()`
+- **Where:** `RMC-BestFit/src/RMC.BestFit/Analyses/Univariate/Bulletin17CAnalysis.cs` (`v2.0.1` @
+  `0d478ef`, L2850–2903); ported in
+  `core/include/corehydro/analyses/univariate/bulletin17c_analysis.hpp`.
+- **What:** `AccelerationConstants` divides by `secondMoment^1.5` with no zero guard (`0/0 = NaN` if
+  all jackknife fits fail or tie) and calls `FullTimeSeries.First()`/`Last()` without an empty check.
+
+#### BUG (`RMC-BestFit v2.0.1`) — `ProfileLikelihoodIntervalBracketer.FindThresholdCrossing` silently treats `NaN` bounds as unbounded
+- **Where:** `RMC-BestFit/src/RMC.BestFit/Estimation/ProfileLikelihoodIntervalBracketer.cs`
+  (`v2.0.1` @ `0d478ef`, L49–61); ported in
+  `core/include/corehydro/estimation/profile_likelihood_interval_bracketer.hpp`.
+- **What:** `FindThresholdCrossing()` gates bound checks on `double.IsFinite(modelBound)` without
+  rejecting `NaN`, silently treating a `NaN` bound as unbounded (`±Inf`).
 
 ## How to work this list later
 

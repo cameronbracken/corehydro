@@ -7,7 +7,7 @@
 fit_map(
   model,
   distribution = NULL,
-  optimizer = "NelderMead",
+  optimizer = NULL,
   hessian = TRUE,
   profile = FALSE,
   profile_bins = 100
@@ -21,8 +21,11 @@ observations together with \code{distribution}. A model can bring censored obser
 
 \item{distribution}{distribution family name, required only when \code{model} is a numeric vector.}
 
-\item{optimizer}{one of \code{"NelderMead"} (default), \code{"Brent"}, \code{"BFGS"}, \code{"Powell"},
-\code{"DifferentialEvolution"}, \code{"MultilevelSingleLinkage"}.}
+\item{optimizer}{one of \code{"NelderMead"}, \code{"Brent"}, \code{"BFGS"}, \code{"Powell"},
+\code{"DifferentialEvolution"}, \code{"MultilevelSingleLinkage"}, or \code{NULL} (default). When \code{NULL},
+defaults to \code{"DifferentialEvolution"} for \code{\link[=model_bivariate]{model_bivariate()}} with an Archimedean copula
+(\code{"Clayton"}, \code{"Gumbel"}, \code{"Joe"}, \code{"Frank"}, \code{"AliMikhailHaq"}), and \code{"NelderMead"}
+otherwise.}
 
 \item{hessian}{logical; compute the covariance, standard errors and correlation. \code{TRUE} by
 default. A model with fewer than two parameters reports \code{NaN} for all three.}

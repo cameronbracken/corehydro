@@ -544,11 +544,25 @@ list ch_fit_run_(std::string target, std::string construct_json, doubles dataset
     for (std::size_t i = 0; i < r.chain_dims.size(); ++i)
         chain_dims[static_cast<R_xlen_t>(i)] = r.chain_dims[i];
 
+    // Physical model parameter values (may differ in length from `r.parameters` for K >= 2
+    // MixtureModel under BayesianAnalysis, where MCMC samples K - 1 weights and `r.model_spec`
+    // carries the full K-weight physical parameter vector).
+    std::vector<double> model_param_vals = r.parameters;
+    if (!r.model_spec.empty()) {
+        models::spec::JsonValue parsed_spec = models::spec::parse_json(r.model_spec);
+        if (parsed_spec.contains("parameter_values") &&
+            !parsed_spec.at("parameter_values").is_null()) {
+            model_param_vals = parsed_spec.at("parameter_values").as_double_vector();
+        }
+    }
+
     return writable::list({
         "method"_nm = writable::strings({r.method}),
         "parameter_names"_nm = parameter_names,
         "parameters"_nm = parameters,
+        "model_parameter_values"_nm = doubles_of(model_param_vals),
         "log_likelihood"_nm = writable::doubles({r.log_likelihood}),
+        "data_log_likelihood"_nm = writable::doubles({r.data_log_likelihood}),
         "prior_log_likelihood"_nm = writable::doubles({r.prior_log_likelihood}),
         "aic"_nm = writable::doubles({r.aic}),
         "bic"_nm = writable::doubles({r.bic}),

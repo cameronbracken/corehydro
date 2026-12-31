@@ -90,18 +90,25 @@ def _choice(value, choices, what: str) -> str:
     return str(value)
 
 
-def _ml_resolve_seed(seed: int | None) -> int:
-    """Resolve ONE positive PRNG seed shared across multi-call stateless ML verbs.
+def _ml_resolve_seed(seed: int | None, *, allow_nonpositive: bool = False) -> int:
+    """Resolve ONE PRNG seed shared across multi-call stateless ML verbs.
 
-    Passing seed <= 0 (including None -> -1) to separate _toolbox_run() calls invokes C++'s
-    clock-seeded MersenneTwister with a different counter on each call, returning means,
-    labels, and sigmas from independent fits.
+    When ``allow_nonpositive`` is ``False`` (``ml_kmeans``, ``ml_gaussian_mixture``), passing
+    ``seed <= 0`` (including ``None`` -> -1) to separate ``_toolbox_run()`` calls invokes C++'s
+    clock-seeded ``MersenneTwister`` with a different counter on each call, returning means,
+    labels, and sigmas from independent fits, so any ``seed <= 0`` draws one shared positive seed.
+
+    When ``allow_nonpositive`` is ``True`` (``ml_gpr``, ``ml_elastic_net``), C++ seeds
+    ``MersenneTwister(static_cast<uint32_t>(seed))`` directly, so ``seed = 0`` (and any explicit
+    integer) is deterministic; only ``seed is None`` draws a fresh shared seed.
     """
     if seed is None:
         return secrets.randbelow(2147483647) + 1
     if isinstance(seed, bool):
         raise TypeError("`seed` must be an integer or None")
     s = int(seed)
+    if allow_nonpositive:
+        return s
     return (secrets.randbelow(2147483647) + 1) if s <= 0 else s
 
 
@@ -657,7 +664,7 @@ def ml_gpr(
     signal_variance: float | None = None,
     length_scales=None,
     restarts: int = 0,
-    seed: int = 12345,
+    seed: int | None = 12345,
     max_iterations: int = 200,
     tolerance: float = 1e-5,
     include_noise: bool = False,
@@ -731,7 +738,7 @@ def ml_gpr(
         "mean": str(mean),
         "use_ard": bool(use_ard),
         "number_of_restarts": int(restarts),
-        "seed": _ml_resolve_seed(seed),
+        "seed": _ml_resolve_seed(seed, allow_nonpositive=True),
         "max_iterations": int(max_iterations),
         "tolerance": float(tolerance),
         "include_noise": bool(include_noise),
@@ -967,7 +974,7 @@ def ml_elastic_net(
     penalty_factors=None,
     cv: bool = False,
     folds: int = 10,
-    seed: int = 12345,
+    seed: int | None = 12345,
     s: str | int | None = None,
 ) -> dict:
     """Elastic net (lasso / ridge) regularized linear regression.
@@ -1029,9 +1036,39 @@ def ml_elastic_net(
     """
     if lambda_ is not None and lambdas is not None:
         raise ValueError("specify either `lambda_` or `lambdas`, not both")
+    s_is_cv = False
+    s_canonical: str | None = None
+    s_index: int | None = None
+    if s is not None:
+        if isinstance(s, bool):
+            raise ValueError(
+                "`s` must be 'lambda_min', 'lambda_1se', or a non-negative integer path index"
+            )
+        if isinstance(s, (int, np.integer)):
+            s_index = int(s)
+            if s_index < 0:
+                raise ValueError(f"`s` path index must be non-negative; got {s_index}")
+        elif isinstance(s, str):
+            norm_s = "".join(ch for ch in s.lower() if ch not in ("_", "-", " "))
+            if norm_s in ("lambdamin", "min"):
+                s_is_cv = True
+                s_canonical = "lambda_min"
+            elif norm_s in ("lambda1se", "1se", "lambdaonestandarderror"):
+                s_is_cv = True
+                s_canonical = "lambda_1se"
+            else:
+                raise ValueError(
+                    f"unknown elastic_net selection '{s}'; expected 'lambda_min', "
+                    "'lambda_1se', or an integer path index"
+                )
+        else:
+            raise ValueError(
+                "`s` must be 'lambda_min', 'lambda_1se', or a non-negative integer path index"
+            )
+
     xa = _ml_matrix(x)
     ya = _ml_check_xy(xa, y)
-    resolved_seed = _ml_resolve_seed(seed)
+    resolved_seed = _ml_resolve_seed(seed, allow_nonpositive=True)
     options: dict = {
         "rows": int(xa.shape[0]),
         "columns": int(xa.shape[1]),
@@ -1060,6 +1097,10 @@ def ml_elastic_net(
     named = dict(zip(fit["names"], fit["values"]))
     path = _ml_reshape(_toolbox_run("ml", "elastic_net_path", data, options))
     coefs = _ml_reshape(_toolbox_run("ml", "elastic_net_coefficients", data, options))
+    if s_index is not None and s_index >= path.shape[0]:
+        raise ValueError(
+            f"`s` path index {s_index} is out of range for path length {path.shape[0]}"
+        )
 
     out: dict = {
         "lambdas": path[:, 0],
@@ -1073,7 +1114,8 @@ def ml_elastic_net(
         "n": int(named["n"]),
         "p": int(named["p"]),
     }
-    if cv:
+    run_cv = bool(cv) or s_is_cv
+    if run_cv:
         cv_res = _toolbox_run("ml", "elastic_net_cv", data, options)
         cv_named = dict(zip(cv_res["names"], cv_res["values"]))
         m = int(cv_named["path_length"])
@@ -1093,11 +1135,10 @@ def ml_elastic_net(
     if newdata is not None:
         nd = _ml_newdata(newdata, xa)
         opts_nd = dict(options, predict_rows=int(nd.shape[0]))
-        if s is not None:
-            if isinstance(s, (int, np.integer)) and not isinstance(s, bool):
-                opts_nd["lambda_index"] = int(s)
-            else:
-                opts_nd["s"] = str(s)
+        if s_index is not None:
+            opts_nd["lambda_index"] = s_index
+        elif s_canonical is not None:
+            opts_nd["s"] = s_canonical
         elif cv:
             opts_nd["s"] = "lambda_min"
         data3 = [_ml_flat(xa), [float(v) for v in ya], _ml_flat(nd)]

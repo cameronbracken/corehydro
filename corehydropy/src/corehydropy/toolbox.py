@@ -545,6 +545,8 @@ def column_statistics(
         "cols": int(cols),
         "include_excluded": bool(include_excluded),
     }
+    if method != "column_percentiles" and plotting_position is not None:
+        raise ValueError('`plotting_position` only applies when `stat="percentile"`')
     data = [np.ascontiguousarray(xa, dtype=float).ravel(order="C")]
     if method == "column_percentiles":
         if p is None:
@@ -2630,7 +2632,10 @@ def shortest_distances(
     rs = np.asarray(row_start, dtype=float).ravel()
     tn = np.asarray(to_node, dtype=float).ravel()
     wt = np.asarray(weight, dtype=float).ravel()
-    src = np.atleast_1d(np.asarray(sources, dtype=int)).ravel().tolist()
+    src_a = np.atleast_1d(np.asarray(sources, dtype=float)).ravel()
+    if np.any(~np.isfinite(src_a) | (np.floor(src_a) != src_a)):
+        raise ValueError("`sources` must contain finite whole-number integers")
+    src = src_a.tolist()
     options: dict = {
         "node_count": int(node_count),
         "sources": src,
@@ -2779,6 +2784,17 @@ def hypothesis_test(
     # instead, mirroring corehydror's own check.
     if method not in _HYPOTHESIS_TWO_SAMPLE and y is not None:
         raise ValueError(f'`y` is not used by method "{method}"; leave it None')
+    if method not in ("unimodality", "hartigan_dip_test") and (
+        realizations is not None or seed is not None
+    ):
+        raise ValueError(
+            '`realizations` and `seed` only apply to "unimodality" and '
+            f'"hartigan_dip_test"; got "{method}"'
+        )
+    if method == "unimodality" and realizations is None and seed is not None:
+        raise ValueError(
+            '`seed` for method "unimodality" is only used when `realizations` is also supplied'
+        )
 
     if method == "f_models":
         if sse_restricted is None or sse_full is None or df_restricted is None or df_full is None:
