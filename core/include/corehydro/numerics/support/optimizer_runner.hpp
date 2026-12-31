@@ -782,6 +782,10 @@ inline OptimResult run_optimizer(const std::string& spec_json, const OptimCallba
             throw std::runtime_error(
                 "optimizer 'brent' cannot be an augmented_lagrange inner optimizer: it is a 1D "
                 "scalar search");
+        if (inner_build.method == "golden_section")
+            throw std::runtime_error(
+                "optimizer 'golden_section' cannot be an augmented_lagrange inner optimizer: it "
+                "is a 1D scalar search");
         std::unique_ptr<opt::Optimizer> inner =
             detail::make_optimizer(inner_build, adapted, nullptr);
 
@@ -871,8 +875,9 @@ inline OptimResult run_optimizer(const std::string& spec_json, const OptimCallba
         // standalone class).
         result.parameters = nm.best_parameters();
         result.value = objective(result.parameters);
+        result.iterations = nm.iterations();
         result.function_evaluations = guarded.call_count();
-        result.status = "Success";
+        result.status = detail::optim_status_name(nm.status());
     } else if (method == "brent") {
         if (lower.empty() || upper.empty())
             throw std::runtime_error("optimizer 'brent' needs 'lower' and 'upper' bounds");

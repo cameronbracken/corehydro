@@ -353,7 +353,7 @@ class SpatialGEVAnalysis : public AnalysisBase, public IBayesianAnalysis {
             if (draws_available) {
                 std::vector<double> values = (*regional_quantile_draws_)[up];
                 r.mean_curve[up] = corehydro::numerics::data::mean(values);
-                std::sort(values.begin(), values.end());
+                std::sort(values.begin(), values.end(), corehydro::numerics::nan_safe_less);
                 // Deviation 3: C# packs probs[p] into column 0; the 2-col DTO stores {lower, upper}.
                 r.confidence_intervals[up][0] =
                     corehydro::numerics::data::percentile(values, alpha / 2.0, true);
@@ -1178,7 +1178,7 @@ class SpatialGEVAnalysis : public AnalysisBase, public IBayesianAnalysis {
             const double nan = std::numeric_limits<double>::quiet_NaN();
             return {nan, nan, nan};
         }
-        std::sort(vals.begin(), vals.end());
+        std::sort(vals.begin(), vals.end(), corehydro::numerics::nan_safe_less);
         return {corehydro::numerics::data::mean(vals),
                 corehydro::numerics::data::percentile(vals, alpha / 2.0, true),
                 corehydro::numerics::data::percentile(vals, 1.0 - alpha / 2.0, true)};
@@ -1190,7 +1190,7 @@ class SpatialGEVAnalysis : public AnalysisBase, public IBayesianAnalysis {
         for (double v : values) {
             if (!std::isnan(v)) result.push_back(v);
         }
-        std::sort(result.begin(), result.end());
+        std::sort(result.begin(), result.end(), corehydro::numerics::nan_safe_less);
         return result;
     }
 

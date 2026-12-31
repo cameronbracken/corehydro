@@ -64,6 +64,7 @@
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
 #include "corehydro/numerics/sampling/stratification_options.hpp"
 #include "corehydro/numerics/sampling/stratify.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::analyses {
 
@@ -229,7 +230,7 @@ class RatingCurveAnalysis : public AnalysisBase {
                     seeds[static_cast<std::size_t>(idx)]);
             }
             r.mean_curve[ui] = corehydro::numerics::data::mean(q);
-            std::sort(q.begin(), q.end());
+            std::sort(q.begin(), q.end(), corehydro::numerics::nan_safe_less);
             // Deviation 3: column 0 = lower percentile, column 1 = upper (C# packs bins[i] into
             // its column 0 and shifts the percentiles to columns 1/2; the 2-col DTO drops it).
             r.confidence_intervals[ui][0] =

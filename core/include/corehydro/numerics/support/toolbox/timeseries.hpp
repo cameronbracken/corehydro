@@ -44,6 +44,18 @@ namespace corehydro::numerics::support::detail {
 
 namespace ts_data = corehydro::numerics::data;
 
+// Checked double-to-int conversion for caller-supplied numeric options and index vectors:
+// rejects non-finite or out-of-int32-range values with std::invalid_argument instead of UB,
+// while preserving valid negative sentinels (e.g., -1 for default seed/lag/split).
+inline int checked_int(double v, const char* name) {
+    if (!std::isfinite(v) || v < static_cast<double>(std::numeric_limits<int>::min()) ||
+        v > static_cast<double>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument(std::string("timeseries: '") + name +
+                                    "' must be a finite 32-bit integer");
+    }
+    return static_cast<int>(v);
+}
+
 // Accepts both the C# enum spelling (`"OneDay"`, which the fixtures and the oracle emitter use)
 // and the snake-case spelling the R/Python verbs take (`"one_day"`), by normalizing case and
 // dropping underscores. One token table, two spellings, no drift.
@@ -114,7 +126,7 @@ inline ts_data::TimeSeries timeseries_build(const std::vector<std::vector<double
     // through `data[1]` directly and never set this.
     if (options.contains("missing_indexes")) {
         for (double idx : options.at("missing_indexes").as_double_vector()) {
-            int k = static_cast<int>(idx);
+            int k = checked_int(idx, "missing_indexes");
             if (k >= 0 && k < ts.count())
                 ts[k].set_value(std::numeric_limits<double>::quiet_NaN());
         }
@@ -161,7 +173,7 @@ inline std::vector<int> timeseries_indexes(const std::vector<std::vector<double>
     const std::vector<double>& raw = data_at(data, 2, "timeseries", method);
     std::vector<int> out;
     out.reserve(raw.size());
-    for (double v : raw) out.push_back(static_cast<int>(v));
+    for (double v : raw) out.push_back(checked_int(v, "indexes"));
     return out;
 }
 
@@ -175,7 +187,7 @@ inline ToolboxResult run_timeseries(const std::string& method,
         const std::vector<double>& dates = data_at(data, 0, "timeseries", method);
         ts_data::TimeInterval interval =
             parse_time_interval_token(options.value_or("time_interval", "one_day"));
-        int steps = static_cast<int>(options.value_or("steps", 1.0));
+        int steps = checked_int(options.value_or("steps", 1.0), "steps");
         ToolboxResult r;
         for (double d : dates) {
             ts_data::DateTime t = ts_data::DateTime::from_unix_seconds(d);
@@ -212,13 +224,16 @@ inline ToolboxResult run_timeseries(const std::string& method,
     if (method == "date_add_months" || method == "date_add_years" || method == "date_add_days") {
         const std::vector<double>& dates = data_at(data, 0, "timeseries", method);
         double amount = options.value_or("amount", 1.0);
+        int int_amount = (method == "date_add_months" || method == "date_add_years")
+                             ? checked_int(amount, "amount")
+                             : 0;
         ToolboxResult r;
         for (double d : dates) {
             ts_data::DateTime t = ts_data::DateTime::from_unix_seconds(d);
             if (method == "date_add_months")
-                t = t.add_months(static_cast<int>(amount));
+                t = t.add_months(int_amount);
             else if (method == "date_add_years")
-                t = t.add_years(static_cast<int>(amount));
+                t = t.add_years(int_amount);
             else
                 t = t.add_days(amount);
             r.values.push_back(t.to_unix_seconds());
@@ -261,23 +276,24 @@ inline ToolboxResult run_timeseries(const std::string& method,
     ts_data::TimeSeries ts = timeseries_build(data, options, method);
 
     if (method == "moving_average" || method == "moving_sum") {
-        int period = static_cast<int>(options.value_or("period", 2.0));
-        int min_valid_count = static_cast<int>(options.value_or("min_valid_count", -1.0));
+        int period = checked_int(options.value_or("period", 2.0), "period");
+        int min_valid_count =
+            checked_int(options.value_or("min_valid_count", -1.0), "min_valid_count");
         return timeseries_result(method == "moving_average"
                                      ? ts.moving_average(period, min_valid_count)
                                      : ts.moving_sum(period, min_valid_count));
     }
     if (method == "cumulative_sum") return timeseries_result(ts.cumulative_sum());
     if (method == "difference") {
-        int lag = static_cast<int>(options.value_or("lag", 1.0));
-        int differences = static_cast<int>(options.value_or("differences", 1.0));
+        int lag = checked_int(options.value_or("lag", 1.0), "lag");
+        int differences = checked_int(options.value_or("differences", 1.0), "differences");
         bool label_at_later_date = options.value_or("label_at_later_date", false);
         return timeseries_result(ts.difference(lag, differences, label_at_later_date));
     }
     if (method == "smoothed_series") {
         ts_data::SmoothingFunctionType smoothing =
             parse_smoothing_function_token(options.value_or("smoothing", "none"));
-        int period = static_cast<int>(options.value_or("period", 1.0));
+        int period = checked_int(options.value_or("period", 1.0), "period");
         return timeseries_result(ts.smoothed_series(smoothing, period));
     }
     if (method == "standardize") {
@@ -326,7 +342,7 @@ inline ToolboxResult run_timeseries(const std::string& method,
             double value = options.value_or("value", 0.0);
             indexed ? ts.replace_missing_data(idx, value) : ts.replace_missing_data(value);
         } else if (function == "interpolate" || function == "Interpolate") {
-            int max_missing = static_cast<int>(options.value_or("max_missing", 1.0));
+            int max_missing = checked_int(options.value_or("max_missing", 1.0), "max_missing");
             indexed ? ts.interpolate_missing_data(max_missing, idx)
                     : ts.interpolate_missing_data(max_missing);
         } else {
@@ -359,7 +375,7 @@ inline ToolboxResult run_timeseries(const std::string& method,
     }
     if (method == "shift") {
         std::string by = options.value_or("by", "day");
-        int amount = static_cast<int>(options.value_or("amount", 0.0));
+        int amount = checked_int(options.value_or("amount", 0.0), "amount");
         if (by == "day") return timeseries_result(ts.shift_dates_by_day(amount));
         if (by == "month") return timeseries_result(ts.shift_dates_by_month(amount));
         if (by == "year") return timeseries_result(ts.shift_dates_by_year(amount));
@@ -390,14 +406,15 @@ inline ToolboxResult run_timeseries(const std::string& method,
             parse_time_interval_token(options.value_or("to_interval", "one_day"));
         ts_data::BlockFunctionType block_function =
             parse_block_function_token(options.value_or("block_function", "average"));
-        int min_valid_count = static_cast<int>(options.value_or("min_valid_count", 1.0));
+        int min_valid_count =
+            checked_int(options.value_or("min_valid_count", 1.0), "min_valid_count");
         return timeseries_result(ts.aggregate_by_interval(to, block_function, min_valid_count));
     }
 
     // --- Statistics. ---
     if (method == "summary_statistics") return timeseries_named(ts.summary_statistics());
     if (method == "summary_hypothesis_test") {
-        int split = static_cast<int>(options.value_or("split_location", -1.0));
+        int split = checked_int(options.value_or("split_location", -1.0), "split_location");
         return timeseries_named(ts.summary_hypothesis_test(split));
     }
     if (method == "percentiles") {
@@ -431,9 +448,9 @@ inline ToolboxResult run_timeseries(const std::string& method,
             parse_block_function_token(options.value_or("block_function", "maximum"));
         ts_data::SmoothingFunctionType smoothing =
             parse_smoothing_function_token(options.value_or("smoothing", "none"));
-        int period = static_cast<int>(options.value_or("period", 1.0));
-        int start_month = static_cast<int>(options.value_or("start_month", 10.0));
-        int end_month = static_cast<int>(options.value_or("end_month", 9.0));
+        int period = checked_int(options.value_or("period", 1.0), "period");
+        int start_month = checked_int(options.value_or("start_month", 10.0), "start_month");
+        int end_month = checked_int(options.value_or("end_month", 9.0), "end_month");
         if (block == "calendar_year")
             return timeseries_result(ts.calendar_year_series(block_function, smoothing, period));
         if (block == "water_year")
@@ -452,17 +469,18 @@ inline ToolboxResult run_timeseries(const std::string& method,
     }
     if (method == "peaks_over_threshold") {
         double threshold = options.value_or("threshold", 0.0);
-        int min_steps = static_cast<int>(options.value_or("min_steps_between_events", 1.0));
+        int min_steps = checked_int(options.value_or("min_steps_between_events", 1.0),
+                                    "min_steps_between_events");
         ts_data::SmoothingFunctionType smoothing =
             parse_smoothing_function_token(options.value_or("smoothing", "none"));
-        int period = static_cast<int>(options.value_or("period", 1.0));
+        int period = checked_int(options.value_or("period", 1.0), "period");
         return timeseries_result(
             ts.peaks_over_threshold_series(threshold, min_steps, smoothing, period));
     }
 
     // --- Decomposition and resampling. ---
     if (method == "seasonal_decompose") {
-        int period = static_cast<int>(options.value_or("period", 12.0));
+        int period = checked_int(options.value_or("period", 12.0), "period");
         int n = ts.count();
         // The three components have different lengths (trend and residual are only defined where
         // the moving-average window is full), so they are returned aligned to the ORIGINAL series
@@ -486,15 +504,15 @@ inline ToolboxResult run_timeseries(const std::string& method,
         return r;
     }
     if (method == "resample_knn") {
-        int time_steps = static_cast<int>(options.value_or("time_steps", 1.0));
-        int k = static_cast<int>(options.value_or("k", 5.0));
-        int seed = static_cast<int>(options.value_or("seed", 12345.0));
+        int time_steps = checked_int(options.value_or("time_steps", 1.0), "time_steps");
+        int k = checked_int(options.value_or("k", 5.0), "k");
+        int seed = checked_int(options.value_or("seed", 12345.0), "seed");
         return timeseries_result(ts.resample_with_knn(time_steps, k, seed));
     }
     if (method == "resample_block_bootstrap") {
-        int time_steps = static_cast<int>(options.value_or("time_steps", 1.0));
-        int block_size = static_cast<int>(options.value_or("block_size", 5.0));
-        int seed = static_cast<int>(options.value_or("seed", 12345.0));
+        int time_steps = checked_int(options.value_or("time_steps", 1.0), "time_steps");
+        int block_size = checked_int(options.value_or("block_size", 5.0), "block_size");
+        int seed = checked_int(options.value_or("seed", 12345.0), "seed");
         return timeseries_result(ts.resample_with_block_bootstrap(time_steps, block_size, seed));
     }
 

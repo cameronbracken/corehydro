@@ -762,6 +762,9 @@ inline double incomplete_ratio(double x, double p, double q, double log_beta) {
     if (x < 0.0 || x > 1.0) {
         throw std::out_of_range("beta::incomplete_ratio: x must be in [0, 1]");
     }
+    if (std::isnan(x) || std::isnan(p) || std::isnan(q)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
     if (x == 0.0 || x == 1.0) return x;
 
     double psq = p + q;
@@ -786,7 +789,12 @@ inline double incomplete_ratio(double x, double p, double q, double log_beta) {
     double term = 1.0;
     double ai = 1.0;
     double b = 1.0;
-    int ns = static_cast<int>(qq + cx * psq);
+    const double ns_raw = qq + cx * psq;
+    if (!std::isfinite(ns_raw) ||
+        ns_raw > static_cast<double>(std::numeric_limits<int>::max())) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    int ns = static_cast<int>(ns_raw);
 
     double rx = xx / cx;
     double temp = qq - ai;

@@ -92,6 +92,7 @@
 #include "corehydro/numerics/distributions/normal.hpp"
 #include "corehydro/numerics/distributions/uncertainty_analysis/uncertainty_analysis_results.hpp"
 #include "corehydro/numerics/sampling/mcmc/support/mcmc_results.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::analyses::bivariate {
 
@@ -329,7 +330,7 @@ class CoincidentFrequencyAnalysis : public AnalysisBase {
         for (int k = 0; k < K; ++k) {
             std::vector<double>& aeps = aep_store[static_cast<std::size_t>(k)];
             r.mean_curve[static_cast<std::size_t>(k)] = corehydro::numerics::data::mean(aeps);
-            std::sort(aeps.begin(), aeps.end());
+            std::sort(aeps.begin(), aeps.end(), corehydro::numerics::nan_safe_less);
             r.confidence_intervals[static_cast<std::size_t>(k)][0] =
                 corehydro::numerics::data::percentile(aeps, alpha / 2.0, true);
             r.confidence_intervals[static_cast<std::size_t>(k)][1] =

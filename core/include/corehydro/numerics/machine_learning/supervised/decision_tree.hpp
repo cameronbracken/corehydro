@@ -18,6 +18,7 @@
 #include "corehydro/numerics/math/linalg/matrix.hpp"
 #include "corehydro/numerics/math/linalg/vector.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
+#include "corehydro/numerics/tools.hpp"
 #include "corehydro/numerics/utilities/extension_methods.hpp"
 
 namespace corehydro::numerics::machine_learning {
@@ -378,8 +379,8 @@ class DecisionTree {
             }
             if (sorted.empty()) continue;
             std::sort(sorted.begin(), sorted.end(), [](const SortedValue& a, const SortedValue& b) {
-                if (a.key < b.key) return true;
-                if (b.key < a.key) return false;
+                if (corehydro::numerics::nan_safe_less(a.key, b.key)) return true;
+                if (corehydro::numerics::nan_safe_less(b.key, a.key)) return false;
                 return a.order < b.order;
             });
             double gain = 0.0;

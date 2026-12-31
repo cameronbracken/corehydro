@@ -64,6 +64,7 @@
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/distributions/copulas/base/bivariate_copula.hpp"
 #include "corehydro/numerics/distributions/uncertainty_analysis/uncertainty_analysis_results.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::analyses {
 
@@ -229,7 +230,7 @@ class BivariateAnalysis : public AnalysisBase, public IBayesianAnalysis {
             }
 
             r.mean_curve[ui] = corehydro::numerics::data::mean(p);
-            std::sort(p.begin(), p.end());
+            std::sort(p.begin(), p.end(), corehydro::numerics::nan_safe_less);
             r.confidence_intervals[ui][0] =
                 corehydro::numerics::data::percentile(p, alpha / 2.0, true);
             r.confidence_intervals[ui][1] =

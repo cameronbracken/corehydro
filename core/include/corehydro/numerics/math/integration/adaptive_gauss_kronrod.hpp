@@ -671,6 +671,9 @@ class AdaptiveGaussKronrod : public Integrator {
                 table_ready = true;
             }
             numrl2++;
+            if (numrl2 < 1 || numrl2 > static_cast<int>(epsilon_table_.size())) {
+                throw std::out_of_range("AdaptiveGaussKronrod: epsilon table index out of range");
+            }
             epsilon_table_[static_cast<std::size_t>(numrl2 - 1)] = area;
 
             if (numrl2 >= 3) {
@@ -969,6 +972,9 @@ class AdaptiveGaussKronrod : public Integrator {
     void extrapolate(int& n, double& result, double& abserr, int& nres) {
         auto& epstab = epsilon_table_;
         auto& res3la = last_results_;
+        if (n < 1 || n + 1 >= static_cast<int>(epstab.size())) {
+            throw std::out_of_range("AdaptiveGaussKronrod: epsilon table index out of range");
+        }
         nres++;
         abserr = kOflow;
         result = epstab[static_cast<std::size_t>(n - 1)];

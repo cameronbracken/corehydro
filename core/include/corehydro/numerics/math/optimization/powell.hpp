@@ -146,7 +146,7 @@ class Powell : public Optimizer {
             if (fptt < fp) {
                 t = 2.0 * (fp - 2.0 * fret + fptt) * sqr(fp - fret - delta) -
                     delta * sqr(fp - fptt);
-                if (t < 0.0) {
+                if (t < 0.0 && ibig > 0) {
                     // Move to the minimum of the new direction and save the new direction
                     fret = line_minimization(p, xi, cancel);
                     if (cancel == true) return;

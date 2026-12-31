@@ -66,6 +66,7 @@
 #include "corehydro/numerics/data/statistics.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/distributions/uncertainty_analysis/uncertainty_analysis_results.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::analyses {
 
@@ -400,7 +401,7 @@ class UnivariateAnalysis : public AnalysisBase, public IUnivariateAnalysis {
             std::vector<double> data(static_cast<std::size_t>(realz));
             for (int row = 0; row < realz; ++row)
                 data[static_cast<std::size_t>(row)] = ts[static_cast<std::size_t>(row)][col];
-            std::sort(data.begin(), data.end());
+            std::sort(data.begin(), data.end(), corehydro::numerics::nan_safe_less);
             mean[col] = corehydro::numerics::data::mean(data);
             ci[col][0] = corehydro::numerics::data::percentile(data, a, true);
             ci[col][1] = corehydro::numerics::data::percentile(data, 1.0 - a, true);

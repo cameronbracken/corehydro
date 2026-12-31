@@ -136,7 +136,7 @@ class Pert : public UnivariateDistributionBase,
     // ParameterEstimationMethod carries only MoM/LMoM/MLE).
     void estimate_method_of_percentiles(const std::vector<double>& sample) {
         std::vector<double> sorted = sample;
-        std::sort(sorted.begin(), sorted.end());
+        std::sort(sorted.begin(), sorted.end(), corehydro::numerics::nan_safe_less);
         double five = data::percentile(sorted, 0.05, true);
         double fifty = data::percentile(sorted, 0.5, true);
         double ninety_five = data::percentile(sorted, 0.95, true);

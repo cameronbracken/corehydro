@@ -156,6 +156,7 @@ set(BF_TESTS
   test_numerics_v230_copulas_mvd
   test_numerics_v230_sampling
   test_numerics_v230_ml
+  test_v016_safety_and_runners
 )
 
 # Sobol test takes the direction-number file as its sole argument.

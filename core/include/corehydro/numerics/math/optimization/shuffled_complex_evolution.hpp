@@ -143,7 +143,8 @@ class ShuffledComplexEvolution : public Optimizer {
             }
 
             PointFitness point;
-            point.parameter_set = ParameterSet(values, evaluate(values, cancel));
+            const double fit = evaluate(values, cancel);
+            point.parameter_set = ParameterSet(values, fit);
             point.index = i;
             Dpoints.push_back(std::move(point));
             if (cancel) return;

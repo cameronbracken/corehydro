@@ -202,8 +202,8 @@ class CholeskyDecomposition {
             (mean_diagonal > 0.0 && corehydro::numerics::is_finite(mean_diagonal))
                 ? mean_diagonal
                 : 1.0;
-        const int steps = static_cast<int>(
-            std::floor(std::log10(maximum_relative_jitter / minimum_relative_jitter) + 1e-9));
+        const int steps = static_cast<int>(std::floor(
+            std::log10(maximum_relative_jitter) - std::log10(minimum_relative_jitter) + 1e-9));
         for (int k = 0; k <= steps; ++k) {
             const double delta =
                 scale * minimum_relative_jitter * std::pow(10.0, static_cast<double>(k));

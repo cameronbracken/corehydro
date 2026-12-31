@@ -160,12 +160,21 @@ class ElasticNetRegression {
     // Penalty lambda_min. Throws if cross-validation has not been run on the current path.
     double lambda_min() const {
         if (!is_cross_validated_) throw std::runtime_error("Cross-validation must be run first.");
+        if (lambda_min_index_ < 0 ||
+            static_cast<std::size_t>(lambda_min_index_) >= lambdas_.size()) {
+            throw std::out_of_range("ElasticNetRegression: lambda_min index is out of range.");
+        }
         return lambdas_[static_cast<std::size_t>(lambda_min_index_)];
     }
 
     // Penalty lambda_1se. Throws if cross-validation has not been run on the current path.
     double lambda_one_standard_error() const {
         if (!is_cross_validated_) throw std::runtime_error("Cross-validation must be run first.");
+        if (lambda_one_standard_error_index_ < 0 ||
+            static_cast<std::size_t>(lambda_one_standard_error_index_) >= lambdas_.size()) {
+            throw std::out_of_range(
+                "ElasticNetRegression: lambda_one_standard_error index is out of range.");
+        }
         return lambdas_[static_cast<std::size_t>(lambda_one_standard_error_index_)];
     }
 
@@ -264,6 +273,9 @@ class ElasticNetRegression {
 
         ColumnCache cache(x_, y_, order, segments, has_intercept_);
         const std::vector<double> lambdas = lambdas_;
+        if (lambdas.empty()) {
+            throw std::out_of_range("ElasticNetRegression: fitted penalty path is empty.");
+        }
         const int m = static_cast<int>(lambdas.size());
         std::vector<std::vector<double>> fold_error(static_cast<std::size_t>(k_folds));
         // Folds run in order so cached cross-product batches and results are reproducible.
