@@ -5,7 +5,7 @@ the `corehydropy` Python package) are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/). The three components are versioned together.
 
-## [0.16.0] - 2026-12-28
+## [0.16.0] - 2026-12-31
 
 ### Changed
 
@@ -139,14 +139,52 @@ the `corehydropy` Python package) are documented here. The format follows
 - Switched R and Python fixture runners to individual moment queries via `dist_spec_run` so
   `NoncentralT(1, 0)` undefined-moment checks do not trigger upstream `NoncentralT(1, 0).Mode`
   Brent root-bracketing errors.
+- **Post-sync C++ hardening & runner fixes:** Fixed `compensated_sum` `size_t` underflow,
+  `MatrixRegularization(0x0)` out-of-bounds access, `CholeskyDecomposition::try_cholesky`
+  float-to-int UB, `ShuffledComplexEvolution` mutating-argument evaluation order, `NaN`-safe
+  `std::sort` across 12 analysis/Numerics headers, `NaN` propagation in `AugmentedLagrange` /
+  `KolmogorovSmirnov` / `WilsonScoreInterval`, `NelderMead` / `BrentSearch` v2.3.0 adapter
+  wiring, unchecked `double`-to-`int` conversions in runners and `Beta`, `mvn_spec_string`
+  JSON `null` handling, 1-D `golden_section` rejection inside `augmented_lagrange`,
+  `SegmentedPowerFunction` epsilon + post-Brent clamping, `Powell` `ibig == 0` guard, and C++
+  UB/OOB crash guards for upstream `ElasticNetRegression`, `KernelDensity::binned_grid_density`,
+  and `AdaptiveGaussKronrod` QAGS `epstab` bounds (`test_v016_safety_and_runners`, 78 checks).
+- **Post-sync `Numerics` v2.3.0 baseline distribution parity:** Closed remaining baseline-drift
+  parity gaps in `CompetingRisks` (`generate_random_values` dependency dispatch, `pdf`/`log_pdf`
+  13-family endpoint tail expansion, support-bounded dependent density, correlation validation,
+  `inverse_cdf`, `create_empirical_cdf`), `Mixture` (`create_empirical_cdf`, `set_parameters`
+  invalidation, `NaN`-safe `inverse_cdf`, positive-hurdle sampling, `log_interval_probability`),
+  `DistributionNumerics` (column equilibration + exact `BigInt` Bareiss `log_abs_determinant`,
+  recursive `is_continuous`, `log_likelihood_intervals`), `KernelDensity::bandwidth_rule`
+  (`N = 2, 3`), full `DistributionSnapshot` state capture, and `parameters_valid_` guards in
+  `inverse_cdf()` across 7 distributions (`test_v016_dist_parity`, 2,025 checks).
+- **R & Python binding fixes and resolved open surface issues:**
+  - `fit_mle()` and `fit_map()` default `optimizer` (`NULL`/`None`) now resolves to
+    `"DifferentialEvolution"` for `model_bivariate()` with Archimedean copulas (`Clayton`,
+    `Gumbel`, `Joe`, `Frank`, `AliMikhailHaq`) and `"NelderMead"` otherwise.
+  - Python `Fit` disambiguates repeated parameter names (`name [1]`, `name [2]`, ...) across
+    dict accessors and adds ordered `Fit.parameter_values` (`np.ndarray`) while preserving raw
+    `Fit.parameter_names`.
+  - Fixed R `fit_bayesian()` `$model` on `K >= 2` mixtures, `logLik.corehydro_fit()` / `AIC()` /
+    `BIC()` alignment with `data_log_likelihood` on MAP/Bayesian fits, `dist_fit()` logical `NA`
+    in `fixed_parameters`, deterministic `seed = 0` in `ml_gpr()` / `ml_elastic_net()` (R &
+    Python), `ml_elastic_net()` `s` validation and CV fields, `optim_minimize()` /
+    `hypothesis_test()` / `column_statistics()` / `shortest_distances()` / callback scalar-`NA`
+    validation.
+  - Logged 18 newly discovered upstream C# bugs in `docs/upstream-csharp-issues.md` and moved the
+    two resolved port-surface items to `docs/upstream-csharp-issues-resolved.md`.
 
 ### Validation
 
-- C++ `ctest`: 140 of 140 tests passed, including `test_fixtures` (7,468 checks).
-- R `corehydror` `0.16.0`: 9,088 passed, 0 failed, 0 skipped, 0 warnings (`R CMD check --no-manual --no-tests`: 0 errors, 0 warnings, 1 pre-existing long-path NOTE).
-- Python `corehydropy` `0.16.0`: 2,069 passed, 0 failed.
+- C++ `ctest`: 142 of 142 tests passed, including `test_fixtures` (7,468 checks); Clang
+  ASan + UBSan clean (142/142 passed, 0 warnings, 0 sanitizer errors).
+- R `corehydror` `0.16.0`: 9,233 passed, 0 failed, 0 skipped, 0 warnings (`R CMD check --as-cran`:
+  0 errors, 0 warnings, 3 existing NOTEs).
+- Python `corehydropy` `0.16.0`: 2,081 passed, 0 failed; `make build-py` sdist and wheel built
+  cleanly.
 - `.NET` oracle gate (`Numerics 2.3.0` @ `f97fb00`, `RMC.BestFit 2.0.1` @ `0d478ef`): 7,457
   reproduced, 0 failed, 11 skipped (GEV std-err + oracle-exempt).
+- GitHub Actions CI passed on Linux, macOS, and Windows for C++, R, Python 3.10/3.12, and Docs.
 
 ## [0.15.0] - 2026-12-28
 
@@ -1458,7 +1496,8 @@ First tagged release. Everything below is new.
   (`corehydror`/`corehydropy`), reflecting the goal of carrying code from both
   USACE-RMC and HEC libraries in one package family.
 
-[Unreleased]: https://github.com/cameronbracken/corehydro/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/cameronbracken/corehydro/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/cameronbracken/corehydro/compare/v0.14.0...v0.16.0
 [0.14.0]: https://github.com/cameronbracken/corehydro/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/cameronbracken/corehydro/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/cameronbracken/corehydro/compare/v0.11.0...v0.12.0
