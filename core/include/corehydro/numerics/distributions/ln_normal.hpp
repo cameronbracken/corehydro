@@ -144,7 +144,26 @@ class LnNormal : public UnivariateDistributionBase,
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
+        if (!parameters_valid_) throw std::out_of_range("LnNormal: invalid parameters");
         return std::exp(mu_ + sigma_ * Normal::standard_z(probability));
+    }
+
+    bool try_endpoint_tail_expansion(bool /*lower*/, double& power, double& log_power,
+                                     double& log_coefficient) const override {
+        power = kInf;
+        log_power = 0.0;
+        log_coefficient = 0.0;
+        return true;
+    }
+
+    void capture_snapshot_state(
+        std::vector<std::uint64_t>& scalar_bits,
+        std::vector<const UnivariateDistributionBase*>& /*children*/) const override {
+        scalar_bits.push_back(double_to_bits(mu_));
+        scalar_bits.push_back(double_to_bits(sigma_));
+        scalar_bits.push_back(has_physical_moments_ ? 1ULL : 0ULL);
+        scalar_bits.push_back(double_to_bits(physical_mean_));
+        scalar_bits.push_back(double_to_bits(physical_standard_deviation_));
     }
 
     // --- Parameter display names (X1; C# LnNormal.cs ParametersToString col0 +

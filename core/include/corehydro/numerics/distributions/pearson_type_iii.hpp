@@ -173,6 +173,14 @@ class PearsonTypeIII : public UnivariateDistributionBase,
         return {"\xC2\xB5", "\xCF\x83", "\xCE\xB3"};
     }
 
+    bool try_endpoint_tail_expansion(bool /*lower*/, double& power, double& log_power,
+                                     double& log_coefficient) const override {
+        power = alpha();
+        log_power = 0.0;
+        log_coefficient = -sf::log_gamma(power + 1.0) - power * std::log(std::fabs(beta()));
+        return true;
+    }
+
     std::unique_ptr<UnivariateDistributionBase> clone() const override {
         return std::make_unique<PearsonTypeIII>(mu_, sigma_, gamma_);
     }

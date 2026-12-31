@@ -157,6 +157,7 @@ set(BF_TESTS
   test_numerics_v230_sampling
   test_numerics_v230_ml
   test_v016_safety_and_runners
+  test_v016_dist_parity
 )
 
 # Sobol test takes the direction-number file as its sole argument.

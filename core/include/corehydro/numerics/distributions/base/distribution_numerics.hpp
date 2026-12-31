@@ -9,6 +9,8 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -224,71 +226,405 @@ inline math::linalg::Matrix2D quantile_gradient_matrix(
     return matrix;
 }
 
+namespace detail {
+
+// Compact header-only arbitrary-precision signed integer (base 2^32) for exact
+// dyadic Bareiss determinant evaluation (DistributionNumerics.ExactDyadicLogDeterminant).
+class BigInt {
+   public:
+    BigInt() = default;
+
+    static BigInt from_signed_magnitude(std::uint64_t magnitude, bool negative) {
+        BigInt result;
+        if (magnitude == 0ULL) return result;
+        result.negative_ = negative;
+        result.limbs_.push_back(static_cast<std::uint32_t>(magnitude & 0xFFFFFFFFULL));
+        const std::uint32_t hi = static_cast<std::uint32_t>(magnitude >> 32);
+        if (hi != 0U) result.limbs_.push_back(hi);
+        return result;
+    }
+
+    static BigInt from_int64(std::int64_t value) {
+        if (value == 0) return BigInt();
+        const bool neg = value < 0;
+        const std::uint64_t mag =
+            neg ? (static_cast<std::uint64_t>(-(value + 1)) + 1ULL)
+                : static_cast<std::uint64_t>(value);
+        return from_signed_magnitude(mag, neg);
+    }
+
+    bool is_zero() const { return limbs_.empty(); }
+    int sign() const { return limbs_.empty() ? 0 : (negative_ ? -1 : 1); }
+
+    BigInt operator<<(int shift) const {
+        if (is_zero() || shift <= 0) return *this;
+        const std::size_t word_shift = static_cast<std::size_t>(shift / 32);
+        const int bit_shift = shift % 32;
+        BigInt result;
+        result.negative_ = negative_;
+        result.limbs_.assign(word_shift + limbs_.size() + (bit_shift != 0 ? 1U : 0U), 0U);
+        if (bit_shift == 0) {
+            for (std::size_t i = 0; i < limbs_.size(); ++i)
+                result.limbs_[word_shift + i] = limbs_[i];
+        } else {
+            std::uint32_t carry = 0U;
+            for (std::size_t i = 0; i < limbs_.size(); ++i) {
+                result.limbs_[word_shift + i] = (limbs_[i] << bit_shift) | carry;
+                carry = limbs_[i] >> (32 - bit_shift);
+            }
+            if (carry != 0U) result.limbs_[word_shift + limbs_.size()] = carry;
+        }
+        result.normalize();
+        return result;
+    }
+
+    BigInt operator+(const BigInt& rhs) const {
+        if (is_zero()) return rhs;
+        if (rhs.is_zero()) return *this;
+        BigInt result;
+        if (negative_ == rhs.negative_) {
+            result.limbs_ = add_mag(limbs_, rhs.limbs_);
+            result.negative_ = negative_;
+        } else {
+            const int cmp = cmp_mag(limbs_, rhs.limbs_);
+            if (cmp == 0) return result;
+            if (cmp > 0) {
+                result.limbs_ = sub_mag(limbs_, rhs.limbs_);
+                result.negative_ = negative_;
+            } else {
+                result.limbs_ = sub_mag(rhs.limbs_, limbs_);
+                result.negative_ = rhs.negative_;
+            }
+        }
+        result.normalize();
+        return result;
+    }
+
+    BigInt operator-(const BigInt& rhs) const {
+        if (rhs.is_zero()) return *this;
+        BigInt neg_rhs = rhs;
+        neg_rhs.negative_ = !neg_rhs.negative_;
+        return *this + neg_rhs;
+    }
+
+    BigInt operator*(const BigInt& rhs) const {
+        if (is_zero() || rhs.is_zero()) return BigInt();
+        BigInt result;
+        result.negative_ = (negative_ != rhs.negative_);
+        result.limbs_.assign(limbs_.size() + rhs.limbs_.size(), 0U);
+        for (std::size_t i = 0; i < limbs_.size(); ++i) {
+            std::uint64_t carry = 0ULL;
+            const std::uint64_t a = limbs_[i];
+            for (std::size_t j = 0; j < rhs.limbs_.size(); ++j) {
+                const std::uint64_t cur =
+                    result.limbs_[i + j] + a * static_cast<std::uint64_t>(rhs.limbs_[j]) + carry;
+                result.limbs_[i + j] = static_cast<std::uint32_t>(cur & 0xFFFFFFFFULL);
+                carry = cur >> 32;
+            }
+            result.limbs_[i + rhs.limbs_.size()] = static_cast<std::uint32_t>(carry);
+        }
+        result.normalize();
+        return result;
+    }
+
+    BigInt operator/(const BigInt& rhs) const {
+        if (rhs.is_zero()) throw std::domain_error("BigInt division by zero");
+        if (is_zero()) return BigInt();
+        BigInt result;
+        result.limbs_ = div_mag(limbs_, rhs.limbs_);
+        result.negative_ = !result.limbs_.empty() && (negative_ != rhs.negative_);
+        return result;
+    }
+
+    double log_abs() const {
+        if (limbs_.empty()) return -std::numeric_limits<double>::infinity();
+        const std::size_t top_idx = limbs_.size() - 1;
+        const std::uint32_t top = limbs_[top_idx];
+        int top_bits = 0;
+        for (std::uint32_t x = top; x != 0U; x >>= 1) ++top_bits;
+        const std::size_t total_bits = top_idx * 32U + static_cast<std::size_t>(top_bits);
+        if (total_bits <= 64U) {
+            std::uint64_t val = top;
+            if (top_idx >= 1U) val = (val << 32) | limbs_[top_idx - 1];
+            return std::log(static_cast<double>(val));
+        }
+        const std::size_t shift = total_bits - 64U;
+        const std::size_t word_shift = shift / 32U;
+        const int bit_shift = static_cast<int>(shift % 32U);
+        auto get_limb = [&](std::size_t idx) -> std::uint64_t {
+            return idx < limbs_.size() ? static_cast<std::uint64_t>(limbs_[idx]) : 0ULL;
+        };
+        std::uint64_t lo = get_limb(word_shift) >> bit_shift;
+        const std::uint64_t mid = get_limb(word_shift + 1U);
+        const std::uint64_t hi = get_limb(word_shift + 2U);
+        std::uint64_t top64 = 0ULL;
+        if (bit_shift == 0) {
+            top64 = (mid << 32) | lo;
+        } else {
+            lo |= (mid << (32 - bit_shift)) & 0xFFFFFFFFULL;
+            const std::uint64_t mid_shifted =
+                (mid >> bit_shift) | ((hi << (32 - bit_shift)) & 0xFFFFFFFFULL);
+            top64 = (mid_shifted << 32) | lo;
+        }
+        return std::log(static_cast<double>(top64)) +
+               static_cast<double>(shift) * std::log(2.0);
+    }
+
+   private:
+    std::vector<std::uint32_t> limbs_;
+    bool negative_ = false;
+
+    static void trim(std::vector<std::uint32_t>& v) {
+        while (!v.empty() && v.back() == 0U) v.pop_back();
+    }
+
+    void normalize() {
+        trim(limbs_);
+        if (limbs_.empty()) negative_ = false;
+    }
+
+    static int cmp_mag(const std::vector<std::uint32_t>& a,
+                       const std::vector<std::uint32_t>& b) {
+        if (a.size() != b.size()) return a.size() < b.size() ? -1 : 1;
+        for (std::size_t i = a.size(); i-- > 0;)
+            if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+        return 0;
+    }
+
+    static std::vector<std::uint32_t> add_mag(const std::vector<std::uint32_t>& a,
+                                              const std::vector<std::uint32_t>& b) {
+        const std::size_t n = std::max(a.size(), b.size());
+        std::vector<std::uint32_t> out(n, 0U);
+        std::uint64_t carry = 0ULL;
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::uint64_t av = i < a.size() ? a[i] : 0ULL;
+            const std::uint64_t bv = i < b.size() ? b[i] : 0ULL;
+            const std::uint64_t sum = av + bv + carry;
+            out[i] = static_cast<std::uint32_t>(sum & 0xFFFFFFFFULL);
+            carry = sum >> 32;
+        }
+        if (carry != 0ULL) out.push_back(static_cast<std::uint32_t>(carry));
+        return out;
+    }
+
+    // Precondition: |a| >= |b|.
+    static std::vector<std::uint32_t> sub_mag(const std::vector<std::uint32_t>& a,
+                                              const std::vector<std::uint32_t>& b) {
+        std::vector<std::uint32_t> out(a.size(), 0U);
+        std::uint64_t borrow = 0ULL;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const std::uint64_t av = a[i];
+            const std::uint64_t bv = (i < b.size() ? static_cast<std::uint64_t>(b[i]) : 0ULL) + borrow;
+            if (av >= bv) {
+                out[i] = static_cast<std::uint32_t>(av - bv);
+                borrow = 0ULL;
+            } else {
+                out[i] = static_cast<std::uint32_t>((1ULL << 32) + av - bv);
+                borrow = 1ULL;
+            }
+        }
+        trim(out);
+        return out;
+    }
+
+    // Knuth Algorithm D (base 2^32 unsigned integer division).
+    static std::vector<std::uint32_t> div_mag(const std::vector<std::uint32_t>& u_in,
+                                              const std::vector<std::uint32_t>& v_in) {
+        if (cmp_mag(u_in, v_in) < 0) return {};
+        const std::size_t n = v_in.size();
+        if (n == 1U) {
+            std::vector<std::uint32_t> q(u_in.size(), 0U);
+            std::uint64_t rem = 0ULL;
+            const std::uint64_t d = v_in[0];
+            for (std::size_t i = u_in.size(); i-- > 0;) {
+                const std::uint64_t cur = (rem << 32) | u_in[i];
+                q[i] = static_cast<std::uint32_t>(cur / d);
+                rem = cur % d;
+            }
+            trim(q);
+            return q;
+        }
+        constexpr std::uint64_t kBase = 1ULL << 32;
+        const std::size_t m = u_in.size() - n;
+        int s = 0;
+        for (std::uint32_t top = v_in[n - 1]; (top & 0x80000000U) == 0U; top <<= 1) ++s;
+
+        std::vector<std::uint32_t> v(n, 0U);
+        std::vector<std::uint32_t> u(u_in.size() + 1U, 0U);
+        if (s == 0) {
+            v = v_in;
+            for (std::size_t i = 0; i < u_in.size(); ++i) u[i] = u_in[i];
+        } else {
+            for (std::size_t i = n; i-- > 1U;)
+                v[i] = (v_in[i] << s) | (v_in[i - 1] >> (32 - s));
+            v[0] = v_in[0] << s;
+            u[u_in.size()] = u_in.back() >> (32 - s);
+            for (std::size_t i = u_in.size(); i-- > 1U;)
+                u[i] = (u_in[i] << s) | (u_in[i - 1] >> (32 - s));
+            u[0] = u_in[0] << s;
+        }
+
+        std::vector<std::uint32_t> q(m + 1U, 0U);
+        for (std::size_t j = m + 1U; j-- > 0;) {
+            const std::uint64_t num =
+                (static_cast<std::uint64_t>(u[j + n]) << 32) | u[j + n - 1];
+            std::uint64_t qhat = num / v[n - 1];
+            std::uint64_t rhat = num % v[n - 1];
+            while (qhat >= kBase || qhat * v[n - 2] > (rhat << 32) + u[j + n - 2]) {
+                --qhat;
+                rhat += v[n - 1];
+                if (rhat >= kBase) break;
+            }
+            std::uint64_t borrow = 0ULL;
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::uint64_t t = qhat * v[i] + borrow;
+                const std::uint32_t lo = static_cast<std::uint32_t>(t & 0xFFFFFFFFULL);
+                const std::uint64_t hi = t >> 32;
+                if (u[j + i] >= lo) {
+                    u[j + i] -= lo;
+                    borrow = hi;
+                } else {
+                    u[j + i] = static_cast<std::uint32_t>((kBase + u[j + i]) - lo);
+                    borrow = hi + 1ULL;
+                }
+            }
+            if (u[j + n] >= borrow) {
+                u[j + n] -= static_cast<std::uint32_t>(borrow);
+            } else {
+                u[j + n] = static_cast<std::uint32_t>((kBase + u[j + n]) - borrow);
+                --qhat;
+                std::uint64_t carry = 0ULL;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const std::uint64_t sum =
+                        static_cast<std::uint64_t>(u[j + i]) + v[i] + carry;
+                    u[j + i] = static_cast<std::uint32_t>(sum & 0xFFFFFFFFULL);
+                    carry = sum >> 32;
+                }
+                u[j + n] = static_cast<std::uint32_t>(u[j + n] + carry);
+            }
+            q[j] = static_cast<std::uint32_t>(qhat);
+        }
+        trim(q);
+        return q;
+    }
+};
+
+// Fraction-free Bareiss integer elimination for a determinant whose floating-point pivot
+// is unresolved or underflows during equilibration (DistributionNumerics.cs:492-541).
+inline double exact_dyadic_log_determinant(const math::linalg::Matrix2D& matrix, int& sign) {
+    const std::size_t n = matrix.size();
+    std::int64_t binary_exponent = 0;
+    std::vector<std::vector<BigInt>> integers(n, std::vector<BigInt>(n));
+    for (std::size_t i = 0; i < n; ++i) {
+        int minimum_exponent = std::numeric_limits<int>::max();
+        for (std::size_t j = 0; j < n; ++j) {
+            if (matrix[i][j] == 0.0) continue;
+            std::uint64_t bits = 0ULL;
+            std::memcpy(&bits, &matrix[i][j], sizeof(bits));
+            const int exponent = static_cast<int>((bits >> 52) & 0x7ffULL);
+            minimum_exponent = std::min(minimum_exponent, exponent == 0 ? -1074 : exponent - 1075);
+        }
+        if (minimum_exponent == std::numeric_limits<int>::max()) {
+            sign = 0;
+            return -std::numeric_limits<double>::infinity();
+        }
+        binary_exponent += minimum_exponent;
+        for (std::size_t j = 0; j < n; ++j) {
+            std::uint64_t bits = 0ULL;
+            std::memcpy(&bits, &matrix[i][j], sizeof(bits));
+            const int exponent = static_cast<int>((bits >> 52) & 0x7ffULL);
+            std::uint64_t mantissa = bits & 0xfffffffffffffULL;
+            if (exponent != 0) mantissa |= 0x10000000000000ULL;
+            if (mantissa == 0ULL) continue;
+            const int power = exponent == 0 ? -1074 : exponent - 1075;
+            const bool negative = (bits >> 63) != 0ULL;
+            integers[i][j] =
+                BigInt::from_signed_magnitude(mantissa, negative) << (power - minimum_exponent);
+        }
+    }
+    sign = 1;
+    BigInt previous = BigInt::from_int64(1);
+    for (std::size_t k = 0; k + 1 < n; ++k) {
+        std::size_t pivot = k;
+        while (pivot < n && integers[pivot][k].is_zero()) ++pivot;
+        if (pivot == n) {
+            sign = 0;
+            return -std::numeric_limits<double>::infinity();
+        }
+        if (pivot != k) {
+            for (std::size_t j = k; j < n; ++j) std::swap(integers[k][j], integers[pivot][j]);
+            sign = -sign;
+        }
+        const BigInt diagonal = integers[k][k];
+        for (std::size_t i = k + 1; i < n; ++i) {
+            for (std::size_t j = k + 1; j < n; ++j) {
+                integers[i][j] =
+                    (diagonal * integers[i][j] - integers[i][k] * integers[k][j]) / previous;
+            }
+            integers[i][k] = BigInt();
+        }
+        previous = diagonal;
+    }
+    const BigInt determinant = integers[n - 1][n - 1];
+    sign *= determinant.sign();
+    return sign == 0
+               ? -std::numeric_limits<double>::infinity()
+               : determinant.log_abs() + static_cast<double>(binary_exponent) * std::log(2.0);
+}
+
+}  // namespace detail
+
 inline double log_abs_determinant(const math::linalg::Matrix2D& matrix, int& sign) {
     const std::size_t n = matrix.size();
     for (const auto& row : matrix)
-        if (row.size() != n) throw std::invalid_argument("matrix must be square");
+        if (row.size() != n) throw std::invalid_argument("The matrix must be square.");
     if (n == 0) {
         sign = 1;
         return 0.0;
-    }
-    if (n == 2) {
-        const double a = matrix[0][0], b = matrix[0][1];
-        const double c = matrix[1][0], d = matrix[1][1];
-        if (!finite(a) || !finite(b) || !finite(c) || !finite(d))
-            throw std::runtime_error("determinant requires finite entries");
-        const int ad_sign = (a == 0.0 || d == 0.0) ? 0 : (std::signbit(a) == std::signbit(d) ? 1 : -1);
-        const int bc_sign = (b == 0.0 || c == 0.0) ? 0 : (std::signbit(b) == std::signbit(c) ? 1 : -1);
-        const double ad = ad_sign == 0 ? -std::numeric_limits<double>::infinity()
-                                       : std::log(std::fabs(a)) + std::log(std::fabs(d));
-        const double bc = bc_sign == 0 ? -std::numeric_limits<double>::infinity()
-                                       : std::log(std::fabs(b)) + std::log(std::fabs(c));
-        if (ad_sign == 0 && bc_sign == 0) {
-            sign = 0;
-            return -std::numeric_limits<double>::infinity();
-        }
-        if (ad_sign != bc_sign) {
-            sign = ad_sign == 0 ? -bc_sign : ad_sign;
-            return log_sum(ad, bc);
-        }
-        if (ad == bc) {
-            sign = 0;
-            return -std::numeric_limits<double>::infinity();
-        }
-        sign = (ad > bc ? ad_sign : -bc_sign);
-        return log_difference(std::max(ad, bc), std::min(ad, bc));
     }
     math::linalg::Matrix2D a = matrix;
     double log_value = 0.0;
     sign = 1;
     for (std::size_t i = 0; i < n; ++i) {
         double scale = 0.0;
-        for (double value : a[i]) scale = std::max(scale, std::fabs(value));
-        if (!finite(scale)) throw std::runtime_error("determinant requires finite entries");
+        for (std::size_t j = 0; j < n; ++j) {
+            if (!finite(a[i][j]))
+                throw std::runtime_error("The determinant requires finite matrix entries.");
+            scale = std::max(scale, std::fabs(a[i][j]));
+        }
         if (scale == 0.0) {
             sign = 0;
             return -std::numeric_limits<double>::infinity();
         }
         log_value += std::log(scale);
-        for (double& value : a[i]) value /= scale;
+        for (std::size_t j = 0; j < n; ++j) {
+            a[i][j] /= scale;
+            if (a[i][j] == 0.0 && matrix[i][j] != 0.0)
+                return detail::exact_dyadic_log_determinant(matrix, sign);
+        }
+    }
+    for (std::size_t j = 0; j < n; ++j) {
+        double scale = 0.0;
+        for (std::size_t i = 0; i < n; ++i) scale = std::max(scale, std::fabs(a[i][j]));
+        if (scale == 0.0) return detail::exact_dyadic_log_determinant(matrix, sign);
+        log_value += std::log(scale);
+        for (std::size_t i = 0; i < n; ++i) a[i][j] /= scale;
     }
     for (std::size_t j = 0; j < n; ++j) {
         std::size_t pivot = j;
         for (std::size_t i = j + 1; i < n; ++i)
             if (std::fabs(a[i][j]) > std::fabs(a[pivot][j])) pivot = i;
-        if (std::fabs(a[pivot][j]) < 1e-14) {
-            sign = 0;
-            return -std::numeric_limits<double>::infinity();
-        }
+        if (std::fabs(a[pivot][j]) < 1e-10)
+            return detail::exact_dyadic_log_determinant(matrix, sign);
         if (pivot != j) {
-            std::swap(a[pivot], a[j]);
+            for (std::size_t k = j; k < n; ++k) std::swap(a[j][k], a[pivot][k]);
             sign = -sign;
         }
-        double diagonal = a[j][j];
-        sign *= diagonal < 0.0 ? -1 : 1;
+        const double diagonal = a[j][j];
+        sign *= (diagonal < 0.0 ? -1 : (diagonal > 0.0 ? 1 : 0));
         log_value += std::log(std::fabs(diagonal));
         for (std::size_t i = j + 1; i < n; ++i) {
-            double ratio = a[i][j] / diagonal;
+            const double ratio = a[i][j] / diagonal;
             for (std::size_t k = j + 1; k < n; ++k) a[i][k] -= ratio * a[j][k];
         }
     }
@@ -477,9 +813,14 @@ inline bool is_continuous(UnivariateDistributionType type) {
 }
 
 template <class Distribution>
+inline bool is_continuous(const Distribution& distribution) {
+    return distribution.is_continuous();
+}
+
+template <class Distribution>
 double collapsed_continuous_log_interval(const Distribution& distribution, double lower,
                                          double upper) {
-    if (!is_continuous(distribution.type())) return -std::numeric_limits<double>::infinity();
+    if (!is_continuous(distribution)) return -std::numeric_limits<double>::infinity();
     lower = std::max(lower, distribution.minimum());
     upper = std::min(upper, distribution.maximum());
     const double width = upper - lower;

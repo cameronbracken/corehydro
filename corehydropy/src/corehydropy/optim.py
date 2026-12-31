@@ -253,6 +253,37 @@ def _inner_spec(inner: dict) -> dict:
     return spec
 
 
+def _validate_control(method: str, control: dict) -> None:
+    """Internal: validate a ``control`` mapping against ``method``'s allowed controls."""
+    if not isinstance(control, dict):
+        raise TypeError("`control` must be a dict")
+    unknown = set(control) - _CONTROL_KEYS
+    if unknown:
+        raise ValueError(
+            f"unknown control name(s): {sorted(unknown)}. Available: {sorted(_CONTROL_KEYS)}"
+        )
+    # A control name this method's C++ arm never reads would silently look like it did something,
+    # so reject it and name the methods that do read it.
+    wrong_method = sorted(set(control) - set(_METHOD_TABLE[method]["controls"]))
+    if wrong_method:
+        accepts = sorted(m for m, s in _METHOD_TABLE.items()
+                         if any(name in s["controls"] for name in wrong_method))
+        raise ValueError(
+            f"control name(s) {wrong_method} only apply to method(s) {accepts}; "
+            f"got method {method!r}"
+        )
+    if "local_method" in control and control["local_method"] not in _LOCAL_METHODS:
+        raise ValueError(
+            f"`local_method` must be one of {list(_LOCAL_METHODS)}; "
+            f"got {control['local_method']!r}"
+        )
+    if "polish_method" in control and control["polish_method"] not in _POLISH_METHODS:
+        raise ValueError(
+            f"`polish_method` must be one of {list(_POLISH_METHODS)}; "
+            f"got {control['polish_method']!r}"
+        )
+
+
 def _optim_run(objective, lower, upper, initial, method: str, seed, control: dict, maximize: bool,
                gradient=None, constraints=None, inner=None) -> OptimResult:
     """Internal: validate everything Python-side, then make one call. Both verbs share this so
@@ -296,31 +327,7 @@ def _optim_run(objective, lower, upper, initial, method: str, seed, control: dic
             f"`seed` only applies to the stochastic methods {sorted(_STOCHASTIC_METHODS)}; "
             f"got method {method!r}"
         )
-    unknown = set(control) - _CONTROL_KEYS
-    if unknown:
-        raise ValueError(
-            f"unknown control name(s): {sorted(unknown)}. Available: {sorted(_CONTROL_KEYS)}"
-        )
-    # A control name this method's C++ arm never reads would silently look like it did something,
-    # so reject it and name the methods that do read it.
-    wrong_method = sorted(set(control) - set(_METHOD_TABLE[method]["controls"]))
-    if wrong_method:
-        accepts = sorted(m for m, s in _METHOD_TABLE.items()
-                         if any(name in s["controls"] for name in wrong_method))
-        raise ValueError(
-            f"control name(s) {wrong_method} only apply to method(s) {accepts}; "
-            f"got method {method!r}"
-        )
-    if "local_method" in control and control["local_method"] not in _LOCAL_METHODS:
-        raise ValueError(
-            f"`local_method` must be one of {list(_LOCAL_METHODS)}; "
-            f"got {control['local_method']!r}"
-        )
-    if "polish_method" in control and control["polish_method"] not in _POLISH_METHODS:
-        raise ValueError(
-            f"`polish_method` must be one of {list(_POLISH_METHODS)}; "
-            f"got {control['polish_method']!r}"
-        )
+    _validate_control(method, control)
     # `initial` is only read by the arms of the methods that need or optionally accept it; the
     # others never look at it, so a caller-supplied `initial` for one of those would silently do
     # nothing.
@@ -353,6 +360,8 @@ def _optim_run(objective, lower, upper, initial, method: str, seed, control: dic
                 raise ValueError(
                     f"`inner['method']` must be one of {_METHODS}; got {inner['method']!r}"
                 )
+            if inner.get("control") is not None:
+                _validate_control(inner["method"], inner["control"])
 
     allow_inf = method in _UNBOUNDED_BOX_METHODS
     spec: dict = {"method": method, "maximize": bool(maximize)}

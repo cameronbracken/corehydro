@@ -212,7 +212,8 @@ kOptimMethods <- list(
   lbfgsb              = list(controls = c(kOptimBaseControls, "memory_size",
                                           "max_line_search_steps"),
                              needs_initial = TRUE, accepts_initial = TRUE,
-                             stochastic = FALSE, gradient = TRUE),
+                             stochastic = FALSE, gradient = TRUE,
+                             unbounded_box = TRUE),
   powell              = list(controls = kOptimBaseControls, needs_initial = TRUE,
                              accepts_initial = TRUE, stochastic = FALSE, gradient = FALSE),
   adam                = list(controls = c(kOptimBaseControls, "alpha", "beta1", "beta2"),
@@ -244,6 +245,8 @@ kOptimGradientMethods <- kOptimMethodNames[vapply(kOptimMethods, `[[`, logical(1
 # field means FALSE) so the two arguments can never drift from the method list above.
 kOptimConstraintMethods <- kOptimMethodNames[vapply(
   kOptimMethods, function(m) isTRUE(m$constrained), logical(1))]
+kOptimUnboundedBoxMethods <- kOptimMethodNames[vapply(
+  kOptimMethods, function(m) isTRUE(m$unbounded_box), logical(1))]
 # The three ConstraintType members, in the short spelling optimizer_runner.hpp's spec grammar
 # takes: "eq" for ==, "le" for <=, "ge" for >=.
 kOptimConstraintTypes <- c("eq", "le", "ge")
@@ -255,10 +258,12 @@ kOptimInnerKeys <- c("method", "initial", "lower", "upper", "control", "seed")
 kOptimLocalMethods <- c("bfgs", "nelder_mead", "powell", "lbfgsb")
 kOptimPolishMethods <- c("bfgs", "nelder_mead", "powell")
 
-# Internal: serialize a bound vector, encoding -Inf / Inf as "-inf" / "inf" strings for L-BFGS-B.
-optim_bound_spec <- function(v) {
+# Internal: serialize a bound vector, encoding -Inf / Inf as "-inf" / "inf" strings only when
+# `allow_inf` is TRUE (methods in `kOptimUnboundedBoxMethods`, matching Python's
+# `_UNBOUNDED_BOX_METHODS`).
+optim_bound_spec <- function(v, allow_inf = FALSE) {
   v <- as.double(v)
-  if (all(is.finite(v))) return(spec_array(v))
+  if (!isTRUE(allow_inf) || all(is.finite(v))) return(spec_array(v))
   spec_array(lapply(v, function(x) {
     if (is.infinite(x)) {
       if (x < 0) "-inf" else "inf"
@@ -266,6 +271,52 @@ optim_bound_spec <- function(v) {
       x
     }
   }))
+}
+
+# Internal: validate a control list against `method`'s allowed controls (shared by top-level
+# `control` and `inner$control`).
+optim_validate_control <- function(control, method, label = "control") {
+  if (is.null(control)) return(invisible(NULL))
+  if (!is.list(control)) {
+    stop(sprintf("`%s` must be a named list", label), call. = FALSE)
+  }
+  if (length(control) > 0L && (is.null(names(control)) || any(!nzchar(names(control))))) {
+    stop(sprintf("all entries in `%s` must be named", label), call. = FALSE)
+  }
+  unknown <- setdiff(names(control), kOptimControl)
+  if (length(unknown) > 0L) {
+    stop(sprintf("unknown %s name(s): %s. Available: %s",
+                 label, paste(unknown, collapse = ", "), paste(kOptimControl, collapse = ", ")),
+         call. = FALSE)
+  }
+  # A control name this method's C++ arm never reads would silently look like it did something,
+  # so reject it and name the methods that do read it.
+  wrong_method <- setdiff(names(control), kOptimMethods[[method]]$controls)
+  if (length(wrong_method) > 0L) {
+    accepts <- kOptimMethodNames[vapply(kOptimMethods,
+                                        function(m) any(wrong_method %in% m$controls),
+                                        logical(1))]
+    stop(sprintf("%s name(s) %s only apply to method(s) %s; got method \"%s\"",
+                 label, paste(wrong_method, collapse = ", "), paste(accepts, collapse = ", "), method),
+         call. = FALSE)
+  }
+  if ("local_method" %in% names(control)) {
+    lm <- control$local_method
+    if (length(lm) != 1L || !is.character(lm) || !lm %in% kOptimLocalMethods) {
+      stop(sprintf("`local_method` must be one of %s; got %s",
+                   paste(sprintf('"%s"', kOptimLocalMethods), collapse = ", "),
+                   paste(format(lm), collapse = ", ")), call. = FALSE)
+    }
+  }
+  if ("polish_method" %in% names(control)) {
+    pm <- control$polish_method
+    if (length(pm) != 1L || !is.character(pm) || !pm %in% kOptimPolishMethods) {
+      stop(sprintf("`polish_method` must be one of %s; got %s",
+                   paste(sprintf('"%s"', kOptimPolishMethods), collapse = ", "),
+                   paste(format(pm), collapse = ", ")), call. = FALSE)
+    }
+  }
+  invisible(NULL)
 }
 
 # Internal: normalize array/matrix-valued control entries (`integer_parameters`,
@@ -276,8 +327,15 @@ optim_normalize_control <- function(control) {
   if (!is.null(out$integer_parameters)) {
     ip <- out$integer_parameters
     if (is.logical(ip)) {
+      if (anyNA(ip)) {
+        stop("`control$integer_parameters` must not contain NA", call. = FALSE)
+      }
       out$integer_parameters <- spec_array(as.logical(ip))
     } else if (is.numeric(ip)) {
+      if (any(!is.finite(ip)) || any(ip != trunc(ip)) || any(abs(ip) > .Machine$integer.max)) {
+        stop("`control$integer_parameters` must be finite whole numbers (or logical)",
+             call. = FALSE)
+      }
       out$integer_parameters <- spec_array(as.integer(ip))
     } else {
       stop("`control$integer_parameters` must be a logical or integer vector", call. = FALSE)
@@ -307,10 +365,44 @@ optim_normalize_control <- function(control) {
 # optimizer -- it always drives it through minimize(), whatever the outer request. A vector left
 # out here falls back to the top-level one C++-side, so naming only a method is enough.
 optim_inner_spec <- function(inner) {
+  allow_inf <- inner$method %in% kOptimUnboundedBoxMethods
+  if (!is.null(inner$lower)) {
+    if (!is.numeric(inner$lower)) {
+      stop("`inner$lower` must be numeric", call. = FALSE)
+    }
+    if (allow_inf) {
+      if (anyNA(inner$lower)) stop("`inner$lower` must not contain NA or NaN", call. = FALSE)
+      if (any(inner$lower == Inf)) stop("`inner$lower` cannot be +Inf", call. = FALSE)
+    } else if (any(!is.finite(inner$lower))) {
+      stop(sprintf("`inner$lower` must be finite for inner method \"%s\"", inner$method),
+           call. = FALSE)
+    }
+  }
+  if (!is.null(inner$upper)) {
+    if (!is.numeric(inner$upper)) {
+      stop("`inner$upper` must be numeric", call. = FALSE)
+    }
+    if (allow_inf) {
+      if (anyNA(inner$upper)) stop("`inner$upper` must not contain NA or NaN", call. = FALSE)
+      if (any(inner$upper == -Inf)) stop("`inner$upper` cannot be -Inf", call. = FALSE)
+    } else if (any(!is.finite(inner$upper))) {
+      stop(sprintf("`inner$upper` must be finite for inner method \"%s\"", inner$method),
+           call. = FALSE)
+    }
+  }
+  if (!is.null(inner$lower) && !is.null(inner$upper)) {
+    if (length(inner$lower) != length(inner$upper)) {
+      stop(sprintf("`inner$lower` and `inner$upper` must have the same length; got %d and %d",
+                   length(inner$lower), length(inner$upper)), call. = FALSE)
+    }
+    if (any(inner$lower >= inner$upper)) {
+      stop("every `inner$lower` bound must be below its `inner$upper` bound", call. = FALSE)
+    }
+  }
   list(
     method = inner$method,
-    lower = if (is.null(inner$lower)) NULL else optim_bound_spec(inner$lower),
-    upper = if (is.null(inner$upper)) NULL else optim_bound_spec(inner$upper),
+    lower = if (is.null(inner$lower)) NULL else optim_bound_spec(inner$lower, allow_inf),
+    upper = if (is.null(inner$upper)) NULL else optim_bound_spec(inner$upper, allow_inf),
     initial = if (is.null(inner$initial)) NULL else spec_array(as.double(inner$initial)),
     seed = if (is.null(inner$seed)) NULL else as.integer(inner$seed),
     control = optim_normalize_control(inner$control)
@@ -341,7 +433,8 @@ optim_run <- function(objective, lower, upper, initial, method, seed, control, m
     stop(sprintf("`lower` and `upper` must have the same length; got %d and %d",
                  length(lower), length(upper)), call. = FALSE)
   }
-  if (identical(method, "lbfgsb")) {
+  allow_inf <- method %in% kOptimUnboundedBoxMethods
+  if (allow_inf) {
     if (anyNA(lower) || anyNA(upper)) {
       stop("`lower` and `upper` must not contain NA or NaN", call. = FALSE)
     }
@@ -366,42 +459,7 @@ optim_run <- function(objective, lower, upper, initial, method, seed, control, m
                  paste(sprintf('"%s"', kOptimStochasticMethods), collapse = ", "), method),
          call. = FALSE)
   }
-  if (length(control) > 0L && (is.null(names(control)) || any(!nzchar(names(control))))) {
-    stop("all entries in `control` must be named", call. = FALSE)
-  }
-  unknown <- setdiff(names(control), kOptimControl)
-  if (length(unknown) > 0L) {
-    stop(sprintf("unknown control name(s): %s. Available: %s",
-                 paste(unknown, collapse = ", "), paste(kOptimControl, collapse = ", ")),
-         call. = FALSE)
-  }
-  # A control name this method's C++ arm never reads would silently look like it did something,
-  # so reject it and name the methods that do read it.
-  wrong_method <- setdiff(names(control), kOptimMethods[[method]]$controls)
-  if (length(wrong_method) > 0L) {
-    accepts <- kOptimMethodNames[vapply(kOptimMethods,
-                                        function(m) any(wrong_method %in% m$controls),
-                                        logical(1))]
-    stop(sprintf("control name(s) %s only apply to method(s) %s; got method \"%s\"",
-                 paste(wrong_method, collapse = ", "), paste(accepts, collapse = ", "), method),
-         call. = FALSE)
-  }
-  if ("local_method" %in% names(control)) {
-    lm <- control$local_method
-    if (length(lm) != 1L || !is.character(lm) || !lm %in% kOptimLocalMethods) {
-      stop(sprintf("`local_method` must be one of %s; got %s",
-                   paste(sprintf('"%s"', kOptimLocalMethods), collapse = ", "),
-                   paste(format(lm), collapse = ", ")), call. = FALSE)
-    }
-  }
-  if ("polish_method" %in% names(control)) {
-    pm <- control$polish_method
-    if (length(pm) != 1L || !is.character(pm) || !pm %in% kOptimPolishMethods) {
-      stop(sprintf("`polish_method` must be one of %s; got %s",
-                   paste(sprintf('"%s"', kOptimPolishMethods), collapse = ", "),
-                   paste(format(pm), collapse = ", ")), call. = FALSE)
-    }
-  }
+  optim_validate_control(control, method, label = "control")
   # `initial` is only read by methods that accept it; the others never look at it,
   # so a caller-supplied `initial` for one of those would silently do nothing.
   if (!is.null(initial) && !method %in% kOptimAcceptsInitial) {
@@ -437,6 +495,9 @@ optim_run <- function(objective, lower, upper, initial, method, seed, control, m
         stop(sprintf("`inner$method` must be one of %s; got \"%s\"",
                      paste(kOptimMethodNames, collapse = ", "), inner$method), call. = FALSE)
       }
+      if (!is.null(inner$control)) {
+        optim_validate_control(inner$control, inner$method, label = "inner$control")
+      }
     }
   }
   # An `optim_constraint()` object has a serializable half (type/value/tolerance) and a function
@@ -453,8 +514,8 @@ optim_run <- function(objective, lower, upper, initial, method, seed, control, m
   }
   spec <- to_spec_json(list(
     method = method, maximize = maximize,
-    lower = if (is.null(lower)) NULL else optim_bound_spec(lower),
-    upper = if (is.null(upper)) NULL else optim_bound_spec(upper),
+    lower = if (is.null(lower)) NULL else optim_bound_spec(lower, allow_inf),
+    upper = if (is.null(upper)) NULL else optim_bound_spec(upper, allow_inf),
     initial = if (is.null(initial)) NULL else spec_array(as.double(initial)),
     seed = if (is.null(seed)) NULL else as.integer(seed),
     constraints = constraint_specs,

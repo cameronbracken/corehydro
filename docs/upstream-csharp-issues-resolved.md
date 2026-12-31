@@ -2384,3 +2384,62 @@ member-field-initializer bullet remains in the open log.)
   fixes across `StudentT`, `NoncentralT`, `Poisson`, `ChiSquared`, `Rayleigh`, `InverseChiSquared`,
   `InverseGamma`, `Binomial`, `Uniform`, `TruncatedNormal`, `VonMises.MLE`, `GEV` L-moments,
   `Geometric`, `UniformDiscrete`, `Clayton(0 / -0.5)`, and `Frank(0)`.
+
+
+## BUG (port surface, resolved) — `fit_mle()` / `fit_map()` on a `model_bivariate()` Archimedean copula returns a wrong answer under the default optimizer
+- **Status (corehydro post-v0.16.0, PR 3): RESOLVED ON THE PORT SURFACE.** Both `corehydror/R/fit.R` and `corehydropy/src/corehydropy/fit.py` changed the `fit_mle()` and `fit_map()` `optimizer` default to `NULL` / `None`, automatically resolving to `"DifferentialEvolution"` for `model_bivariate()` models with an Archimedean copula (`Clayton`, `Gumbel`, `Joe`, `Frank`, `AliMikhailHaq`) and `"NelderMead"` otherwise. Callers can still pass an explicit `optimizer` override, and C++ `initial_value_for` remains a faithful port of C# `InitialValueFor`. Regression coverage lives in `corehydropy/tests/test_v016_binding_bugs.py` and the companion R test suite in `corehydror/tests/testthat/`.
+
+- **Where:** `corehydror/R/fit.R` and `corehydropy/src/corehydropy/fit.py` (the `optimizer`
+  default, NelderMead), over
+  `core/include/corehydro/models/bivariate_distribution/bivariate_distribution.hpp:581-585`
+  (`initial_value_for`) and each Archimedean copula's `parameter_constraints`
+  (`gumbel_copula.hpp:117` `{1, 100}`, `clayton_copula.hpp:116` `{-1, 100}`). Found writing
+  `site/examples/26-copulas-and-joint-frequency/`.
+- **What:** the fit reports `Success` and a parameter that is not the maximum. Measured on that
+  page's 48-pair peak/volume record with both marginals fixed at their IFM values:
+
+  ```
+  Gumbel   NelderMead              theta=1.000000   logLik=0.000000   status Success
+  Clayton  NelderMead              theta=54.450000  logLik=-Inf       status Success
+  Gumbel   DifferentialEvolution   theta=2.712260   logLik=29.900498
+  Gumbel   Powell                  theta=2.712294   logLik=29.900498
+  Clayton  DifferentialEvolution   theta=1.344345   logLik=17.332637
+  ```
+
+  Python agrees with R: `fit_mle(..., optimizer="NelderMead")` returns `theta=1.0`,
+  `log_likelihood=-2.2e-15`; DifferentialEvolution returns `theta=2.7122604712670535`,
+  `log_likelihood=29.900498219016548`. `fit_map()` behaves the same way, returning `theta=1`.
+- **Cause: optimizer initialization, not missing sample data.** An earlier report blamed a
+  missing `set_sample_data()` call. That is wrong: the call does happen, through
+  `set_copula_type()` to `set_copula()` to `set_default_parameters()` to `set_sample_data()`. The
+  real cause is where the local search starts. `initial_value_for` sets `ModelParameter.value()`
+  to the midpoint of the copula's constraint range, so `model_parameters()` reports `50.5` for
+  Gumbel and `49.5` for Clayton. Measured data log-likelihoods at those starts: Gumbel `-1022.56`
+  at 50.5 against `29.90` at the optimum; Clayton `-Inf` at 49.5, 50.5 and 54.45 alike. NelderMead
+  is a local search, so from a start that far out on a steep ridge (Gumbel) or on a flat `-Inf`
+  plateau (Clayton) it collapses onto a bound or stalls one simplex step from where it began, and
+  still reports convergence.
+- **Scope:** `bivariate_analysis()` is unaffected, because `BayesianAnalysis` initializes
+  through a global DE/MAP search rather than from `ModelParameter.value()`. No pinned fixture
+  value is affected either: the bivariate estimation fixtures use NelderMead only with the Normal
+  and StudentT copulas, whose midpoint starts (correlation 0, degrees of freedom 5) are benign.
+
+
+## BUG (port surface, resolved) — Python `Fit.parameters` silently drops values when parameter names repeat
+- **Status (corehydro post-v0.16.0, PR 3): RESOLVED ON THE PYTHON SURFACE.** `corehydropy/src/corehydropy/fit.py` added `_unique_parameter_names(names)`, leaving unique names unchanged and disambiguating repeated names in order with a 1-based occurrence suffix (`"D1 [1]"`, `"D1 [2]"`, ...), applied across all `Fit` dict accessors (`parameters`, `standard_errors`, `profile`, `profile_intervals`, `map`, `posterior_mean`, `confint()`, and `_new_fit_gmm_moments()`). `Fit.parameter_names` retains the raw C++ names for backward compatibility, `Fit.parameter_values` exposes the ordered 1-D `float64` array aligned 1-to-1 with `Fit.parameter_names`, and `Fit.summary()` displays all parameters cleanly. Regression coverage lives in `corehydropy/tests/test_v016_binding_bugs.py`.
+
+- **Where:** `corehydropy/src/corehydropy/fit.py:546`
+  (`parameters = dict(zip(names, result["parameters"]))`), and the same pattern at `:577`
+  (`standard_errors`), `:590-591` (`profile_lower` / `profile_upper`), `:645-646` (`map` /
+  `posterior_mean`), and `:512-513` (the credible-interval dicts). (Line numbers re-anchored
+  2026-08-28; originally reported at `:468` etc. in v0.5.0.)
+- **What:** the fit's parameter vector is exposed as a dict keyed by parameter name, and names are
+  not unique. A two-component mixture's names are
+  `['Weight (w1)', 'Weight (w2)', 'D1', 'D1', 'D2', 'D2']`, so six fitted values collapse to four
+  dict entries and the two component location parameters are lost with no warning. The `repr` and
+  the summary text are built from the same dict, so they under-report as well.
+- **Scope:** every Python consumer of `Fit.parameters`, `.standard_errors`, `.map`,
+  `.posterior_mean`, the profile intervals and the credible intervals, for any model whose
+  parameter names repeat. The ordered vector was previously reachable only from
+  `fit.model.spec["parameter_values"]`. R's `coef()` is unaffected: a named numeric vector
+  tolerates duplicate names.

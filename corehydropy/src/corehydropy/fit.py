@@ -39,6 +39,44 @@ _KNOWN_OPTIMIZERS = (
     "NelderMead", "Brent", "BFGS", "Powell", "DifferentialEvolution", "MultilevelSingleLinkage",
 )
 
+# Archimedean copulas whose default constraint midpoint starts far out on a steep ridge or
+# flat -Inf plateau (e.g. Gumbel 50.5, Clayton 49.5); local NelderMead collapses to a bound or
+# stalls there, so fit_mle()/fit_map() default to DifferentialEvolution for these models.
+_ARCHIMEDEAN_COPULAS = frozenset({"Clayton", "Gumbel", "Joe", "Frank", "AliMikhailHaq"})
+
+
+def _default_optimizer(model) -> str:
+    """Resolve the default optimizer for ``fit_mle()``/``fit_map()`` when ``optimizer is None``."""
+    if (
+        isinstance(model, Model)
+        and model.spec.get("type") == "bivariate"
+        and model.spec.get("copula") in _ARCHIMEDEAN_COPULAS
+    ):
+        return "DifferentialEvolution"
+    return "NelderMead"
+
+
+def _unique_parameter_names(names: list[str]) -> list[str]:
+    """Return unique dict keys in parameter order.
+
+    Names occurring once are unchanged (100% backward compatible for unique-name models);
+    names occurring more than once are disambiguated in order as ``f"{name} [{k}]"``
+    (1-based occurrence index, e.g. ``"D1 [1]"``, ``"D1 [2]"``).
+    """
+    counts: dict[str, int] = {}
+    for name in names:
+        counts[name] = counts.get(name, 0) + 1
+    seen: dict[str, int] = {}
+    out: list[str] = []
+    for name in names:
+        if counts[name] == 1:
+            out.append(name)
+        else:
+            idx = seen.get(name, 0) + 1
+            seen[name] = idx
+            out.append(f"{name} [{idx}]")
+    return out
+
 # Sampler-specific knobs, by sampler. A knob the chosen sampler ignores is an error rather than a
 # silent no-op, because a silently dropped tuning argument looks like the sampler is broken.
 # Confirmed against BayesianAnalysis::set_up_sampler (core/include/corehydro/estimation/
@@ -155,12 +193,15 @@ class Fit:
     method : str
         ``"MaximumLikelihood"``, ``"MaximumAPosteriori"``, ``"BayesianAnalysis"``, or ``"GMM"``.
     parameters : dict
-        Parameter name -> fitted value. Read the Notes below before using it on a model whose
-        parameter names repeat.
+        Parameter name -> fitted value. When parameter names repeat (e.g. a multi-component
+        mixture or competing-risks model), repeated names are disambiguated in order with a
+        1-based index suffix (``"D1 [1]"``, ``"D1 [2]"``, ...); unique names are unchanged.
     parameter_names : list of str
-        Every fitted parameter's name, in the runner's order, repeats included. This is the
-        parameter axis order of :attr:`covariance`/:attr:`draws`/etc., and it is the full-length
-        record :attr:`parameters` can be short of.
+        Every fitted parameter's raw C++ name, in the runner's order, repeats included. This is
+        the parameter axis order of :attr:`parameter_values`/:attr:`covariance`/:attr:`draws`/etc.
+    parameter_values : numpy.ndarray
+        Ordered 1-D ``float64`` array of fitted parameter values aligned 1-to-1 with
+        :attr:`parameter_names`.
     covariance, correlation : numpy.ndarray or None
         ``n x n``, aligned with :attr:`parameter_names`. ``None`` when not computed (MLE/MAP with
         ``hessian=False``).
@@ -232,24 +273,20 @@ class Fit:
 
     Notes
     -----
-    :attr:`parameters` is a dict keyed by parameter name, so a model whose parameter names repeat
-    loses every value but the last one under each repeated name. A mixture is the case that
-    reaches this: a two-component Normal mixture fits six parameters, two of them named ``D1`` and
-    two named ``D2``, and ``.parameters`` comes back with four entries in which the surviving
-    ``D1``/``D2`` are the standard deviations carrying the means' labels. :attr:`standard_errors`,
-    keyed the same way, collapses identically.
-
-    For the full ordered vector use :attr:`parameter_names` together with
-    ``fit.model.spec["parameter_values"]``, which are the same length and aligned elementwise, or
-    read :attr:`covariance`/:attr:`draws` directly (their axes are ``parameter_names``, never the
-    dict). :attr:`aic`, :attr:`bic`, and every diagnostic come from the C++ estimator and count
-    all six; only the dict is short. ``corehydror``'s ``coef()`` returns a plain named vector,
-    which permits duplicate names, so R is unaffected.
+    When a model's raw parameter names repeat (for example, a two-component Normal mixture has
+    raw :attr:`parameter_names` ``['Weight (w1)', 'Weight (w2)', 'D1', 'D1', 'D2', 'D2']``),
+    every dict accessor on :class:`Fit` (:attr:`parameters`, :attr:`standard_errors`,
+    :attr:`profile`, :attr:`map`, :attr:`posterior_mean`, and :meth:`confint`) disambiguates
+    only the repeated names with a 1-based occurrence suffix (``'D1 [1]'``, ``'D1 [2]'``,
+    ``'D2 [1]'``, ``'D2 [2]'``), preserving all fitted values without loss. Names that occur once
+    are unchanged. :attr:`parameter_names` keeps the raw C++ names aligned 1-to-1 with
+    :attr:`parameter_values`, :attr:`covariance`, and :attr:`draws`.
     """
 
     def __init__(
         self, *, method, parameters, parameter_names, log_likelihood, prior_log_likelihood, aic,
         bic, nobs, converged, status, model, spec, dataset, construct_json,
+        parameter_values=None,
         covariance=None, standard_errors=None, correlation=None, function_evaluations=None,
         profile=None, profile_intervals=None, optimizer=None,
         draws=None, posterior=None, posterior_rows=None, map=None, posterior_mean=None,
@@ -263,6 +300,11 @@ class Fit:
         self.method = method
         self.parameters = parameters
         self.parameter_names = parameter_names
+        self.parameter_values = (
+            np.asarray(list(parameters.values()), dtype=float)
+            if parameter_values is None
+            else np.asarray(parameter_values, dtype=float)
+        )
         self.log_likelihood = log_likelihood
         self.prior_log_likelihood = prior_log_likelihood
         self.aic = aic
@@ -388,7 +430,7 @@ class Fit:
             lines.append(f"converged: {self.converged}")
         if self.posterior_summary is not None:
             lines.append("posterior summary (rhat, ess):")
-            for i, name in enumerate(self.parameter_names):
+            for i, name in enumerate(_unique_parameter_names(self.parameter_names)):
                 lines.append(
                     f"  {name}: mean={self.posterior_summary['mean'][i]:g} "
                     f"rhat={self.posterior_summary['rhat'][i]:g} ess={self.posterior_summary['ess'][i]:g}"
@@ -509,9 +551,10 @@ class Fit:
                 fit = _new_fit_bayesian(
                     result, self._spec, self._dataset, construct_json, self.warmup, credible_level=level
                 )
+            unique_names = _unique_parameter_names(fit.parameter_names)
             return {
-                "lower": dict(zip(fit.parameter_names, fit.posterior_summary["lower"])),
-                "upper": dict(zip(fit.parameter_names, fit.posterior_summary["upper"])),
+                "lower": dict(zip(unique_names, fit.posterior_summary["lower"])),
+                "upper": dict(zip(unique_names, fit.posterior_summary["upper"])),
             }
 
         if self._profile_intervals is None or not math.isclose(
@@ -544,12 +587,15 @@ def _new_fit_base(result: dict, base_spec: dict, dataset, construct_json: str) -
     it rather than R's manual `base_spec$parameter_values <- ...` splice.
     """
     names = list(result["parameter_names"])
-    parameters = dict(zip(names, result["parameters"]))
+    unique_names = _unique_parameter_names(names)
+    parameter_values = np.asarray(result["parameters"], dtype=float)
+    parameters = dict(zip(unique_names, result["parameters"]))
     fitted_model = Model(json.loads(result["model_spec"]), dataset)
     return dict(
         method=result["method"],
         parameters=parameters,
         parameter_names=names,
+        parameter_values=parameter_values,
         log_likelihood=_none_if_nan(result["log_likelihood"]),
         prior_log_likelihood=result["prior_log_likelihood"],
         aic=_none_if_nan(result["aic"]),
@@ -571,11 +617,14 @@ def _new_fit(result: dict, base_spec: dict, dataset, optimizer: str, level: floa
     """
     base = _new_fit_base(result, base_spec, dataset, construct_json)
     names = base["parameter_names"]
+    unique_names = _unique_parameter_names(names)
     n = len(names)
 
     covariance = _name_square(result["covariance"])
     correlation = _name_square(result["correlation"])
-    standard_errors = dict(zip(names, result["standard_errors"])) if result["standard_errors"] else None
+    standard_errors = (
+        dict(zip(unique_names, result["standard_errors"])) if result["standard_errors"] else None
+    )
 
     has_profile = len(result["profile_lower"]) > 0
     profile = None
@@ -586,10 +635,10 @@ def _new_fit(result: dict, base_spec: dict, dataset, optimizer: str, level: floa
         # 2, row-major [parameter][bin][value, profile log-likelihood] -- reshape with numpy
         # rather than by hand (see fit_runner.hpp's FitResult doc).
         grid = np.asarray(result["profile_grid"]).reshape(n, bins, 2)
-        profile = {name: grid[i] for i, name in enumerate(names)}
+        profile = {name: grid[i] for i, name in enumerate(unique_names)}
         profile_intervals = {
-            "lower": dict(zip(names, result["profile_lower"])),
-            "upper": dict(zip(names, result["profile_upper"])),
+            "lower": dict(zip(unique_names, result["profile_lower"])),
+            "upper": dict(zip(unique_names, result["profile_upper"])),
             "bins": bins,
             "level": level,
         }
@@ -618,6 +667,7 @@ def _new_fit_bayesian(
     """
     base = _new_fit_base(result, base_spec, dataset, construct_json)
     names = base["parameter_names"]
+    unique_names = _unique_parameter_names(names)
     n_chains, n_iter, n_params = result["chain_dims"]
     draws = np.asarray(result["draws"]).reshape(n_chains, n_iter, n_params).transpose(1, 0, 2)
 
@@ -643,8 +693,8 @@ def _new_fit_bayesian(
         draws=draws,
         posterior=posterior,
         posterior_rows=posterior_rows,
-        map=dict(zip(names, result["map"])),
-        posterior_mean=dict(zip(names, result["posterior_mean"])),
+        map=dict(zip(unique_names, result["map"])),
+        posterior_mean=dict(zip(unique_names, result["posterior_mean"])),
         mean_log_likelihood=np.asarray(result["mean_log_likelihood"]),
         posterior_summary=posterior_summary,
         acceptance_rates=np.asarray(result["acceptance_rates"]),
@@ -673,10 +723,11 @@ def _gmm_fit_fields(result: dict, names: list) -> dict:
     leaves no over-identifying restriction to test. Reported as ``None``, Python's spelling of "not
     available" on this class (see :func:`_none_if_nan`).
     """
+    unique_names = _unique_parameter_names(names)
     return dict(
         covariance=_name_square(result["covariance"]),
         standard_errors=(
-            dict(zip(names, result["standard_errors"])) if result["standard_errors"] else None
+            dict(zip(unique_names, result["standard_errors"])) if result["standard_errors"] else None
         ),
         correlation=_name_square(result["correlation"]),
         j_stat=result["j_stat"],
@@ -705,10 +756,12 @@ def _new_fit_gmm_moments(result: dict) -> Fit:
     yourself names nothing.
     """
     names = list(result["parameter_names"])
+    unique_names = _unique_parameter_names(names)
     return Fit(
         method="GMM",
-        parameters=dict(zip(names, result["parameters"])),
+        parameters=dict(zip(unique_names, result["parameters"])),
         parameter_names=names,
+        parameter_values=np.asarray(result["parameters"], dtype=float),
         log_likelihood=None,
         prior_log_likelihood=float("nan"),
         aic=None,
@@ -733,6 +786,8 @@ def _new_fit_gmm_moments(result: dict) -> Fit:
 # not part of either verb's public signature; it exists so Fit.confint() can ask for a profile at
 # an arbitrary level without a public `alpha` argument nobody else needs.
 def _fit_optimized(target, model, distribution, optimizer, hessian, profile, profile_bins, alpha=0.1):
+    if optimizer is None:
+        optimizer = _default_optimizer(model)
     optimizer = str(optimizer)
     if optimizer not in _KNOWN_OPTIMIZERS:
         raise ValueError(
@@ -756,8 +811,8 @@ def _fit_optimized(target, model, distribution, optimizer, hessian, profile, pro
     return _new_fit(result, base_spec, dataset, optimizer, level=1 - alpha, construct_json=construct_json)
 
 
-def fit_mle(model, distribution: str | None = None, optimizer: str = "NelderMead", hessian: bool = True,
-            profile: bool = False, profile_bins: int = 100) -> Fit:
+def fit_mle(model, distribution: str | None = None, optimizer: str | None = None,
+            hessian: bool = True, profile: bool = False, profile_bins: int = 100) -> Fit:
     """Maximum likelihood fit.
 
     Fit a model by maximum likelihood and return a fit carrying the parameter estimates, the
@@ -774,9 +829,12 @@ def fit_mle(model, distribution: str | None = None, optimizer: str = "NelderMead
         :func:`~corehydropy.model_parameter`).
     distribution : str, optional
         Distribution family name, required only when `model` is a plain sequence.
-    optimizer : str, default "NelderMead"
+    optimizer : str, optional
         One of ``"NelderMead"``, ``"Brent"``, ``"BFGS"``, ``"Powell"``,
-        ``"DifferentialEvolution"``, ``"MultilevelSingleLinkage"``.
+        ``"DifferentialEvolution"``, ``"MultilevelSingleLinkage"``. When ``None`` (the default),
+        resolves to ``"DifferentialEvolution"`` for :func:`~corehydropy.model_bivariate`
+        Archimedean copulas (``"Clayton"``, ``"Gumbel"``, ``"Joe"``, ``"Frank"``,
+        ``"AliMikhailHaq"``), and ``"NelderMead"`` otherwise.
     hessian : bool, default True
         Compute the covariance, standard errors, and correlation. A model with fewer than two
         parameters reports ``nan`` for all three.
@@ -808,8 +866,8 @@ def fit_mle(model, distribution: str | None = None, optimizer: str = "NelderMead
     return _fit_optimized("MaximumLikelihood", model, distribution, optimizer, hessian, profile, profile_bins)
 
 
-def fit_map(model, distribution: str | None = None, optimizer: str = "NelderMead", hessian: bool = True,
-            profile: bool = False, profile_bins: int = 100) -> Fit:
+def fit_map(model, distribution: str | None = None, optimizer: str | None = None,
+            hessian: bool = True, profile: bool = False, profile_bins: int = 100) -> Fit:
     """Maximum a posteriori fit.
 
     Fit a model by maximum a posteriori (the mode of the posterior formed from the model's own
@@ -823,8 +881,9 @@ def fit_map(model, distribution: str | None = None, optimizer: str = "NelderMead
         See :func:`fit_mle`.
     distribution : str, optional
         See :func:`fit_mle`.
-    optimizer : str, default "NelderMead"
-        See :func:`fit_mle`.
+    optimizer : str, optional
+        See :func:`fit_mle`. Defaults to ``"DifferentialEvolution"`` for
+        :func:`~corehydropy.model_bivariate` Archimedean copulas and ``"NelderMead"`` otherwise.
     hessian : bool, default True
         See :func:`fit_mle`.
     profile : bool, default False

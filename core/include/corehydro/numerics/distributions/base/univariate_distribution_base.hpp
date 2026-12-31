@@ -79,6 +79,40 @@ class UnivariateDistributionBase {
         return s * s;
     }
 
+    // Whether this distribution (and any nested components) is recognized as continuous
+    // with no probability atoms. Mirrors DistributionNumerics.IsContinuous @ f97fb00.
+    // Overridden by Mixture, CompetingRisks, and TruncatedDistribution.
+    virtual bool is_continuous() const {
+        return distribution_numerics::is_continuous(type());
+    }
+
+    // One-sided finite endpoint expansion for independent competing-risks density limits:
+    // tail ~ exp(log_coefficient) * distance^power * log(1/distance)^log_power.
+    // Mirrors DistributionEndpointTail.TryExpansion (CompetingRisks.cs @ f97fb00).
+    virtual bool try_endpoint_tail_expansion(bool /*lower*/, double& /*power*/,
+                                             double& /*log_power*/,
+                                             double& /*log_coefficient*/) const {
+        return false;
+    }
+
+    // Captures raw bitwise configuration state (parameters + non-parameter mutable settings
+    // + child distribution pointers) for DistributionSnapshot cache invalidation without
+    // circular includes. Mirrors DistributionSnapshot.VisitScalars / ChildrenOf @ f97fb00.
+    virtual void capture_snapshot_state(
+        std::vector<std::uint64_t>& scalar_bits,
+        std::vector<const UnivariateDistributionBase*>& /*children*/) const {
+        const auto parameters = get_parameters();
+        scalar_bits.reserve(scalar_bits.size() + parameters.size());
+        for (double parameter : parameters) scalar_bits.push_back(double_to_bits(parameter));
+    }
+
+    static std::uint64_t double_to_bits(double value) {
+        std::uint64_t result = 0ULL;
+        static_assert(sizeof(result) == sizeof(value));
+        std::memcpy(&result, &value, sizeof(result));
+        return result;
+    }
+
     // --- Distribution functions ---
     virtual double pdf(double x) const = 0;
     virtual double cdf(double x) const = 0;
@@ -235,21 +269,28 @@ class UnivariateDistributionBase {
         return static_cast<double>(number_above) * log_ccdf(threshold);
     }
 
+    // Virtual interval log-probability hook dispatched by log_likelihood_intervals().
+    // Mixture overrides this to combine component interval probabilities and the zero-hurdle
+    // atom (Mixture.LogIntervalProbability @ f97fb00).
+    virtual double log_interval_probability(double lower_limit, double upper_limit) const {
+        const double lower = log_cdf(lower_limit);
+        const double upper = log_cdf(upper_limit);
+        const double result = lower < -0.6931471805599453
+                                  ? distribution_numerics::log_difference(upper, lower)
+                                  : distribution_numerics::log_difference(log_ccdf(lower_limit),
+                                                                          log_ccdf(upper_limit));
+        return result == -kInf ? distribution_numerics::collapsed_continuous_log_interval(
+                                     *this, lower_limit, upper_limit)
+                               : result;
+    }
+
     // C# `LogLikelihood_Intervals(double lowerLimit, double upperLimit)` (line 199): stable
     // logarithm of the probability on the open-lower, closed-upper interval.
     double log_likelihood_intervals(double lower_limit, double upper_limit) const {
         if (std::isnan(lower_limit) || std::isnan(upper_limit) || lower_limit > upper_limit)
-            throw std::out_of_range("interval limits must be ordered and not NaN");
+            throw std::out_of_range("Interval limits must be ordered and not NaN.");
         if (lower_limit == upper_limit) return -kInf;
-        const double lower = log_cdf(lower_limit);
-        const double upper = log_cdf(upper_limit);
-        double result = lower < -0.6931471805599453
-                            ? distribution_numerics::log_difference(upper, lower)
-                            : distribution_numerics::log_difference(log_ccdf(lower_limit),
-                                                                    log_ccdf(upper_limit));
-        return result == -kInf ? distribution_numerics::collapsed_continuous_log_interval(
-                                     *this, lower_limit, upper_limit)
-                               : result;
+        return log_interval_probability(lower_limit, upper_limit);
     }
 
     // Returns the central moments {Mean, Standard Deviation, Skew, Kurtosis} of the

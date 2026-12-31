@@ -162,6 +162,14 @@ class Uniform : public UnivariateDistributionBase,
         return {"Min", "Max"};
     }
 
+    bool try_endpoint_tail_expansion(bool /*lower*/, double& power, double& log_power,
+                                     double& log_coefficient) const override {
+        power = 1.0;
+        log_power = 0.0;
+        log_coefficient = -std::log(max_ - min_);
+        return true;
+    }
+
     std::unique_ptr<UnivariateDistributionBase> clone() const override {
         return std::make_unique<Uniform>(min_, max_);
     }

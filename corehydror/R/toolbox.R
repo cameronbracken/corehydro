@@ -796,10 +796,10 @@ interpolate_2d <- function(x1, x2, y, x1out, x2out,
 #' sobol_sequence(5, dimension = 2)
 #' @export
 sobol_sequence <- function(n, dimension = 1L, skip = 0L, seed = NULL) {
-  if (!is.numeric(n) || length(n) != 1L || n < 1) {
+  if (!is.numeric(n) || length(n) != 1L || !is.finite(n) || n < 1) {
     stop("`n` must be a single positive integer", call. = FALSE)
   }
-  if (!is.numeric(dimension) || length(dimension) != 1L || dimension < 1) {
+  if (!is.numeric(dimension) || length(dimension) != 1L || !is.finite(dimension) || dimension < 1) {
     stop("`dimension` must be a single positive integer", call. = FALSE)
   }
   path <- ""
@@ -840,10 +840,11 @@ sobol_sequence <- function(n, dimension = 1L, skip = 0L, seed = NULL) {
 #' stratify(0, 1, bins = 4)
 #' @export
 stratify <- function(lower, upper, bins, logarithmic = FALSE, probability = FALSE) {
-  if (!is.numeric(lower) || !is.numeric(upper) || length(lower) != 1L || length(upper) != 1L) {
+  if (!is.numeric(lower) || !is.numeric(upper) || length(lower) != 1L || length(upper) != 1L ||
+      !is.finite(lower) || !is.finite(upper)) {
     stop("`lower` and `upper` must be single numbers", call. = FALSE)
   }
-  if (!is.numeric(bins) || length(bins) != 1L || bins < 2) {
+  if (!is.numeric(bins) || length(bins) != 1L || !is.finite(bins) || bins < 2) {
     stop("`bins` must be a single integer greater than 1", call. = FALSE)
   }
   if (lower >= upper) {
@@ -1770,7 +1771,8 @@ shortest_path <- function(from, to, weight, destinations, edge_index = NULL, nod
   opts <- list(destinations = spec_array(as.double(destinations)))
   n_nodes <- max(from, to) + 1
   if (!is.null(node_count)) {
-    if (!is.numeric(node_count) || length(node_count) != 1L || node_count < 1) {
+    if (!is.numeric(node_count) || length(node_count) != 1L || !is.finite(node_count) ||
+        node_count < 1) {
       stop("`node_count` must be a single positive number", call. = FALSE)
     }
     n_nodes <- as.double(node_count)
@@ -1989,6 +1991,10 @@ hypothesis_test <- function(x = NULL, y = NULL, method = "jarque_bera", populati
     stop(sprintf("`realizations` and `seed` only apply to \"unimodality\" and \"hartigan_dip_test\"; got \"%s\"",
                  method), call. = FALSE)
   }
+  if (identical(method, "unimodality") && is.null(realizations) && !is.null(seed)) {
+    stop("`seed` is only used by method \"unimodality\" when `realizations` is also supplied",
+         call. = FALSE)
+  }
 
   if (identical(method, "f_models")) {
     if (is.null(sse_restricted) || is.null(sse_full) || is.null(df_restricted) || is.null(df_full)) {
@@ -2204,7 +2210,8 @@ curve_simplify <- function(x, y, method = "rdp", tolerance = NULL, num_to_keep =
     # 3 ordinates to triangulate; below that the C++ layer throws (matching the C# List<T>
     # indexer's ArgumentOutOfRangeException) rather than reading out of bounds. Checked here too
     # so the caller gets one clear message instead of the runner's internal one.
-    if (!is.numeric(num_to_keep) || length(num_to_keep) != 1L || num_to_keep < 2) {
+    if (!is.numeric(num_to_keep) || length(num_to_keep) != 1L || !is.finite(num_to_keep) ||
+        num_to_keep < 2) {
       stop("`num_to_keep` must be a single integer of at least 2", call. = FALSE)
     }
     opts$num_to_keep <- as.integer(num_to_keep)
@@ -2259,7 +2266,7 @@ uncertain_curve_sample <- function(x, distributions, probability = NULL,
     # faithful port of C# CurveSample(double), which silently clamps an out-of-range quantile
     # instead of raising -- `probability = 50` silently returned the 100% quantile. That core
     # behavior is untouched; this host-layer range check is what actually rejects the mistake.
-    if (!is.numeric(probability) || length(probability) != 1L ||
+    if (!is.numeric(probability) || length(probability) != 1L || !is.finite(probability) ||
         probability < 0 || probability > 1) {
       stop("`probability` must be a single number in [0, 1]", call. = FALSE)
     }

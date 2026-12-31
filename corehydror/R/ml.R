@@ -65,15 +65,20 @@ ml_reshape <- function(r) {
 # clock-seeded MersenneTwister with a different counter on each call, returning means/labels/
 # sigmas from independent fits. Drawing ONE positive seed up front keeps every field from the
 # same fit while preserving clock-seeded randomness when seed is NULL or <= 0.
-ml_resolve_seed <- function(seed) {
+ml_resolve_seed <- function(seed, allow_zero_deterministic = FALSE) {
   if (is.null(seed)) {
     return(sample.int(.Machine$integer.max, 1L))
   }
-  if (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed) || seed != trunc(seed)) {
-    stop("`seed` must be a single whole number or NULL", call. = FALSE)
+  if (!is.numeric(seed) || length(seed) != 1L || is.na(seed) || !is.finite(seed) ||
+      seed != trunc(seed) || abs(seed) > .Machine$integer.max) {
+    stop("`seed` must be a single 32-bit whole number or NULL", call. = FALSE)
   }
   s <- as.integer(seed)
-  if (s <= 0L) sample.int(.Machine$integer.max, 1L) else s
+  if (!isTRUE(allow_zero_deterministic) && s <= 0L) {
+    sample.int(.Machine$integer.max, 1L)
+  } else {
+    s
+  }
 }
 
 #' k-means clustering
@@ -548,7 +553,7 @@ ml_gpr <- function(x, y, newdata = NULL, kernel = "matern52", mean = "constant",
     mean = as.character(mean)[1],
     use_ard = isTRUE(use_ard),
     restarts = as.integer(restarts),
-    seed = ml_resolve_seed(seed),
+    seed = ml_resolve_seed(seed, allow_zero_deterministic = TRUE),
     max_iterations = as.integer(max_iterations),
     tolerance = as.double(tolerance)
   )
@@ -768,15 +773,16 @@ variogram_covariance <- function(lags, model = "spherical", nugget = 0.0, partia
 #'   is supplied. Default `FALSE`.
 #' @param folds number of cross-validation folds. Default `10L`.
 #' @param seed integer PRNG seed for fold assignment. Default `12345L`.
-#' @param s optional CV selection rule for `newdata` predictions: `"lambda_min"` or
-#'   `"lambda_1se"`. When `cv = TRUE` and `s = NULL`, predictions use `"lambda_min"`; when
-#'   `cv = FALSE` and `s = NULL`, predictions use the last (smallest) lambda on the path.
-#' @return a list with `lambdas`, `intercepts`, `deviance_ratio`, `nonzero_count`, and
-#'   `coefficients` (a `length(lambdas)` by `ncol(x)` matrix). When `cv = TRUE` or `s` is
-#'   supplied, also includes `lambda_min_index`, `lambda_1se_index` (0-based), `lambda_min`,
-#'   `lambda_1se`, `cvm`, `cvsd`, `intercept_min`, `coef_min`, `intercept_1se`, `coef_1se`,
-#'   `cv_curve`, `iterations`, and `converged`. When `newdata` is supplied, also includes
-#'   `prediction`.
+#' @param s optional selection rule for `newdata` predictions: `"lambda_min"`, `"lambda_1se"`
+#'   (which automatically enables CV), or a single non-negative 0-based integer path index. When
+#'   `cv = TRUE` and `s = NULL`, predictions use `"lambda_min"`; when `cv = FALSE` and `s = NULL`,
+#'   predictions use the last (smallest) lambda on the path.
+#' @return a list with `lambdas`, `intercepts`, `deviance_ratio`, `nonzero_count`,
+#'   `coefficients` (a `length(lambdas)` by `ncol(x)` matrix), `alpha`, `iterations`, `converged`,
+#'   `n`, and `p`. When `cv = TRUE` or `s` names a CV rule (`"lambda_min"` / `"lambda_1se"`), also
+#'   includes `lambda_min_index`, `lambda_1se_index` (0-based), `lambda_min`, `lambda_1se`, `cvm`,
+#'   `cvsd`, `intercept_min`, `coef_min`, `intercept_1se`, `coef_1se`, and `cv_curve`. When
+#'   `newdata` is supplied, also includes `prediction`.
 #' @examples
 #' set.seed(1)
 #' x <- matrix(rnorm(60), ncol = 3)
@@ -794,6 +800,30 @@ ml_elastic_net <- function(x, y, newdata = NULL, alpha = 1.0, lambda = NULL, lam
   if (!is.null(lambda) && !is.null(lambdas)) {
     stop("specify either `lambda` or `lambdas`, not both", call. = FALSE)
   }
+
+  s_is_cv_rule <- FALSE
+  s_index <- NULL
+  if (!is.null(s)) {
+    if (is.character(s) && length(s) == 1L && !is.na(s)) {
+      tok <- tolower(gsub("[_ -]", "", s))
+      if (!tok %in% c("lambdamin", "min", "lambda1se", "1se", "lambdaonestandarderror")) {
+        stop(sprintf(
+          "unknown `s` '%s'; expected \"lambda_min\", \"lambda_1se\", or a 0-based integer path index",
+          s
+        ), call. = FALSE)
+      }
+      s_is_cv_rule <- TRUE
+    } else if (is.numeric(s) && length(s) == 1L && is.finite(s) && s == trunc(s) &&
+               s >= 0 && s <= .Machine$integer.max) {
+      s_index <- as.integer(s)
+    } else {
+      stop(
+        "`s` must be \"lambda_min\", \"lambda_1se\", a single non-negative 0-based integer path index, or NULL",
+        call. = FALSE
+      )
+    }
+  }
+
   opts <- list(
     rows = nrow(x), columns = ncol(x),
     alpha = as.double(alpha),
@@ -824,22 +854,36 @@ ml_elastic_net <- function(x, y, newdata = NULL, alpha = 1.0, lambda = NULL, lam
   }
 
   data <- list(ml_flat(x), as.double(y))
+  fit_r <- toolbox_run("ml", "elastic_net_fit", data, opts)
+  fit_named <- stats::setNames(fit_r$values, fit_r$names)
   path_r <- toolbox_run("ml", "elastic_net_path", data, opts)
   path_mat <- ml_reshape(path_r)
   coef_r <- toolbox_run("ml", "elastic_net_coefficients", data, opts)
+
+  if (!is.null(s_index) && s_index >= nrow(path_mat)) {
+    stop(sprintf(
+      "`s` path index %d is out of range for a path of length %d (valid: 0..%d)",
+      s_index, nrow(path_mat), nrow(path_mat) - 1L
+    ), call. = FALSE)
+  }
 
   out <- list(
     lambdas = path_mat[, 1],
     intercepts = path_mat[, 2],
     deviance_ratio = path_mat[, 3],
     nonzero_count = as.integer(path_mat[, 4]),
-    coefficients = ml_reshape(coef_r)
+    coefficients = ml_reshape(coef_r),
+    alpha = unname(fit_named[["alpha"]]),
+    iterations = as.integer(fit_named[["iterations"]]),
+    converged = unname(fit_named[["converged"]]) != 0,
+    n = as.integer(fit_named[["n"]]),
+    p = as.integer(fit_named[["p"]])
   )
 
-  run_cv <- isTRUE(cv) || !is.null(s)
+  run_cv <- isTRUE(cv) || s_is_cv_rule
   cv_seed <- NULL
   if (run_cv) {
-    cv_seed <- ml_resolve_seed(seed)
+    cv_seed <- ml_resolve_seed(seed, allow_zero_deterministic = TRUE)
     cv_opts <- c(opts, list(folds = as.integer(folds), seed = cv_seed))
     cv_r <- toolbox_run("ml", "elastic_net_cv", data, cv_opts)
     named <- stats::setNames(cv_r$values, cv_r$names)
@@ -865,10 +909,12 @@ ml_elastic_net <- function(x, y, newdata = NULL, alpha = 1.0, lambda = NULL, lam
   if (!is.null(newdata)) {
     nd <- ml_newdata(newdata, x)
     pred_opts <- c(opts, list(predict_rows = nrow(nd)))
-    if (run_cv) {
+    if (!is.null(s_index)) {
+      pred_opts$lambda_index <- s_index
+    } else if (run_cv) {
       pred_opts$folds <- as.integer(folds)
       pred_opts$seed <- cv_seed
-      pred_opts$s <- if (!is.null(s)) as.character(s)[1] else "lambda_min"
+      pred_opts$s <- if (s_is_cv_rule) as.character(s)[1] else "lambda_min"
     }
     out$prediction <- toolbox_run("ml", "elastic_net_predict",
                                   list(ml_flat(x), as.double(y), ml_flat(nd)), pred_opts)$values

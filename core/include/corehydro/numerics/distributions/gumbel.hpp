@@ -102,6 +102,7 @@ class Gumbel : public UnivariateDistributionBase,
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
+        if (!parameters_valid_) throw std::out_of_range("Gumbel: invalid parameters");
         const double unit_quantile = -std::log(-std::log(probability));
         const double displacement = alpha_ * unit_quantile;
         return std::isinf(displacement) && std::isfinite(unit_quantile)

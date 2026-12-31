@@ -165,6 +165,15 @@ class Weibull : public UnivariateDistributionBase,
         return {"\xCE\xBB", "\xCE\xBA"};
     }
 
+    bool try_endpoint_tail_expansion(bool lower, double& power, double& log_power,
+                                     double& log_coefficient) const override {
+        if (!lower) return false;
+        power = kappa_;
+        log_power = 0.0;
+        log_coefficient = -power * std::log(lambda_);
+        return true;
+    }
+
     std::unique_ptr<UnivariateDistributionBase> clone() const override {
         return std::make_unique<Weibull>(lambda_, kappa_);
     }

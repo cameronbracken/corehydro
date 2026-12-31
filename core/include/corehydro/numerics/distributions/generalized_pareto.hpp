@@ -218,6 +218,15 @@ class GeneralizedPareto : public UnivariateDistributionBase,
         return {"\xCE\xBE", "\xCE\xB1", "\xCE\xBA"};
     }
 
+    bool try_endpoint_tail_expansion(bool lower, double& power, double& log_power,
+                                     double& log_coefficient) const override {
+        power = lower ? 1.0 : 1.0 / kappa_;
+        log_power = 0.0;
+        log_coefficient =
+            lower ? -std::log(alpha_) : power * (std::log(kappa_) - std::log(alpha_));
+        return true;
+    }
+
     std::unique_ptr<UnivariateDistributionBase> clone() const override {
         return std::make_unique<GeneralizedPareto>(xi_, alpha_, kappa_);
     }
