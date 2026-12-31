@@ -658,11 +658,20 @@ inline CallbackResult run_math(const std::string& method, const JsonValue& o,
         double initial_value = require_double(o, "initial_value", "math/ode_solve");
         double start_time = require_double(o, "start_time", "math/ode_solve");
 
+        auto require_checked_int = [&](const char* key, const char* ctx) -> int {
+            const double v = require_double(o, key, ctx);
+            if (!std::isfinite(v) || v < static_cast<double>(std::numeric_limits<int>::min()) ||
+                v > static_cast<double>(std::numeric_limits<int>::max())) {
+                throw std::invalid_argument(std::string(ctx) + ": '" + key +
+                                            "' must be a finite 32-bit integer");
+            }
+            return static_cast<int>(v);
+        };
+
         try {
             if (ode_method == "rk2") {
                 double end_time = require_double(o, "end_time", "math/ode_solve (rk2)");
-                int time_steps =
-                    static_cast<int>(require_double(o, "time_steps", "math/ode_solve (rk2)"));
+                int time_steps = require_checked_int("time_steps", "math/ode_solve (rk2)");
                 std::vector<double> y =
                     ode::second_order(fty, initial_value, start_time, end_time, time_steps);
                 r.values = std::move(y);
@@ -675,8 +684,7 @@ inline CallbackResult run_math(const std::string& method, const JsonValue& o,
                 // file header.
                 if (o.contains("end_time")) {
                     double end_time = o.at("end_time").as_double();
-                    int time_steps =
-                        static_cast<int>(require_double(o, "time_steps", "math/ode_solve (rk4)"));
+                    int time_steps = require_checked_int("time_steps", "math/ode_solve (rk4)");
                     std::vector<double> y =
                         ode::fourth_order(fty, initial_value, start_time, end_time, time_steps);
                     r.values = std::move(y);

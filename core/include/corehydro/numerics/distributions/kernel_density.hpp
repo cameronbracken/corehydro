@@ -348,7 +348,12 @@ class KernelDensity : public UnivariateDistributionBase {
             std::min(4097.0, std::max(65.0, std::ceil((upper - lower) / (0.25 * h)) + 1.0)));
         double step = (upper - lower) / static_cast<double>(points - 1);
         double reach = kernel_type_ == KernelType::Gaussian ? 8.0 : 1.0;
-        int offset = static_cast<int>(std::ceil(reach * h / step));
+        const double raw_offset = std::ceil(reach * h / step);
+        if (!std::isfinite(raw_offset) || raw_offset < 0.0 ||
+            raw_offset > static_cast<double>((std::numeric_limits<int>::max() - points - 1) / 2)) {
+            throw std::overflow_error("KernelDensity: binned grid offset overflow");
+        }
+        int offset = static_cast<int>(raw_offset);
         int bins = points + 2 * offset;
         double bin_lower = lower - static_cast<double>(offset) * step;
         std::vector<double> counts(static_cast<std::size_t>(bins + 1), 0.0);

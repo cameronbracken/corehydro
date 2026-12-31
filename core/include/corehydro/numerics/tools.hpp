@@ -50,6 +50,17 @@ inline int compare_double_total(double a, double b) {
 inline bool nan_safe_less(double a, double b) { return compare_double_total(a, b) < 0; }
 inline bool nan_safe_greater(double a, double b) { return compare_double_total(a, b) > 0; }
 
+// NaN-propagating min/max matching C# Math.Min / Math.Max.
+inline double nan_min(double a, double b) {
+    if (std::isnan(a) || std::isnan(b)) return std::numeric_limits<double>::quiet_NaN();
+    return std::min(a, b);
+}
+
+inline double nan_max(double a, double b) {
+    if (std::isnan(a) || std::isnan(b)) return std::numeric_limits<double>::quiet_NaN();
+    return std::max(a, b);
+}
+
 // Returns true iff n is a positive power of two (mirrors Tools.IsPowerOfTwo).
 inline bool is_power_of_two(int n) { return n > 0 && (n & (n - 1)) == 0; }
 
@@ -272,6 +283,9 @@ inline double compensated_sum(const std::vector<double>& values, std::size_t off
         throw std::out_of_range("compensated_sum: offset out of range");
     }
     if (count == 0) return std::numeric_limits<double>::quiet_NaN();
+    if (offset >= values.size()) {
+        throw std::out_of_range("compensated_sum: offset out of range");
+    }
     if (stride == 0) throw std::invalid_argument("compensated_sum: stride must be positive");
     if (count - 1 > (values.size() - 1 - offset) / stride) {
         throw std::out_of_range("compensated_sum: strided slice exceeds vector length");

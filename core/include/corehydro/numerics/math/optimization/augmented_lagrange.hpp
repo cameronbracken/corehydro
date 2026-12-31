@@ -62,6 +62,7 @@
 #include "corehydro/numerics/math/optimization/constraint/i_constraint.hpp"
 #include "corehydro/numerics/math/optimization/support/optimizer.hpp"
 #include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::math::optimization {
 
@@ -166,6 +167,12 @@ class AugmentedLagrange : public Optimizer {
 
         optimizer_->minimize();
         auto current_values = optimizer_->best_parameter_set().values;
+        if (current_values.empty()) {
+            update_status(OptimizationStatus::Failure,
+                          std::make_exception_ptr(std::runtime_error(
+                              "The inner optimizer did not produce a valid parameter vector.")));
+            return;
+        }
 
         std::fill(lambda_.begin(), lambda_.end(), 0.0);
         std::fill(mu_.begin(), mu_.end(), 0.0);
@@ -237,6 +244,14 @@ class AugmentedLagrange : public Optimizer {
 
             optimizer_->minimize();
             current_values = optimizer_->best_parameter_set().values;
+            if (current_values.empty()) {
+                finish();
+                update_status(
+                    OptimizationStatus::Failure,
+                    std::make_exception_ptr(std::runtime_error(
+                        "The inner optimizer did not produce a valid parameter vector.")));
+                return;
+            }
             current_fitness = evaluate(current_values, cancel);
             if (cancel) {
                 finish();
@@ -260,8 +275,9 @@ class AugmentedLagrange : public Optimizer {
                         new_lambda = lambda_[lambda_idx] + rho_ * c;
                         penalty += std::fabs(c);
                         feasible = feasible && std::fabs(c) <= constraints_[i]->tolerance();
-                        ICM = std::max(ICM, std::fabs(c));
-                        lambda_[lambda_idx] = std::min(std::max(-1e20, new_lambda), 1e20);
+                        ICM = corehydro::numerics::nan_max(ICM, std::fabs(c));
+                        lambda_[lambda_idx] = corehydro::numerics::nan_min(
+                            corehydro::numerics::nan_max(-1e20, new_lambda), 1e20);
                         lambda_idx++;
                         break;
 
@@ -270,8 +286,10 @@ class AugmentedLagrange : public Optimizer {
                         new_lambda = mu_[mu_idx] + rho_ * c;
                         penalty += c > 0 ? c : 0;
                         feasible = feasible && c <= constraints_[i]->tolerance();
-                        ICM = std::max(ICM, std::fabs(std::max(c, -mu_[mu_idx] / rho_)));
-                        mu_[mu_idx] = std::min(std::max(0.0, new_lambda), 1e20);
+                        ICM = corehydro::numerics::nan_max(
+                            ICM, std::fabs(corehydro::numerics::nan_max(c, -mu_[mu_idx] / rho_)));
+                        mu_[mu_idx] = corehydro::numerics::nan_min(
+                            corehydro::numerics::nan_max(0.0, new_lambda), 1e20);
                         mu_idx++;
                         break;
 
@@ -280,8 +298,10 @@ class AugmentedLagrange : public Optimizer {
                         new_lambda = nu_[nu_idx] + rho_ * c;
                         penalty += c > 0 ? c : 0;
                         feasible = feasible && c <= constraints_[i]->tolerance();
-                        ICM = std::max(ICM, std::fabs(std::max(c, -nu_[nu_idx] / rho_)));
-                        nu_[nu_idx] = std::min(std::max(0.0, new_lambda), 1e20);
+                        ICM = corehydro::numerics::nan_max(
+                            ICM, std::fabs(corehydro::numerics::nan_max(c, -nu_[nu_idx] / rho_)));
+                        nu_[nu_idx] = corehydro::numerics::nan_min(
+                            corehydro::numerics::nan_max(0.0, new_lambda), 1e20);
                         nu_idx++;
                         break;
                 }
@@ -346,7 +366,7 @@ class AugmentedLagrange : public Optimizer {
                 // on the feasible side.
                 case ConstraintType::LesserThanOrEqualTo: {
                     c = actual - constraints_[i]->value();
-                    double t_mu = std::max(0.0, c + mu_[mu_idx] / rho_);
+                    double t_mu = corehydro::numerics::nan_max(0.0, c + mu_[mu_idx] / rho_);
                     phi += rho2 * t_mu * t_mu;
                     mu_idx++;
                     break;
@@ -354,7 +374,7 @@ class AugmentedLagrange : public Optimizer {
 
                 case ConstraintType::GreaterThanOrEqualTo: {
                     c = constraints_[i]->value() - actual;
-                    double t_nu = std::max(0.0, c + nu_[nu_idx] / rho_);
+                    double t_nu = corehydro::numerics::nan_max(0.0, c + nu_[nu_idx] / rho_);
                     phi += rho2 * t_nu * t_nu;
                     nu_idx++;
                     break;

@@ -14,6 +14,7 @@
 #include "corehydro/numerics/distributions/normal.hpp"
 #include "corehydro/numerics/math/fourier/fourier.hpp"
 #include "corehydro/numerics/math/optimization/support/parameter_set.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::sampling::mcmc {
 namespace fourier = corehydro::numerics::math::fourier;
@@ -77,8 +78,9 @@ inline std::vector<std::vector<double>> rank_normalize(
     const auto values = flatten(chains);
     std::vector<std::size_t> order(values.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
-    std::stable_sort(order.begin(), order.end(),
-                     [&](std::size_t a, std::size_t b) { return values[a] < values[b]; });
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return corehydro::numerics::nan_safe_less(values[a], values[b]);
+    });
     std::vector<double> ranks(values.size());
     std::size_t start = 0;
     while (start < order.size()) {

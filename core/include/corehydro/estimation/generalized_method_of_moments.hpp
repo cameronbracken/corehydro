@@ -1673,10 +1673,11 @@ class GeneralizedMethodOfMoments {
                 upper_bounds_,
                 [this](const std::vector<double>& x) { return get_gradient(x).to_array(); });
         } else if (optimizer_method == OptimizationMethod::NelderMead) {
-            optimizer_ = std::make_unique<detail::NelderMeadOptimizerAdapter>(
+            auto nm = std::make_unique<detail::NelderMeadOptimizerAdapter>(
                 objective, number_of_parameters_, initial_values_, lower_bounds_,
                 upper_bounds_);
-            // C# `{ EnableStartPointProbe = true }`: no-op in this port (header note).
+            nm->enable_start_point_probe = true;
+            optimizer_ = std::move(nm);
         } else if (optimizer_method == OptimizationMethod::Powell) {
             optimizer_ = std::make_unique<corehydro::numerics::math::optimization::Powell>(
                 objective, number_of_parameters_, initial_values_, lower_bounds_,
@@ -1746,9 +1747,9 @@ class GeneralizedMethodOfMoments {
 
         // Run the primary optimizer.
         set_up_optimizer(primary_method);
-        // C# `if (Optimizer is NelderMead nm) nm.EnableStartPointProbe =
-        // enableStartPointProbe;` -- no-op (no start-point probe in the ported NelderMead).
-        (void)enable_start_point_probe;
+        if (auto* nm = dynamic_cast<detail::NelderMeadOptimizerAdapter*>(optimizer_.get())) {
+            nm->enable_start_point_probe = enable_start_point_probe;
+        }
 
         try {
             optimizer_->minimize();
@@ -1779,7 +1780,7 @@ class GeneralizedMethodOfMoments {
         auto fallback = std::make_unique<detail::NelderMeadOptimizerAdapter>(
             [this](std::vector<double>& parms) { return q(parms); }, number_of_parameters_,
             fallback_initials, lower_bounds_, upper_bounds_);
-        // C# `{ EnableStartPointProbe = enableStartPointProbe, ... }` -- probe is a no-op.
+        fallback->enable_start_point_probe = enable_start_point_probe;
         fallback->max_function_evaluations = max_function_evaluations_;
         fallback->absolute_tolerance = absolute_tolerance_;
         fallback->relative_tolerance = relative_tolerance_;

@@ -446,13 +446,13 @@ inline std::string mvn_spec_string(const MultivariateNormal& m, const JsonValue&
     if (m.decomposition() == la::DecompositionMethod::SingularValue)
         out += R"(,"decomposition":"SingularValue")";
     auto copy_int = [&](const char* key) {
-        if (!parent.contains(key)) return;
+        if (!parent.contains(key) || parent.at(key).is_null()) return;
         char buf[64];
         std::snprintf(buf, sizeof(buf), ",\"%s\":%d", key, parent.at(key).as_int());
         out += buf;
     };
     auto copy_double = [&](const char* key) {
-        if (!parent.contains(key)) return;
+        if (!parent.contains(key) || parent.at(key).is_null()) return;
         char buf[80];
         std::snprintf(buf, sizeof(buf), ",\"%s\":%.17g", key, parent.at(key).as_double());
         out += buf;

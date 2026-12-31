@@ -54,6 +54,7 @@
 #include "corehydro/numerics/data/statistics.hpp"
 #include "corehydro/numerics/distributions/uncertainty_analysis/uncertainty_analysis_results.hpp"
 #include "corehydro/numerics/sampling/mersenne_twister.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::analyses {
 
@@ -181,7 +182,7 @@ class ARIMAXAnalysis : public AnalysisBase {
             std::vector<double> y(static_cast<std::size_t>(realz));
             for (int idx = 0; idx < realz; ++idx)
                 y[static_cast<std::size_t>(idx)] = series[static_cast<std::size_t>(idx)][static_cast<std::size_t>(t)];
-            std::sort(y.begin(), y.end());
+            std::sort(y.begin(), y.end(), corehydro::numerics::nan_safe_less);
             uar.mean_curve[static_cast<std::size_t>(t)] = corehydro::numerics::data::mean(y);
             uar.confidence_intervals[static_cast<std::size_t>(t)][0] =
                 corehydro::numerics::data::percentile(y, alpha / 2.0, true);

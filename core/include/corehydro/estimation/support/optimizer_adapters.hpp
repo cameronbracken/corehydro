@@ -79,10 +79,8 @@ class BrentOptimizerAdapter final : public corehydro::numerics::math::optimizati
 
    protected:
     void optimize() override {
-        int evaluations = 0;
         corehydro::numerics::math::optimization::BrentSearch solver(
-            [this, &evaluations](double x) {
-                ++evaluations;
+            [this](double x) {
                 // Named lvalue: Objective takes a mutable reference (M14 mutable-point
                 // semantics -- see optimizer.hpp); the scalar Brent path has no caller-visible
                 // vector for a mutating objective to write back into, matching the C# BrentSearch
@@ -92,21 +90,30 @@ class BrentOptimizerAdapter final : public corehydro::numerics::math::optimizati
             },
             lower_bound_, upper_bound_);
         solver.max_iterations = max_iterations;
+        solver.max_function_evaluations = max_function_evaluations;
         solver.relative_tolerance = relative_tolerance;
         solver.absolute_tolerance = absolute_tolerance;
+        solver.report_failure = report_failure;
+        solver.record_traces = false;
+        solver.compute_hessian = false;
 
         if (function_scale_ < 0)
             solver.maximize();
         else
             solver.minimize();
 
-        function_evaluations_ = evaluations;
-        std::vector<double> best{solver.best_parameter()};
-        double raw = objective_function_(best);
-        ++function_evaluations_;
-        best_parameter_set_ = corehydro::numerics::math::optimization::ParameterSet(
-            best, static_cast<double>(function_scale_) * raw);
-        update_status(corehydro::numerics::math::optimization::OptimizationStatus::Success);
+        iterations_ = solver.iterations();
+        function_evaluations_ = solver.function_evaluations();
+        if (!solver.best_parameter_set().values.empty()) {
+            best_parameter_set_ = solver.best_parameter_set().clone();
+        } else {
+            std::vector<double> best{solver.best_parameter()};
+            double raw = objective_function_(best);
+            ++function_evaluations_;
+            best_parameter_set_ = corehydro::numerics::math::optimization::ParameterSet(
+                best, static_cast<double>(function_scale_) * raw);
+        }
+        update_status(solver.status());
     }
 
    private:
@@ -127,6 +134,8 @@ class NelderMeadOptimizerAdapter final : public corehydro::numerics::math::optim
           lower_bounds_(std::move(lower_bounds)),
           upper_bounds_(std::move(upper_bounds)) {}
 
+    bool enable_start_point_probe = false;
+
    protected:
     void optimize() override {
         int evaluations = 0;
@@ -142,19 +151,23 @@ class NelderMeadOptimizerAdapter final : public corehydro::numerics::math::optim
         solver.max_iterations = max_iterations;
         solver.relative_tolerance = relative_tolerance;
         solver.absolute_tolerance = absolute_tolerance;
+        solver.enable_start_point_probe = enable_start_point_probe;
 
         if (function_scale_ < 0)
             solver.maximize();
         else
             solver.minimize();
 
+        iterations_ = solver.iterations();
         function_evaluations_ = evaluations;
         std::vector<double> best = solver.best_parameters();
-        double raw = objective_function_(best);
-        ++function_evaluations_;
-        best_parameter_set_ = corehydro::numerics::math::optimization::ParameterSet(
-            best, static_cast<double>(function_scale_) * raw);
-        update_status(corehydro::numerics::math::optimization::OptimizationStatus::Success);
+        if (!best.empty()) {
+            double raw = objective_function_(best);
+            ++function_evaluations_;
+            best_parameter_set_ = corehydro::numerics::math::optimization::ParameterSet(
+                best, static_cast<double>(function_scale_) * raw);
+        }
+        update_status(solver.status());
     }
 
    private:

@@ -31,6 +31,7 @@
 
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/distributions/uniform.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::data {
 
@@ -645,7 +646,7 @@ class GoodnessOfFit {
             const double F = model.cdf(x);
             const double left = F - static_cast<double>(i - 1) / n;
             const double right = static_cast<double>(i) / n - F;
-            D = std::max(D, std::max(left, right));
+            D = corehydro::numerics::nan_max(D, corehydro::numerics::nan_max(left, right));
         }
         return D;
     }

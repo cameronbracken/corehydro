@@ -64,6 +64,9 @@ inline int network_index(const std::string& method, const char* what, double v) 
     if (v < 0)
         throw std::runtime_error("toolbox method 'network." + method + "' needs a non-negative " +
                                  what + "; got " + std::to_string(v));
+    if (v > static_cast<double>(std::numeric_limits<int>::max()))
+        throw std::runtime_error("toolbox method 'network." + method + "' needs a 32-bit " +
+                                 "integer for " + what + "; got " + std::to_string(v));
     return static_cast<int>(v);
 }
 

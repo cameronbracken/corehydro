@@ -11,6 +11,7 @@
 #include "corehydro/numerics/functions/i_univariate_function.hpp"
 #include "corehydro/numerics/functions/support/segmented_power_math.hpp"
 #include "corehydro/numerics/math/rootfinding/brent.hpp"
+#include "corehydro/numerics/tools.hpp"
 
 namespace corehydro::numerics::functions {
 
@@ -69,7 +70,7 @@ class SegmentedPowerFunction : public IUnivariateFunction {
                                    std::numeric_limits<double>::lowest());
         for (int k = 0; k < number_of_segments_; ++k)
             result[static_cast<std::size_t>(3 * k + 2)] =
-                std::numeric_limits<double>::epsilon();
+                corehydro::numerics::kDoubleMachineEpsilon;
         result.back() = 0.0;
         return result;
     }
@@ -138,8 +139,11 @@ class SegmentedPowerFunction : public IUnivariateFunction {
             upper = lower + 2.0 * (upper - lower);
             if (upper > maximum_) upper = maximum_;
         }
-        return math::rootfinding::solve(
-            [&](double x) { return deterministic_function(x) - y; }, lower, upper);
+        double x = math::rootfinding::solve(
+            [&](double h) { return deterministic_function(h) - y; }, lower, upper);
+        if (x < lower) return lower;
+        if (x > maximum_) return maximum_;
+        return x;
     }
 
    private:

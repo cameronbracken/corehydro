@@ -155,9 +155,10 @@ class MatrixRegularization {
     // Returns the median value from the vector (C# private `MedianFromVector`).
     static double median_from_vector(const Vector& v) {
         int n = v.length();
+        if (n <= 0) return std::numeric_limits<double>::quiet_NaN();
         std::vector<double> arr(static_cast<std::size_t>(n));
         for (int i = 0; i < n; ++i) arr[static_cast<std::size_t>(i)] = v[i];
-        std::sort(arr.begin(), arr.end());
+        std::sort(arr.begin(), arr.end(), corehydro::numerics::nan_safe_less);
         if ((n & 1) == 1) return arr[static_cast<std::size_t>(n / 2)];
         return 0.5 * (arr[static_cast<std::size_t>(n / 2 - 1)] + arr[static_cast<std::size_t>(n / 2)]);
     }

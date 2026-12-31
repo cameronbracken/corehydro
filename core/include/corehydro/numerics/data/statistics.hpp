@@ -969,7 +969,8 @@ inline std::pair<double, double> wilson_score_interval(double successes, double 
     const double half_width =
         z * std::sqrt(p_hat * (1.0 - p_hat) / trials + z_squared_over_n / (4.0 * trials)) /
         denominator;
-    return {std::max(0.0, center - half_width), std::min(1.0, center + half_width)};
+    return {corehydro::numerics::nan_max(0.0, center - half_width),
+            corehydro::numerics::nan_min(1.0, center + half_width)};
 }
 
 // Estimates the 5-number summary {min, 25th, 50th, 75th, max}.
