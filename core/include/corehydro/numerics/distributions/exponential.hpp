@@ -102,11 +102,21 @@ class Exponential : public UnivariateDistributionBase,
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
+        if (!parameters_valid_) throw std::out_of_range("Exponential: invalid parameters");
         const double unit_quantile = -std::log1p(-probability);
         const double displacement = alpha_ * unit_quantile;
         return std::isinf(displacement) && std::isfinite(unit_quantile)
                    ? alpha_ * (xi_ / alpha_ + unit_quantile)
                    : xi_ + displacement;
+    }
+
+    bool try_endpoint_tail_expansion(bool lower, double& power, double& log_power,
+                                     double& log_coefficient) const override {
+        if (!lower) return false;
+        power = 1.0;
+        log_power = 0.0;
+        log_coefficient = -std::log(alpha_);
+        return true;
     }
 
     // --- Parameter display names (X1; C# Exponential.cs ParametersToString col0 +

@@ -344,6 +344,14 @@ class GeneralizedNormal : public UnivariateDistributionBase,
         return quantile_at_latent(Normal::standard_z(probability));
     }
 
+    bool try_endpoint_tail_expansion(bool /*lower*/, double& power, double& log_power,
+                                     double& log_coefficient) const override {
+        power = kInf;
+        log_power = 0.0;
+        log_coefficient = 0.0;
+        return true;
+    }
+
     // C# Clone (line 501).
     std::unique_ptr<UnivariateDistributionBase> clone() const override {
         return std::make_unique<GeneralizedNormal>(xi_, alpha_, kappa_);

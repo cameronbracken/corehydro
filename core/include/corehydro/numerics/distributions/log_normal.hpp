@@ -160,9 +160,26 @@ class LogNormal : public UnivariateDistributionBase,
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
+        if (!parameters_valid_) throw std::out_of_range("LogNormal: invalid parameters");
         // inverse_erfc(y) via Wichura: Normal.StandardZ(-0.5*y+1)*sqrt(2)/2
         // For erfc(x)=2p: erfc_arg = 2p
         return std::exp((mu_ + sigma_ * Normal::standard_z(probability)) / k());
+    }
+
+    bool try_endpoint_tail_expansion(bool /*lower*/, double& power, double& log_power,
+                                     double& log_coefficient) const override {
+        power = kInf;
+        log_power = 0.0;
+        log_coefficient = 0.0;
+        return true;
+    }
+
+    void capture_snapshot_state(
+        std::vector<std::uint64_t>& scalar_bits,
+        std::vector<const UnivariateDistributionBase*>& /*children*/) const override {
+        scalar_bits.push_back(double_to_bits(mu_));
+        scalar_bits.push_back(double_to_bits(sigma_));
+        scalar_bits.push_back(double_to_bits(base_));
     }
 
     // --- Parameter display names (X1; C# LogNormal.cs ParametersToString col0 +

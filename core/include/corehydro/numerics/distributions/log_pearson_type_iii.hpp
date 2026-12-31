@@ -245,6 +245,39 @@ class LogPearsonTypeIII : public UnivariateDistributionBase,
         return {"\xC2\xB5", "\xCF\x83", "\xCE\xB3"};
     }
 
+    bool try_endpoint_tail_expansion(bool lower, double& power, double& log_power,
+                                     double& log_coefficient) const override {
+        power = 0.0;
+        log_power = 0.0;
+        log_coefficient = 0.0;
+        if (gamma_ == 0.0) {
+            power = kInf;
+            return true;
+        }
+        if (lower && gamma_ < 0.0) {
+            power = 1.0 / (std::fabs(beta()) * std::log(base_));
+            log_power = alpha() - 1.0;
+            log_coefficient = -power * xi() * std::log(base_) + log_power * std::log(power) -
+                              sf::log_gamma(alpha());
+        } else {
+            power = alpha();
+            const double log_endpoint = xi() * std::log(base_);
+            log_coefficient =
+                -sf::log_gamma(power + 1.0) -
+                power * (std::log(std::fabs(beta())) + std::log(std::log(base_)) + log_endpoint);
+        }
+        return true;
+    }
+
+    void capture_snapshot_state(
+        std::vector<std::uint64_t>& scalar_bits,
+        std::vector<const UnivariateDistributionBase*>& /*children*/) const override {
+        scalar_bits.push_back(double_to_bits(mu_));
+        scalar_bits.push_back(double_to_bits(sigma_));
+        scalar_bits.push_back(double_to_bits(gamma_));
+        scalar_bits.push_back(double_to_bits(base_));
+    }
+
     std::unique_ptr<UnivariateDistributionBase> clone() const override {
         auto copy = std::make_unique<LogPearsonTypeIII>(mu_, sigma_, gamma_);
         copy->set_base(base_);

@@ -64,6 +64,16 @@ class TruncatedDistribution : public UnivariateDistributionBase {
     UnivariateDistributionType type() const override { return base_dist_->type(); }
     int number_of_parameters() const override { return base_dist_->number_of_parameters() + 2; }
 
+    bool is_continuous() const override { return base_dist_ && base_dist_->is_continuous(); }
+
+    void capture_snapshot_state(
+        std::vector<std::uint64_t>& scalar_bits,
+        std::vector<const UnivariateDistributionBase*>& children) const override {
+        scalar_bits.push_back(double_to_bits(min_));
+        scalar_bits.push_back(double_to_bits(max_));
+        children.push_back(base_dist_.get());
+    }
+
     std::vector<double> get_parameters() const override {
         auto p = base_dist_->get_parameters();
         p.push_back(min_);

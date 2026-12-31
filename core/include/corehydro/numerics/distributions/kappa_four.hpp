@@ -226,6 +226,27 @@ class KappaFour : public UnivariateDistributionBase,
         return {"\xCE\xBE", "\xCE\xB1", "\xCE\xBA", "h"};
     }
 
+    bool try_endpoint_tail_expansion(bool lower, double& power, double& log_power,
+                                     double& log_coefficient) const override {
+        power = 0.0;
+        log_power = 0.0;
+        log_coefficient = 0.0;
+        if (!lower) {
+            power = 1.0 / kappa_;
+            log_coefficient = power * (std::log(kappa_) - std::log(alpha_));
+        } else if (hondo_ > 0.0) {
+            power = 1.0 / hondo_;
+            log_coefficient = power * (kappa_ * std::log(hondo_) - std::log(alpha_));
+        } else if (hondo_ < 0.0) {
+            power = 1.0 / (kappa_ * hondo_);
+            log_coefficient = std::log(-hondo_) / hondo_ +
+                              power * (std::log(-kappa_) - std::log(alpha_));
+        } else {
+            power = kInf;
+        }
+        return true;
+    }
+
     std::unique_ptr<UnivariateDistributionBase> clone() const override {
         return std::make_unique<KappaFour>(xi_, alpha_, kappa_, hondo_);
     }

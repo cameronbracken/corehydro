@@ -171,6 +171,15 @@ class GammaDistribution : public UnivariateDistributionBase,
         return {"\xCE\xB8", "\xCE\xBA"};
     }
 
+    bool try_endpoint_tail_expansion(bool lower, double& power, double& log_power,
+                                     double& log_coefficient) const override {
+        if (!lower) return false;
+        power = kappa_;
+        log_power = 0.0;
+        log_coefficient = -sf::log_gamma(power + 1.0) - power * std::log(theta_);
+        return true;
+    }
+
     std::unique_ptr<UnivariateDistributionBase> clone() const override {
         return std::make_unique<GammaDistribution>(theta_, kappa_);
     }

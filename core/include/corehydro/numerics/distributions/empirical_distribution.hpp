@@ -161,6 +161,19 @@ class EmpiricalDistribution : public UnivariateDistributionBase {
                                "use the (x, p) constructor.");
     }
 
+    void capture_snapshot_state(
+        std::vector<std::uint64_t>& scalar_bits,
+        std::vector<const UnivariateDistributionBase*>& /*children*/) const override {
+        scalar_bits.push_back(static_cast<std::uint64_t>(x_transform_));
+        scalar_bits.push_back(static_cast<std::uint64_t>(p_transform_));
+        scalar_bits.push_back(static_cast<std::uint64_t>(extrapolation_));
+        scalar_bits.push_back(p_descending_ ? 1ULL : 0ULL);
+        scalar_bits.push_back(static_cast<std::uint64_t>(x_.size()));
+        for (double v : x_) scalar_bits.push_back(double_to_bits(v));
+        scalar_bits.push_back(static_cast<std::uint64_t>(p_.size()));
+        for (double v : p_) scalar_bits.push_back(double_to_bits(v));
+    }
+
     // --- Support -----------------------------------------------------------------------
 
     /// Mirrors C# Minimum = XValues.First().

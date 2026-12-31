@@ -87,6 +87,8 @@
 #include "corehydro/numerics/distributions/base/univariate_distribution_type.hpp"
 #include "corehydro/numerics/distributions/empirical_distribution.hpp"
 #include "corehydro/numerics/distributions/multivariate/multivariate_normal.hpp"
+#include "corehydro/numerics/math/linalg/cholesky_decomposition.hpp"
+#include "corehydro/numerics/math/linalg/matrix.hpp"
 #include "corehydro/numerics/math/optimization/brent_search.hpp"
 #include "corehydro/numerics/math/optimization/nelder_mead.hpp"
 #include "corehydro/numerics/math/rootfinding/brent.hpp"
@@ -166,6 +168,16 @@ class CompetingRisks : public UnivariateDistributionBase,
         empirical_cdf_created_ = false;
     }
 
+    // Seed for MultivariateNormal's quadrature randomizer (MVNUNI) used by dependent branches.
+    // Mirrors C# CompetingRisks.PRNGSeed (CompetingRisks.cs:190-200 @ f97fb00).
+    int prng_seed() const { return prng_seed_; }
+    void set_prng_seed(int value) {
+        if (prng_seed_ == value) return;
+        prng_seed_ = value;
+        mvn_created_ = false;
+        empirical_cdf_created_ = false;
+    }
+
     // Accessors.
     int component_count() const { return static_cast<int>(components_.size()); }
     const UnivariateDistributionBase& component(int i) const { return *components_[i]; }
@@ -173,6 +185,36 @@ class CompetingRisks : public UnivariateDistributionBase,
     // --- Identity / parameters ---
     UnivariateDistributionType type() const override {
         return UnivariateDistributionType::CompetingRisks;
+    }
+
+    bool is_continuous() const override {
+        for (const auto& c : components_)
+            if (!c || !c->is_continuous()) return false;
+        return true;
+    }
+
+    void capture_snapshot_state(
+        std::vector<std::uint64_t>& scalar_bits,
+        std::vector<const UnivariateDistributionBase*>& children) const override {
+        scalar_bits.push_back(minimum_of_random_variables ? 1ULL : 0ULL);
+        scalar_bits.push_back(static_cast<std::uint64_t>(dependency_));
+        scalar_bits.push_back(static_cast<std::uint64_t>(static_cast<std::int64_t>(prng_seed_)));
+        scalar_bits.push_back(static_cast<std::uint64_t>(x_transform));
+        scalar_bits.push_back(static_cast<std::uint64_t>(probability_transform));
+        if (correlation_matrix_.empty()) {
+            scalar_bits.push_back(0ULL);
+        } else {
+            const std::size_t rows = correlation_matrix_.size();
+            const std::size_t cols = correlation_matrix_[0].size();
+            scalar_bits.push_back(1ULL);
+            scalar_bits.push_back(static_cast<std::uint64_t>(rows));
+            scalar_bits.push_back(static_cast<std::uint64_t>(cols));
+            for (const auto& row : correlation_matrix_) {
+                scalar_bits.push_back(static_cast<std::uint64_t>(row.size()));
+                for (double v : row) scalar_bits.push_back(double_to_bits(v));
+            }
+        }
+        for (const auto& c : components_) children.push_back(c.get());
     }
 
     // Sum of each component's NumberOfParameters (mirrors C#).
@@ -279,35 +321,51 @@ class CompetingRisks : public UnivariateDistributionBase,
     double maximum() const override { return combine_support_bounds(true); }
 
     // --- Distribution functions ---
-    // Mirrors C# PDF: exact for Independent; numerical derivative of cdf() for every
-    // other dependency mode (PerfectlyPositive/PerfectlyNegative/CorrelationMatrix).
-    // Returns at least kMinDensity to prevent log-likelihood issues (mirrors C#).
-    double pdf(double x) const override {
-        if (components_.size() == 1) return components_[0]->pdf(x);
-        double f;
-        if (dependency_ == prob::DependencyType::Independent) {
-            f = minimum_of_random_variables ? pdf_min_independent(x) : pdf_max_independent(x);
-        } else {
-            f = numerical_derivative(x);
-        }
-        return f < kMinDensity ? kMinDensity : f;
-    }
+    // Mirrors C# CompetingRisks.PDF(double) @ f97fb00.
+    double pdf(double x) const override { return std::exp(log_pdf(x)); }
 
-    // Mirrors C# LogPDF: numerically stable log-space computation for Independent; falls
-    // back to log(numerical derivative of cdf()) for every other dependency mode.
+    // Mirrors C# CompetingRisks.LogPDF(double) @ f97fb00: validates live components, returns
+    // NaN for NaN, -Inf outside support or at +/-Inf, uses support-bounded finite-difference
+    // DependentDensity for non-Independent modes, and exact log-space sum + endpoint tail
+    // expansion for Independent mode.
     double log_pdf(double x) const override {
+        validate_evaluation();
+        if (std::isnan(x)) return kNaN;
+        const double min_val = minimum();
+        if (x < min_val) return -kInf;
+        const double max_val = maximum();
+        if (x > max_val || std::isinf(x)) return -kInf;
         if (components_.size() == 1) return components_[0]->log_pdf(x);
-        if (dependency_ == prob::DependencyType::Independent) {
-            return minimum_of_random_variables ? log_pdf_min_independent(x)
-                                                : log_pdf_max_independent(x);
+        if (dependency_ != prob::DependencyType::Independent) {
+            const double density = dependent_density(x, min_val, max_val);
+            if (x > min_val && x < max_val)
+                return density > kMinDensity ? std::log(density) : -kInf;
+            return std::log(density);
         }
-        double pdf_val = numerical_derivative(x);
-        return pdf_val > kMinDensity ? std::log(pdf_val) : -std::numeric_limits<double>::infinity();
+
+        // Sum f_i times the other factors without dividing by possibly zero tails.
+        double total = -kInf;
+        for (std::size_t i = 0; i < components_.size(); ++i) {
+            double product = 0.0;
+            for (std::size_t j = 0; j < components_.size(); ++j) {
+                if (j != i) {
+                    product += minimum_of_random_variables ? components_[j]->log_ccdf(x)
+                                                           : components_[j]->log_cdf(x);
+                }
+            }
+            const double log_density = components_[i]->log_pdf(x);
+            if (product == -kInf) {
+                if (log_density == kInf) return independent_endpoint_log_density(x);
+                continue;
+            }
+            const double term = log_density + product;
+            total = distribution_numerics::log_sum(total, term);
+        }
+        return total;
     }
 
     double log_cdf(double x) const override {
-        if (components_.empty() || !validate_components())
-            throw std::out_of_range("CompetingRisks: invalid component parameters");
+        validate_evaluation();
         if (dependency_ != prob::DependencyType::Independent) return std::log(cdf(x));
         if (!minimum_of_random_variables) {
             double sum = 0.0;
@@ -324,8 +382,7 @@ class CompetingRisks : public UnivariateDistributionBase,
     }
 
     double log_ccdf(double x) const override {
-        if (components_.empty() || !validate_components())
-            throw std::out_of_range("CompetingRisks: invalid component parameters");
+        validate_evaluation();
         if (dependency_ != prob::DependencyType::Independent)
             return corehydro::numerics::log1mexp(std::log(cdf(x)));
         if (minimum_of_random_variables) {
@@ -345,9 +402,11 @@ class CompetingRisks : public UnivariateDistributionBase,
     double ccdf(double x) const override { return std::exp(log_ccdf(x)); }
 
     double cdf(double x) const override {
-        if (components_.empty() || !validate_components())
-            throw std::out_of_range("CompetingRisks: invalid component parameters");
+        validate_evaluation();
         if (dependency_ == prob::DependencyType::Independent) return std::exp(log_cdf(x));
+        refresh_cached_configuration();
+        if (x < minimum()) return 0.0;
+        if (x > maximum()) return 1.0;
         if (components_.size() == 1) return components_[0]->cdf(x);
         std::size_t n = components_.size();
         std::vector<int> ind(n, 1);
@@ -377,13 +436,16 @@ class CompetingRisks : public UnivariateDistributionBase,
         return p < 0.0 ? 0.0 : p > 1.0 ? 1.0 : p;
     }
 
-    // Mirrors C# InverseCDF: Brent root-finding on CDF(y) - probability = 0.
-    // Bracket from per-component quantile values. Falls back to bisection on failure.
+    // Mirrors C# InverseCDF: validates probability (including NaN), validates live components,
+    // refreshes cached configuration, then solves via empirical CDF or Brent root finding.
     double inverse_cdf(double probability) const override {
-        if (probability < 0.0 || probability > 1.0)
-            throw std::out_of_range("probability must be between 0 and 1");
+        if (!(probability >= 0.0 && probability <= 1.0))
+            throw std::out_of_range("Probability must be between 0 and 1.");
+        validate_evaluation();
+        refresh_cached_configuration();
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
+        if (!parameters_valid_) validate_parameters(get_parameters(), true);
         if (components_.size() == 1) return components_[0]->inverse_cdf(probability);
 
         // X5: once CreateEmpiricalCDF() has been called (composite aggregation path), read the
@@ -441,42 +503,34 @@ class CompetingRisks : public UnivariateDistributionBase,
         set_parameters(mle(sample));
     }
 
-    // Mirrors C# GenerateRandomValues(int sampleSize, int seed = -1) override (CompetingRisks
-    // .cs line 1095, added for the M11 CompetingRisksModel which delegates here): for each
-    // sample, draw one value from EVERY component (each draw consumes one uniform from the
-    // shared Mersenne Twister stream, j-major within each i), then take the minimum (min-rule)
-    // or maximum (max-rule). This is not the base class's composite inverse-CDF sampler.
+    // Mirrors C# GenerateRandomValues(int sampleSize, int seed = -1) (CompetingRisks.cs:1399):
+    // delegates to generate_random_values_with_dependency() so all dependency modes are honored.
     std::vector<double> generate_random_values(int sample_size, int seed = -1) const override {
-        if (sample_size < 0)
-            throw std::out_of_range("Sample size must be non-negative.");
-        // Create PRNG for generating random numbers.
-        sampling::MersenneTwister rnd =
-            seed > 0 ? sampling::MersenneTwister(static_cast<std::uint32_t>(seed))
-                     : sampling::MersenneTwister();
-        std::vector<double> sample(static_cast<std::size_t>(sample_size));
-        // Generate values.
-        for (int i = 0; i < sample_size; ++i) {
-            double x_min = std::numeric_limits<double>::max();
-            double x_max = std::numeric_limits<double>::lowest();  // C# double.MinValue
-            for (std::size_t j = 0; j < components_.size(); ++j) {
-                double x = components_[j]->inverse_cdf(rnd.next_double());
-                if (x < x_min) x_min = x;
-                if (x > x_max) x_max = x;
-            }
-            sample[static_cast<std::size_t>(i)] =
-                minimum_of_random_variables ? x_min : x_max;
-        }
-        // Return array of random values.
-        return sample;
+        return generate_random_values_with_dependency(sample_size, seed);
     }
 
     std::vector<double> generate_random_values_with_dependency(
         int sample_size, int seed = -1) const {
         if (sample_size < 0)
             throw std::out_of_range("Sample size must be non-negative.");
-        if (dependency_ == prob::DependencyType::Independent)
-            return generate_random_values(sample_size, seed);
         std::vector<double> sample(static_cast<std::size_t>(sample_size));
+        if (dependency_ == prob::DependencyType::Independent) {
+            sampling::MersenneTwister rnd =
+                seed > 0 ? sampling::MersenneTwister(static_cast<std::uint32_t>(seed))
+                         : sampling::MersenneTwister();
+            for (int i = 0; i < sample_size; ++i) {
+                double x_min = std::numeric_limits<double>::max();
+                double x_max = std::numeric_limits<double>::lowest();
+                for (std::size_t j = 0; j < components_.size(); ++j) {
+                    const double x = components_[j]->inverse_cdf(rnd.next_double());
+                    if (x < x_min) x_min = x;
+                    if (x > x_max) x_max = x;
+                }
+                sample[static_cast<std::size_t>(i)] =
+                    minimum_of_random_variables ? x_min : x_max;
+            }
+            return sample;
+        }
         if (dependency_ == prob::DependencyType::PerfectlyPositive) {
             sampling::MersenneTwister random =
                 seed > 0 ? sampling::MersenneTwister(static_cast<std::uint32_t>(seed))
@@ -565,6 +619,7 @@ class CompetingRisks : public UnivariateDistributionBase,
     // whose LowerBounds seed strictly-increasing (x, CDF(x)) pairs, capped by maxX. The backing
     // EmpiricalDistribution carries this XTransform / ProbabilityTransform.
     void create_empirical_cdf() {
+        refresh_cached_configuration();
         double min_p = 1E-16;
         double max_p = 1.0 - 1E-16;
         double minX = kInf, maxX = -kInf;
@@ -621,6 +676,7 @@ class CompetingRisks : public UnivariateDistributionBase,
         cr->set_dependency(dependency_);
         cr->x_transform = x_transform;
         cr->probability_transform = probability_transform;
+        cr->set_prng_seed(prng_seed_);
         // Mirrors C# Clone(): `if (CorrelationMatrix != null) cr.CorrelationMatrix = ...`.
         if (!correlation_matrix_.empty()) cr->set_correlation_matrix(correlation_matrix_);
         return cr;
@@ -631,6 +687,7 @@ class CompetingRisks : public UnivariateDistributionBase,
 
     // Backing field for dependency()/set_dependency() (v2.1.4 -- see the accessor comment).
     prob::DependencyType dependency_ = prob::DependencyType::Independent;
+    int prng_seed_ = MultivariateNormal::kDefaultMvnuniSeed;
 
     // X5: lazily-built empirical CDF backing (mirrors C# _empiricalCDF / _empiricalCDFCreated).
     std::unique_ptr<EmpiricalDistribution> empirical_cdf_;
@@ -645,6 +702,7 @@ class CompetingRisks : public UnivariateDistributionBase,
         if (configuration_snapshot_ && configuration_snapshot_->matches(this)) return;
         moments_computed_ = false;
         const_cast<CompetingRisks*>(this)->empirical_cdf_created_ = false;
+        mvn_created_ = false;
         configuration_snapshot_ = DistributionSnapshot::try_capture(this);
     }
 
@@ -655,9 +713,8 @@ class CompetingRisks : public UnivariateDistributionBase,
     mutable bool mvn_created_ = false;
     mutable std::unique_ptr<MultivariateNormal> mvn_;
 
-    // Soft floor used in tail arithmetic (mirrors C# _minDensity / _logZero).
+    // Soft interior density floor (mirrors C# LogPDF 1E-300 threshold).
     static constexpr double kMinDensity = 1E-300;
-    static constexpr double kLogZero = -745.0;
 
     static void throw_if_null_component(
         const std::vector<std::unique_ptr<UnivariateDistributionBase>>& components) {
@@ -700,63 +757,134 @@ class CompetingRisks : public UnivariateDistributionBase,
         moments_computed_ = false;
     }
 
-    // Central-difference numerical derivative of cdf() at x. Narrow port of C#
-    // NumericalDerivative.Derivative(f, point) = CentralDifference(f, point,
-    // CalculateStepSize(point, order=1)), the only NumericalDerivative member
-    // CompetingRisks.cs calls (via `NumericalDerivative.Derivative(CDF, x)`).
-    double numerical_derivative(double x) const {
-        double h = std::sqrt(kDoubleMachineEpsilon) * (1.0 + std::fabs(x));
-        return (cdf(x + h) - cdf(x - h)) / (2.0 * h);
+    void validate_evaluation() const {
+        if (!parameters_valid_ || components_.empty() || !validate_components())
+            validate_parameters(get_parameters(), true);
+    }
+
+    // Combines one-sided endpoint tail expansions for independent products of zero tails and
+    // infinite densities (mirrors CompetingRisks.IndependentEndpointLogDensity @ f97fb00).
+    double independent_endpoint_log_density(double x) const {
+        double power = 0.0, log_power = 0.0, log_coefficient = 0.0;
+        const bool lower = !minimum_of_random_variables;
+        for (const auto& c : components_) {
+            const double log_tail = lower ? c->log_cdf(x) : c->log_ccdf(x);
+            if (log_tail != -kInf) {
+                log_coefficient += log_tail;
+                continue;
+            }
+            double component_power = 0.0, component_log_power = 0.0, component_coefficient = 0.0;
+            if (!c->try_endpoint_tail_expansion(lower, component_power, component_log_power,
+                                                component_coefficient)) {
+                throw std::runtime_error(
+                    "The independent endpoint density limit is unavailable for this component family.");
+            }
+            power += component_power;
+            log_power += component_log_power;
+            log_coefficient += component_coefficient;
+        }
+        if (power > 1.0 || (power == 1.0 && log_power < 0.0)) return -kInf;
+        if (power < 1.0 || log_power > 0.0) return kInf;
+        return log_coefficient;
+    }
+
+    // Numerically differentiates the dependent CDF with a support-bounded stencil
+    // (mirrors CompetingRisks.DependentDensity @ f97fb00).
+    double dependent_density(double x, double minimum_val, double maximum_val) const {
+        double scale = kInf;
+        for (const auto& c : components_) {
+            const double width = c->inverse_cdf(0.75) - c->inverse_cdf(0.25);
+            if (width > 0.0 && std::isfinite(width)) scale = std::min(scale, width);
+        }
+        if (!std::isfinite(scale)) scale = std::max(1.0, std::fabs(x));
+        const double step = std::pow(kDoubleMachineEpsilon, 1.0 / 3.0) * scale;
+        const double left = std::max(minimum_val, x - step);
+        const double right = std::min(maximum_val, x + step);
+        if (!(right > left)) {
+            throw std::runtime_error(
+                "The dependent density cannot be resolved at this floating-point scale.");
+        }
+        const double density = (cdf(right) - cdf(left)) / (right - left);
+        if (!std::isfinite(density) ||
+            (density < 0.0 && (x == minimum_val || x == maximum_val))) {
+            throw std::runtime_error(
+                "Numerical differentiation of the dependent CDF did not produce a nonnegative finite density.");
+        }
+        return density;
+    }
+
+    // Validates the user-supplied correlation matrix used by the Gaussian copula
+    // (mirrors CompetingRisks.ValidateCorrelationMatrix @ f97fb00).
+    void validate_correlation_matrix() const {
+        const std::size_t dimension = components_.size();
+        if (correlation_matrix_.empty()) {
+            throw std::invalid_argument(
+                "A correlation-matrix dependency requires a correlation matrix.");
+        }
+        if (correlation_matrix_.size() != dimension) {
+            throw std::invalid_argument(
+                "The correlation matrix dimensions must match the number of distributions.");
+        }
+        for (std::size_t i = 0; i < dimension; ++i) {
+            if (correlation_matrix_[i].size() != dimension) {
+                throw std::invalid_argument(
+                    "The correlation matrix dimensions must match the number of distributions.");
+            }
+        }
+        for (std::size_t i = 0; i < dimension; ++i) {
+            if (std::fabs(correlation_matrix_[i][i] - 1.0) > 1E-12) {
+                throw std::invalid_argument(
+                    "The correlation matrix must have unit diagonal entries.");
+            }
+            for (std::size_t j = 0; j < dimension; ++j) {
+                const double value = correlation_matrix_[i][j];
+                if (!std::isfinite(value) || value < -1.0 || value > 1.0) {
+                    throw std::invalid_argument(
+                        "The correlation matrix must contain finite values between -1 and 1.");
+                }
+                if (j > i && std::fabs(value - correlation_matrix_[j][i]) > 1E-12) {
+                    throw std::invalid_argument("The correlation matrix must be symmetric.");
+                }
+            }
+        }
+        try {
+            const math::linalg::Matrix corr_matrix(correlation_matrix_);
+            math::linalg::CholeskyDecomposition cholesky(corr_matrix);
+            if (!cholesky.is_positive_definite()) {
+                throw std::invalid_argument(
+                    "The correlation matrix must be positive definite.");
+            }
+        } catch (const std::invalid_argument&) {
+            throw;
+        } catch (const std::exception&) {
+            throw std::invalid_argument(
+                "The correlation matrix must be positive definite.");
+        }
     }
 
     // Lazily builds the MultivariateNormal instance used to hold the correlation matrix
-    // for PerfectlyNegative/CorrelationMatrix dependency. Mirrors C#
-    // CreateMultivariateNormal(). v2.1.4 (RESOLVED, see docs/upstream-csharp-issues.md):
-    // the PerfectlyNegative branch no longer overwrites the public correlation_matrix()
-    // with a fresh all-zero D x D matrix as a side effect -- the synthetic rho matrix
-    // passed to the MVN is built entirely into the local `sigma` array below, and
-    // correlation_matrix() now reads back whatever the caller last set (or empty),
-    // unmutated by a CDF/PDF evaluation.
+    // for PerfectlyNegative/CorrelationMatrix dependency (mirrors CreateMultivariateNormal @ f97fb00).
     void create_multivariate_normal() const {
-        int D = component_count();
+        const int D = component_count();
         std::vector<double> mu(static_cast<std::size_t>(D), 0.0);
-        prob::Matrix2D sigma(static_cast<std::size_t>(D), std::vector<double>(static_cast<std::size_t>(D), 0.0));
+        prob::Matrix2D sigma(static_cast<std::size_t>(D),
+                             std::vector<double>(static_cast<std::size_t>(D), 0.0));
         if (dependency_ == prob::DependencyType::PerfectlyNegative) {
-            double rho = -1.0 / (D - 1.0) + std::sqrt(kDoubleMachineEpsilon);
-            for (int i = 0; i < D; ++i)
-                for (int j = 0; j < D; ++j)
-                    sigma[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] = (i == j) ? 1.0 : rho;
-        } else {
-            // Divergence note: C#'s equivalent loop indexes `CorrelationMatrix[i, j]`
-            // directly. If a caller sets dependency = CorrelationMatrix without ever
-            // calling the `CorrelationMatrix` setter (the field defaults to null), C#
-            // throws a catchable `NullReferenceException` on first access; if a caller
-            // supplies a matrix sized for a different component count, C# throws
-            // `IndexOutOfRangeException`. `std::vector::operator[]` performs no bounds
-            // check, so a verbatim transcription would be undefined behavior (an
-            // out-of-bounds read, observed to crash the process) in the same misuse
-            // scenario instead of a catchable exception. The guard below throws
-            // `std::out_of_range` before the first out-of-range access, reproducing the
-            // C# observable behavior (a thrown exception on misuse) without restructuring
-            // the loop.
-            if (correlation_matrix_.size() != static_cast<std::size_t>(D)) {
-                throw std::out_of_range(
-                    "CorrelationMatrix must be set and sized to match the number of "
-                    "components before using dependency = CorrelationMatrix.");
-            }
-            for (int i = 0; i < D; ++i) {
-                if (correlation_matrix_[static_cast<std::size_t>(i)].size() != static_cast<std::size_t>(D)) {
-                    throw std::out_of_range(
-                        "CorrelationMatrix must be set and sized to match the number of "
-                        "components before using dependency = CorrelationMatrix.");
-                }
-            }
+            const double rho = -1.0 / (D - 1.0) + std::sqrt(kDoubleMachineEpsilon);
             for (int i = 0; i < D; ++i)
                 for (int j = 0; j < D; ++j)
                     sigma[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] =
-                        correlation_matrix_[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)];
+                        (i == j) ? 1.0 : rho;
+        } else {
+            validate_correlation_matrix();
+            for (int i = 0; i < D; ++i)
+                for (int j = 0; j < D; ++j)
+                    sigma[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] =
+                        correlation_matrix_[static_cast<std::size_t>(i)]
+                                           [static_cast<std::size_t>(j)];
         }
         mvn_ = std::make_unique<MultivariateNormal>(std::move(mu), std::move(sigma));
+        mvn_->set_mvnuni_seed(prng_seed_);
         mvn_created_ = true;
     }
 
@@ -764,120 +892,6 @@ class CompetingRisks : public UnivariateDistributionBase,
         for (const auto& c : components_)
             if (!c->parameters_valid()) return false;
         return true;
-    }
-
-    // log-sum-exp trick: log(sum exp(v[i])).
-    static double log_sum_exp(const std::vector<double>& v) {
-        if (v.empty()) return -std::numeric_limits<double>::infinity();
-        double max_val = *std::max_element(v.begin(), v.end());
-        if (std::isinf(max_val)) return max_val;
-        double sum = 0.0;
-        for (double x : v) sum += std::exp(x - max_val);
-        return max_val + std::log(sum);
-    }
-
-    // PDF for min-rule (Independent): f(x) = [sum h_i(x)] * S(x).
-    // Mirrors C# PDFMinimumIndependent.
-    double pdf_min_independent(double x) const {
-        double sum_hazard = 0.0;
-        double product_survival = 1.0;
-        for (const auto& c : components_) {
-            double si = 1.0 - c->cdf(x);  // CCDF / survival
-            double fi = c->pdf(x);
-            product_survival *= si;
-            if (si > kMinDensity) {
-                sum_hazard += fi / si;
-            } else if (fi > kMinDensity) {
-                sum_hazard += fi / kMinDensity;
-            }
-        }
-        return sum_hazard * product_survival;
-    }
-
-    // PDF for max-rule (Independent): f(x) = [sum f_i/F_i] * prod F_i.
-    // Mirrors C# PDFMaximumIndependent.
-    double pdf_max_independent(double x) const {
-        double sum_ratio = 0.0;
-        double product_cdf = 1.0;
-        for (const auto& c : components_) {
-            double fi = c->cdf(x);
-            double pi = c->pdf(x);
-            product_cdf *= fi;
-            if (fi > kMinDensity) {
-                sum_ratio += pi / fi;
-            } else if (pi > kMinDensity) {
-                sum_ratio += pi / kMinDensity;
-            }
-        }
-        return sum_ratio * product_cdf;
-    }
-
-    // Log-PDF for min-rule. Mirrors C# LogPDFMinimumIndependent.
-    double log_pdf_min_independent(double x) const {
-        int n = component_count();
-        std::vector<double> log_survival(n), log_hazard(n);
-        double sum_log_survival = 0.0;
-        bool all_survival_zero = true;
-
-        for (int i = 0; i < n; ++i) {
-            double si = 1.0 - components_[i]->cdf(x);
-            double fi = components_[i]->pdf(x);
-
-            if (si > kMinDensity) {
-                log_survival[i] = std::log(si);
-                all_survival_zero = false;
-            } else {
-                log_survival[i] = kLogZero;
-            }
-            sum_log_survival += log_survival[i];
-
-            if (fi > kMinDensity && si > kMinDensity) {
-                log_hazard[i] = std::log(fi) - std::log(si);
-            } else if (fi <= kMinDensity) {
-                log_hazard[i] = kLogZero;
-            } else {
-                log_hazard[i] = std::log(fi) - kLogZero;
-            }
-        }
-
-        if (all_survival_zero) return kLogZero;
-        double log_sum_h = log_sum_exp(log_hazard);
-        double result = log_sum_h + sum_log_survival;
-        return (std::isnan(result) || std::isinf(result)) ? kLogZero : result;
-    }
-
-    // Log-PDF for max-rule. Mirrors C# LogPDFMaximumIndependent.
-    double log_pdf_max_independent(double x) const {
-        int n = component_count();
-        std::vector<double> log_cdf_v(n), log_ratio(n);
-        double sum_log_cdf = 0.0;
-        bool all_cdf_zero = true;
-
-        for (int i = 0; i < n; ++i) {
-            double fi = components_[i]->cdf(x);
-            double pi = components_[i]->pdf(x);
-
-            if (fi > kMinDensity) {
-                log_cdf_v[i] = std::log(fi);
-                all_cdf_zero = false;
-            } else {
-                log_cdf_v[i] = kLogZero;
-            }
-            sum_log_cdf += log_cdf_v[i];
-
-            if (pi > kMinDensity && fi > kMinDensity) {
-                log_ratio[i] = std::log(pi) - std::log(fi);
-            } else if (pi <= kMinDensity) {
-                log_ratio[i] = kLogZero;
-            } else {
-                log_ratio[i] = std::log(pi) - kLogZero;
-            }
-        }
-
-        if (all_cdf_zero) return kLogZero;
-        double log_sum_r = log_sum_exp(log_ratio);
-        double result = log_sum_r + sum_log_cdf;
-        return (std::isnan(result) || std::isinf(result)) ? kLogZero : result;
     }
 
     void compute_moments() const {

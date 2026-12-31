@@ -169,6 +169,25 @@ class Mixture : public UnivariateDistributionBase,
         return UnivariateDistributionType::Mixture;
     }
 
+    bool is_continuous() const override {
+        if (is_zero_inflated_) return false;
+        for (const auto& c : components_)
+            if (!c || !c->is_continuous()) return false;
+        return true;
+    }
+
+    void capture_snapshot_state(
+        std::vector<std::uint64_t>& scalar_bits,
+        std::vector<const UnivariateDistributionBase*>& children) const override {
+        scalar_bits.push_back(is_zero_inflated_ ? 1ULL : 0ULL);
+        scalar_bits.push_back(static_cast<std::uint64_t>(x_transform));
+        scalar_bits.push_back(static_cast<std::uint64_t>(probability_transform));
+        scalar_bits.push_back(double_to_bits(zero_weight_));
+        scalar_bits.push_back(static_cast<std::uint64_t>(weights_.size()));
+        for (double w : weights_) scalar_bits.push_back(double_to_bits(w));
+        for (const auto& c : components_) children.push_back(c.get());
+    }
+
     // K + sum of each component's NumberOfParameters (mirrors C#).
     int number_of_parameters() const override {
         int sum = static_cast<int>(components_.size());
@@ -201,6 +220,7 @@ class Mixture : public UnivariateDistributionBase,
         }
         parameters_valid_ = validate_weights() && validate_components();
         moments_computed_ = false;
+        empirical_cdf_created_ = false;
     }
 
     // Mirrors C# SetParameters(double[] weights, double[] parameters) (Mixture.cs line 411):
@@ -230,6 +250,7 @@ class Mixture : public UnivariateDistributionBase,
         }
         parameters_valid_ = validate_weights() && validate_components();
         moments_computed_ = false;
+        empirical_cdf_created_ = false;
     }
 
     // Mirrors C# SetParameters(ref double[] parameters): normalize a private copy of the
@@ -282,6 +303,7 @@ class Mixture : public UnivariateDistributionBase,
 
         parameters_valid_ = validate_weights() && validate_components();
         moments_computed_ = false;
+        empirical_cdf_created_ = false;
     }
 
     // Mirrors C# GetParameterConstraints (Mixture.cs line 595): weight rows first (equal
@@ -323,39 +345,48 @@ class Mixture : public UnivariateDistributionBase,
         }
     }
 
-    // Mirrors C# GenerateRandomValues(int sampleSize, int seed = -1) (Mixture.cs line 984):
-    // component-selection sampling (NOT the base-class inverse-CDF stream). Each draw
-    // consumes one uniform for the component pick and one for the component's InverseCDF;
-    // zero inflation prepends a Deterministic(0) pseudo-component with weight ZeroWeight.
-    // C# `new double[sampleSize]` zero-fill is mirrored: if u falls past the cumulative
-    // weights (weights not summing to 1) the sample stays 0.
+    // Mirrors C# GenerateRandomValues(int sampleSize, int seed = -1) (Mixture.cs:1456-1492 @ f97fb00):
+    // validates live configuration, draws mixtureProbability and componentProbability upfront per
+    // sample, routes weight-sum rounding to lastActiveComponent, and samples positive-conditional
+    // quantiles when zero inflation is enabled.
     std::vector<double> generate_random_values(int sample_size, int seed = -1) const override {
         if (sample_size < 0)
             throw std::out_of_range("Sample size must be non-negative.");
-        sampling::MersenneTwister rnd =
+        validate_evaluation();
+
+        sampling::MersenneTwister random =
             seed > 0 ? sampling::MersenneTwister(static_cast<std::uint32_t>(seed))
                      : sampling::MersenneTwister();
-        std::vector<double> weights;
-        std::vector<const UnivariateDistributionBase*> distributions;
-        Deterministic zero_component(0.0);
-        if (is_zero_inflated_) {
-            weights.push_back(zero_weight_);
-            distributions.push_back(&zero_component);
-        }
-        for (std::size_t i = 0; i < components_.size(); ++i) {
-            weights.push_back(weights_[i]);
-            distributions.push_back(components_[i].get());
-        }
-
         std::vector<double> sample(static_cast<std::size_t>(sample_size), 0.0);
-        for (int i = 0; i < sample_size; ++i) {
-            double u = rnd.next_double();
-            double cdf_w = 0.0;
-            for (std::size_t j = 0; j < distributions.size(); ++j) {
-                cdf_w = j == 0 ? weights[j] : cdf_w + weights[j];
-                if (u <= cdf_w) {
-                    sample[static_cast<std::size_t>(i)] =
-                        distributions[j]->inverse_cdf(rnd.next_double());
+        int last_active_component = -1;
+        for (int i = static_cast<int>(weights_.size()) - 1; i >= 0; --i) {
+            if (weights_[static_cast<std::size_t>(i)] > 0.0) {
+                last_active_component = i;
+                break;
+            }
+        }
+        for (int sample_index = 0; sample_index < sample_size; ++sample_index) {
+            const double mixture_probability = random.next_double();
+            const double component_probability = random.next_double();
+            if (is_zero_inflated_ && mixture_probability <= zero_weight_) {
+                sample[static_cast<std::size_t>(sample_index)] = 0.0;
+                continue;
+            }
+
+            double cumulative_weight = is_zero_inflated_ ? zero_weight_ : 0.0;
+            for (std::size_t component_index = 0; component_index < components_.size();
+                 ++component_index) {
+                if (weights_[component_index] == 0.0) continue;
+                cumulative_weight += weights_[component_index];
+                if (mixture_probability <= cumulative_weight ||
+                    static_cast<int>(component_index) == last_active_component) {
+                    if (is_zero_inflated_) {
+                        sample[static_cast<std::size_t>(sample_index)] =
+                            positive_conditional_quantile(component_index, component_probability);
+                        break;
+                    }
+                    sample[static_cast<std::size_t>(sample_index)] =
+                        components_[component_index]->inverse_cdf(component_probability);
                     break;
                 }
             }
@@ -493,14 +524,32 @@ class Mixture : public UnivariateDistributionBase,
         return std::min(0.0, total);
     }
 
+    // Combines component interval log probabilities while retaining the hurdle atom's
+    // endpoint convention on (lower, upper]. Mirrors Mixture.LogIntervalProbability @ f97fb00.
+    double log_interval_probability(double lower, double upper) const override {
+        validate_evaluation();
+        double total = (is_zero_inflated_ && lower < 0.0 && upper >= 0.0)
+                           ? std::log(zero_weight_)
+                           : -kInf;
+        if (is_zero_inflated_ && upper <= 0.0) return total;
+        for (std::size_t i = 0; i < components_.size(); ++i) {
+            if (weights_[i] == 0.0) continue;
+            double log_p = components_[i]->log_likelihood_intervals(
+                is_zero_inflated_ ? std::max(0.0, lower) : lower, upper);
+            if (is_zero_inflated_) log_p -= components_[i]->log_ccdf(0.0);
+            total = distribution_numerics::log_sum(total, std::log(weights_[i]) + log_p);
+        }
+        return total;
+    }
+
     // Mirrors C# InverseCDF: Brent solve on CDF(y) - probability = 0.
     // Bracket is derived from per-component InverseCDF values.
     // On bracket or solve failure, falls back to the empirical approximation.
     double inverse_cdf(double probability) const override {
         refresh_cached_configuration();
+        if (!(probability >= 0.0 && probability <= 1.0))
+            throw std::out_of_range("Probability must be between 0 and 1.");
         validate_evaluation();
-        if (probability < 0.0 || probability > 1.0)
-            throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
         if (is_zero_inflated_ && probability <= zero_weight_) return 0.0;
@@ -601,6 +650,7 @@ class Mixture : public UnivariateDistributionBase,
     void create_empirical_cdf() {
         double min_p = 1E-16;
         double max_p = 1.0 - 1E-16;
+        refresh_cached_configuration();
         double minX = is_zero_inflated_ ? 0.0 : kInf;
         double maxX = -kInf;
         for (std::size_t i = 0; i < components_.size(); ++i) {
@@ -797,16 +847,17 @@ class Mixture : public UnivariateDistributionBase,
     }
 
     bool validate_weights() const {
+        if (weights_.empty() || weights_.size() != components_.size()) return false;
         if (is_zero_inflated_ && (!std::isfinite(zero_weight_) || zero_weight_ < 0.0 ||
                                   zero_weight_ >= 1.0))
             return false;
         double sum = is_zero_inflated_ ? zero_weight_ : 0.0;
         for (double w : weights_) {
-            if (w < 0.0 || w > 1.0) return false;
+            if (!std::isfinite(w) || w < 0.0 || w > 1.0) return false;
             sum += w;
         }
         // Mirrors C# AlmostEquals(1, 1e-8).
-        return std::fabs(sum - 1.0) <= 1e-8;
+        return std::isfinite(sum) && std::fabs(sum - 1.0) <= 1e-8;
     }
 
     bool validate_components() const {

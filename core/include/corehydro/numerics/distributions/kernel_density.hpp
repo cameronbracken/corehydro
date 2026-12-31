@@ -197,8 +197,7 @@ class KernelDensity : public UnivariateDistributionBase {
     /// Mirrors C# BandwidthRule(IList<double> sampleData) using Statistics.StandardDeviation.
     static double bandwidth_rule(const std::vector<double>& data) {
         validate_sample_data(data);
-        auto m = data::product_moments(data);  // [mean, sample_sd, skew, kurt]
-        double sigma = m[1];
+        const double sigma = data::standard_deviation(data);
         const double factor =
             std::pow(4.0 / (3.0 * static_cast<double>(data.size())), 0.2);
         return ensure_positive_bandwidth(sigma, factor, data);
@@ -249,6 +248,16 @@ class KernelDensity : public UnivariateDistributionBase {
     }
     std::vector<std::string> parameter_names_short_form() const override {
         return {"Data()", "Kernel", "BW"};
+    }
+
+    void capture_snapshot_state(
+        std::vector<std::uint64_t>& scalar_bits,
+        std::vector<const UnivariateDistributionBase*>& /*children*/) const override {
+        scalar_bits.push_back(static_cast<std::uint64_t>(kernel_type_));
+        scalar_bits.push_back(double_to_bits(bandwidth_));
+        scalar_bits.push_back(bounded_by_data_ ? 1ULL : 0ULL);
+        scalar_bits.push_back(static_cast<std::uint64_t>(sample_data_.size()));
+        for (double v : sample_data_) scalar_bits.push_back(double_to_bits(v));
     }
 
     std::unique_ptr<UnivariateDistributionBase> clone() const override {

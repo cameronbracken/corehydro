@@ -186,10 +186,19 @@ class GeneralizedLogistic : public UnivariateDistributionBase,
     double inverse_cdf(double probability) const override {
         if (!(probability >= 0.0 && probability <= 1.0))
             throw std::out_of_range("probability must be between 0 and 1");
+        if (!parameters_valid_) throw std::out_of_range("GeneralizedLogistic: invalid parameters");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
         const double z = std::log(probability) - std::log1p(-probability);
         return quantile_at_latent(z);
+    }
+
+    bool try_endpoint_tail_expansion(bool /*lower*/, double& power, double& log_power,
+                                     double& log_coefficient) const override {
+        power = 1.0 / std::fabs(kappa_);
+        log_power = 0.0;
+        log_coefficient = power * (std::log(std::fabs(kappa_)) - std::log(alpha_));
+        return true;
     }
 
     // --- Parameter display names (X1; C# GeneralizedLogistic.cs ParametersToString col0 +

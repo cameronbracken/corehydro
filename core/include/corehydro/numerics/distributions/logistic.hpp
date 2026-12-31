@@ -104,6 +104,7 @@ class Logistic : public UnivariateDistributionBase,
             throw std::out_of_range("probability must be between 0 and 1");
         if (probability == 0.0) return minimum();
         if (probability == 1.0) return maximum();
+        if (!parameters_valid_) throw std::out_of_range("Logistic: invalid parameters");
         return xi_ + alpha_ * (std::log(probability) - std::log1p(-probability));
     }
 
