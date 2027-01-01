@@ -13,7 +13,7 @@ template:
 
 navbar:
   structure:
-    left: [reference]
+    left: [reference, articles]
     right: [mainsite, search, github, lightswitch]
   components:
     mainsite:

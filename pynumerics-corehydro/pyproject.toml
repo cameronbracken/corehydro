@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pynumerics"
+version = "2.3.0"
+description = "Drop-in pynumerics (USACE-RMC Numerics 2.3.0) compatibility package backed by corehydropy with zero .NET dependency"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "0BSD" }
+authors = [{ name = "Cam Bracken", email = "cameron.bracken@pm.me" }]
+dependencies = ["corehydropy>=0.16.0", "numpy>=1.26"]
+
+[project.optional-dependencies]
+test = ["pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://github.com/cameronbracken/corehydro"
+Documentation = "https://cameronbracken.github.io/corehydro/"
+Repository = "https://github.com/cameronbracken/corehydro"
+
+[tool.setuptools.packages.find]
+where = ["src"]

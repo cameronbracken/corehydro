@@ -2,6 +2,10 @@
 
 Python bindings to a shared C++ port of the USACE-RMC Numerics / RMC.BestFit
 libraries, validated value-by-value against Numerics 2.3.0 and RMC.BestFit 2.0.1.
+
+For downstream Python packages that expect ``pynumerics`` (such as
+``USACE-RMC/Stochastics``), install the companion ``pynumerics-corehydro`` package
+from this repository alongside ``corehydropy`` to run with zero ``.NET`` dependency.
 """
 
 from __future__ import annotations

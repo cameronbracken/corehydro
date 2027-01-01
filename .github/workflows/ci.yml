@@ -92,3 +92,7 @@ jobs:
         run: python -m pip install pytest numpy
       - name: Test
         run: python -m pytest corehydropy/tests -q
+      - name: Install and test pynumerics-corehydro
+        run: |
+          python -m pip install --no-deps ./pynumerics-corehydro
+          python -m pytest pynumerics-corehydro/tests -q

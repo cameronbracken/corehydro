@@ -389,6 +389,14 @@ class MersenneTwisterHandle {
 
     double next_double() { return rng_.next_double(); }
     int next_int() { return rng_.next(); }
+    std::uint32_t gen_rand_int32() { return rng_.gen_rand_int32(); }
+    std::vector<std::uint32_t> gen_rand_int32s(int n) {
+        if (n < 0) throw py::value_error("n must be non-negative");
+        std::vector<std::uint32_t> out;
+        out.reserve(static_cast<std::size_t>(n));
+        for (int i = 0; i < n; ++i) out.push_back(rng_.gen_rand_int32());
+        return out;
+    }
     std::vector<double> next_doubles(int n) {
         if (n < 0) throw py::value_error("n must be non-negative");
         std::vector<double> out;
@@ -491,6 +499,8 @@ void register_handles(py::module_& m) {
         .def(py::init<std::optional<int>>(), py::arg("seed") = std::nullopt)
         .def("next_double", &MersenneTwisterHandle::next_double)
         .def("next_int", &MersenneTwisterHandle::next_int)
+        .def("gen_rand_int32", &MersenneTwisterHandle::gen_rand_int32)
+        .def("gen_rand_int32s", &MersenneTwisterHandle::gen_rand_int32s, py::arg("n"))
         .def("next_doubles", &MersenneTwisterHandle::next_doubles, py::arg("n"))
         .def("next_ints", &MersenneTwisterHandle::next_ints, py::arg("n"));
 

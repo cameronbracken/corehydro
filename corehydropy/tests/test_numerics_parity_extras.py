@@ -79,6 +79,12 @@ def test_toolbox_linalg_special_weighted_sampling():
     mt2 = ch.mersenne_twister(5, seed=12345)
     assert np.array_equal(mt1, mt2)
 
+    rng_h = _core.MersenneTwisterHandle(12345)
+    raw = rng_h.gen_rand_int32s(5)
+    assert len(raw) == 5
+    rng_h2 = _core.MersenneTwisterHandle(12345)
+    assert [rng_h2.gen_rand_int32() for _ in range(5)] == raw
+
 
 def test_uncertainty_curves_and_handles():
     parent = ch.Distribution("Gumbel", [100.0, 10.0])

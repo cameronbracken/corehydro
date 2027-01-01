@@ -196,6 +196,25 @@ univariate_analysis(peaks, "Normal", seed = 42)$parameters   # R
 ch.univariate_analysis(peaks, "Normal", seed=42)["parameters"]  # same numbers
 ```
 
+## Running `USACE-RMC/Stochastics` without `.NET`
+
+The companion pure-Python package [`pynumerics-corehydro/`](pynumerics-corehydro/) provides a
+drop-in `pynumerics==2.3.0` compatibility layer backed 100% by `corehydropy`'s C++17 core,
+allowing downstream Python packages like
+[USACE-RMC/Stochastics](https://github.com/USACE-RMC/Stochastics) (`hydrostochastics`) to run
+without `pythonnet` or a `.NET` runtime:
+
+```bash
+pip install "git+https://github.com/cameronbracken/corehydro.git#subdirectory=corehydropy"
+pip install "git+https://github.com/cameronbracken/corehydro.git#subdirectory=pynumerics-corehydro"
+pip install "git+https://github.com/USACE-RMC/Stochastics.git"
+```
+
+From R, point `reticulate` at that environment to call `Stochastics` with zero `.NET` while
+preserving bit-identical seeded parity with `corehydror`; see the `corehydror` vignette
+`vignette("stochastics-without-dotnet", package = "corehydror")` and
+[`pynumerics-corehydro/README.md`](pynumerics-corehydro/README.md).
+
 ## Layout
 
 | Path | Purpose |
@@ -204,6 +223,7 @@ ch.univariate_analysis(peaks, "Normal", seed=42)["parameters"]  # same numbers
 | `fixtures/` | language-neutral oracle fixtures (JSON) validating both packages |
 | `corehydror/` | R package (cpp11) |
 | `corehydropy/` | Python package (scikit-build-core + pybind11) |
+| `pynumerics-corehydro/` | drop-in `pynumerics==2.3.0` shim backed by `corehydropy` (zero `.NET`) |
 | `tools/` | build and validation scripts |
 
 `corehydror` and `corehydropy` share the same code from `core/` and `fixtures/` using symlinks which are resolved at build time. See
