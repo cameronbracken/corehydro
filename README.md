@@ -16,20 +16,30 @@ frequency estimation, and a whole lot more.
 
 The motivation behind this porting effort is to increase awareness 
 and accessibility of these amazing software packages (see the [Why?](#why) section 
-for more info). Two libraries are in scope, and both are ported:
-- [Numerics](https://github.com/USACE-RMC/Numerics) (everything portable; file I/O and gauge
-  download are not)
-- [RMC-BestFit](https://github.com/USACE-RMC/RMC-BestFit) (the statistical engine; the desktop
-  application is not)
+for more info). Two libraries  are ported:
+- [Numerics](https://github.com/USACE-RMC/Numerics) (numerical library, no file I/O or  gauge data
+  download)
+- [RMC-BestFit](https://github.com/USACE-RMC/RMC-BestFit) (the statistical library only, not the desktop app)
 
 See the [porting status page](https://cameronbracken.github.io/corehydro/status.html)
 for the details of what is currently implemented in the core library and in the packages. 
+
+We also provide a compatability access to the Python library:
+- [Stochastics](https://github.com/USACE-RMC/Stochastics) 
+
+See the section below for details about what the compatability package  provides.  
 
 ## R and Python packages
 
 R (`corehydror`) and Python (`corehydropy`) packages are also available with bindings to call the 
 functions in the core library. Both packages call the same code, so a seeded run produces identical 
 results in each.
+
+An **experimental** companion Python package, [`pynumerics-corehydro/`](pynumerics-corehydro/),
+provides a drop-in `pynumerics==2.3.0` compatibility layer backed by `corehydropy` so downstream
+USACE-RMC Python tools like [Stochastics](https://github.com/USACE-RMC/Stochastics) can run without
+a `.NET` runtime (from Python, or from R via `reticulate`); see
+[Running `USACE-RMC/Stochastics` without `.NET`](#running-usace-rmcstochastics-without-net) below.
 
 The one condition on that is the callback surface, where the ported routine's input is a function 
 you write rather than data. The draws still come from the core generator, but your own R or Python 
@@ -198,11 +208,17 @@ ch.univariate_analysis(peaks, "Normal", seed=42)["parameters"]  # same numbers
 
 ## Running `USACE-RMC/Stochastics` without `.NET`
 
-The companion pure-Python package [`pynumerics-corehydro/`](pynumerics-corehydro/) provides a
-drop-in `pynumerics==2.3.0` compatibility layer backed 100% by `corehydropy`'s C++17 core,
-allowing downstream Python packages like
-[USACE-RMC/Stochastics](https://github.com/USACE-RMC/Stochastics) (`hydrostochastics`) to run
-without `pythonnet` or a `.NET` runtime:
+The USACE-RMC Python package [Stochastics](https://github.com/USACE-RMC/Stochastics) (distributed
+as `hydrostochastics`) is written in pure Python and calls `pynumerics` (`Numerics.dll` via
+`pythonnet` and `.NET`) for its underlying numerical functions. If `.NET` works on your system, we
+recommend using the official `pynumerics` package directly. When the `.NET` runtime requirement is
+difficult or impossible to satisfy, the **experimental** companion package
+[`pynumerics-corehydro/`](pynumerics-corehydro/) in this repository provides a drop-in
+`pynumerics==2.3.0` implementation backed 100% by `corehydropy`'s C++17 core (no `pythonnet` and no
+`.NET` runtime).
+
+Install `corehydropy` and `pynumerics-corehydro` **before** `hydrostochastics` so `pip` sees
+`pynumerics==2.3.0` already satisfied:
 
 ```bash
 pip install "git+https://github.com/cameronbracken/corehydro.git#subdirectory=corehydropy"
@@ -210,10 +226,23 @@ pip install "git+https://github.com/cameronbracken/corehydro.git#subdirectory=py
 pip install "git+https://github.com/USACE-RMC/Stochastics.git"
 ```
 
-From R, point `reticulate` at that environment to call `Stochastics` with zero `.NET` while
-preserving bit-identical seeded parity with `corehydror`; see the `corehydror` vignette
-`vignette("stochastics-without-dotnet", package = "corehydror")` and
-[`pynumerics-corehydro/README.md`](pynumerics-corehydro/README.md).
+Quick check in Python:
+
+```python
+import pynumerics
+from stochastics.frequency import curves
+
+print(pynumerics.get_runtime_info())  # {'backend': 'corehydropy', ...}
+fit = curves.fit_gev([0.5, 0.2, 0.1, 0.04, 0.02, 0.01], [3.2, 4.1, 4.9, 5.8, 6.6, 7.5])
+```
+
+From R, point `reticulate` at that Python environment to call `Stochastics` (and `pynumerics`)
+without `.NET` while keeping identical seeded results alongside native `corehydror` calls in the
+same session. See the `corehydror` vignette
+[`stochastics-without-dotnet`](https://cameronbracken.github.io/corehydro/r/articles/stochastics-without-dotnet.html)
+(`vignette("stochastics-without-dotnet", package = "corehydror")`) and
+[`pynumerics-corehydro/README.md`](pynumerics-corehydro/README.md) for details and known
+differences.
 
 ## Layout
 
@@ -243,6 +272,10 @@ Rscript -e 'testthat::test_local("corehydror")'
 # Python package
 pip install ./corehydropy
 pytest corehydropy/tests
+
+# pynumerics drop-in compatibility package (zero .NET, for USACE-RMC/Stochastics)
+pip install --no-deps ./pynumerics-corehydro
+pytest pynumerics-corehydro/tests
 ```
 
 ## Why?
