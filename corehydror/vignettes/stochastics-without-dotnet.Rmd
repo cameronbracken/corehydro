@@ -17,18 +17,20 @@ knitr::opts_chunk$set(
 ## Overview
 
 The USACE Risk Management Center's Python package
-[Stochastics](https://github.com/USACE-RMC/Stochastics) (`hydrostochastics`)
-implements stochastic storm transposition (SST), precipitation-frequency curve
-assembly, and regional frequency workflows in pure Python, delegating its
-underlying numerical primitives to `pynumerics` (`Numerics.dll` via `pythonnet`
-and a `.NET` runtime).
+[Stochastics](https://github.com/USACE-RMC/Stochastics) (distributed as `hydrostochastics`)
+implements stochastic storm transposition (SST), precipitation-frequency estimation, 
+and regional frequency workflows in pure Python. The package calls another RMC 
+python package, `pynumerics` for its underlying numerical functions, which  
+in turn calls `Numerics.dll` via `pythonnet` and a `.NET` runtime. 
+We recommend using that package directly if possible, but `.NET` runtime 
+requirement makes this difficult or impossible on your system then this vignette 
+describes an **experimental** approach to access the same functionality without `.NET`. 
 
-Because `corehydror` and `corehydropy` share the same C++17 port of
-`USACE-RMC/Numerics` — including its bit-exact Mersenne Twister generator — the
-companion `pynumerics-corehydro` package in this repository provides a drop-in
+The `corehydro` packages `corehydror` and `corehydropy` share the same C++17 port of
+`USACE-RMC/Numerics`, the companion `pynumerics-corehydro` package in this repository provides a drop-in
 `pynumerics==2.3.0` implementation backed 100% by `corehydropy`. That lets you
-call `Stochastics` (and `pynumerics`) from R through `reticulate` with **zero
-`.NET` dependency**, while getting **bit-identical** seeded results alongside
+call `Stochastics` (and `pynumerics`) from R through `reticulate` with no
+`.NET` dependency, while getting identical results and
 native `corehydror` calls in the same R session.
 
 ## Native `corehydror` primitives
@@ -66,7 +68,7 @@ spd_r <- make_symmetric_positive_definite(bad_cov)
 eigen(spd_r, symmetric = TRUE, only.values = TRUE)$values
 ```
 
-## Setting up a zero-`.NET` Python environment
+## Setting up the Python environment
 
 Create a virtual environment (or conda/pixi environment) and install
 `corehydropy` and `pynumerics-corehydro` **before** `hydrostochastics` so `pip`
@@ -114,10 +116,10 @@ expected <- curves$expected_curve(fit$distribution, aeps, equivalent_record_leng
 expected
 ```
 
-## Verifying bit-exact cross-language parity in the same R session
+## Verifying R and Python parity in the same R session
 
 Because both `corehydror` and Python's `pynumerics` (via `corehydropy`) call
-the same compiled C++17 core, seeded outputs match bit-for-bit (`max_diff == 0`):
+the same compiled C++17 core, outputs using the same random seed match exactly:
 
 ```{r reticulate-parity, eval = FALSE}
 py_dist <- import("pynumerics.distributions")
@@ -153,3 +155,7 @@ stopifnot(max(abs(cov_r - cov_py)) == 0)
 spd_py <- py_linalg$make_symmetric_positive_definite(bad_cov)
 stopifnot(max(abs(spd_r - spd_py)) == 0)
 ```
+
+We hope you enjoy using these amazing tools developed by USACE RMC! Please 
+post an issue on [Github](https://github.com/cameronbracken/corehydro) if you notice
+any problems. 
