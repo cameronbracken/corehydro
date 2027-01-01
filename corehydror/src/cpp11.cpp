@@ -299,6 +299,27 @@ extern "C" SEXP _corehydror_ch_cr_dependency_change_(SEXP comp_targets, SEXP com
     return cpp11::as_sexp(ch_cr_dependency_change_(cpp11::as_cpp<cpp11::decay_t<strings>>(comp_targets), cpp11::as_cpp<cpp11::decay_t<list>>(comp_params_list), cpp11::as_cpp<cpp11::decay_t<bool>>(minimum_of_rv), cpp11::as_cpp<cpp11::decay_t<std::string>>(dependency), cpp11::as_cpp<cpp11::decay_t<std::string>>(dependency2), cpp11::as_cpp<cpp11::decay_t<list>>(correlation), cpp11::as_cpp<cpp11::decay_t<double>>(x), cpp11::as_cpp<cpp11::decay_t<std::string>>(field), cpp11::as_cpp<cpp11::decay_t<int>>(i), cpp11::as_cpp<cpp11::decay_t<int>>(j)));
   END_CPP11
 }
+// dist.cpp
+doubles ch_poisson_gpd_to_gev_(double rate, double location, double scale, double shape);
+extern "C" SEXP _corehydror_ch_poisson_gpd_to_gev_(SEXP rate, SEXP location, SEXP scale, SEXP shape) {
+  BEGIN_CPP11
+    return cpp11::as_sexp(ch_poisson_gpd_to_gev_(cpp11::as_cpp<cpp11::decay_t<double>>(rate), cpp11::as_cpp<cpp11::decay_t<double>>(location), cpp11::as_cpp<cpp11::decay_t<double>>(scale), cpp11::as_cpp<cpp11::decay_t<double>>(shape)));
+  END_CPP11
+}
+// dist.cpp
+doubles ch_poisson_gev_to_gpd_(double rate, double location, double scale, double shape);
+extern "C" SEXP _corehydror_ch_poisson_gev_to_gpd_(SEXP rate, SEXP location, SEXP scale, SEXP shape) {
+  BEGIN_CPP11
+    return cpp11::as_sexp(ch_poisson_gev_to_gpd_(cpp11::as_cpp<cpp11::decay_t<double>>(rate), cpp11::as_cpp<cpp11::decay_t<double>>(location), cpp11::as_cpp<cpp11::decay_t<double>>(scale), cpp11::as_cpp<cpp11::decay_t<double>>(shape)));
+  END_CPP11
+}
+// dist.cpp
+list ch_uncertainty_curves_(std::string parent_spec, strings sampled_specs, doubles probs, double alpha, double min_prob, double max_prob, doubles weights);
+extern "C" SEXP _corehydror_ch_uncertainty_curves_(SEXP parent_spec, SEXP sampled_specs, SEXP probs, SEXP alpha, SEXP min_prob, SEXP max_prob, SEXP weights) {
+  BEGIN_CPP11
+    return cpp11::as_sexp(ch_uncertainty_curves_(cpp11::as_cpp<cpp11::decay_t<std::string>>(parent_spec), cpp11::as_cpp<cpp11::decay_t<strings>>(sampled_specs), cpp11::as_cpp<cpp11::decay_t<doubles>>(probs), cpp11::as_cpp<cpp11::decay_t<double>>(alpha), cpp11::as_cpp<cpp11::decay_t<double>>(min_prob), cpp11::as_cpp<cpp11::decay_t<double>>(max_prob), cpp11::as_cpp<cpp11::decay_t<doubles>>(weights)));
+  END_CPP11
+}
 // dist_spec.cpp
 list ch_dist_spec_run_(std::string spec_json, std::string method, std::string args_json);
 extern "C" SEXP _corehydror_ch_dist_spec_run_(SEXP spec_json, SEXP method, SEXP args_json) {
@@ -712,11 +733,14 @@ static const R_CallMethodDef CallEntries[] = {
     {"_corehydror_ch_optim_run_grad_",               (DL_FUNC) &_corehydror_ch_optim_run_grad_,                3},
     {"_corehydror_ch_plotting_positions_",           (DL_FUNC) &_corehydror_ch_plotting_positions_,            2},
     {"_corehydror_ch_plotting_positions_alpha_",     (DL_FUNC) &_corehydror_ch_plotting_positions_alpha_,      2},
+    {"_corehydror_ch_poisson_gev_to_gpd_",           (DL_FUNC) &_corehydror_ch_poisson_gev_to_gpd_,            4},
+    {"_corehydror_ch_poisson_gpd_to_gev_",           (DL_FUNC) &_corehydror_ch_poisson_gpd_to_gev_,            4},
     {"_corehydror_ch_rng_integers_",                 (DL_FUNC) &_corehydror_ch_rng_integers_,                  4},
     {"_corehydror_ch_rng_probe_",                    (DL_FUNC) &_corehydror_ch_rng_probe_,                     2},
     {"_corehydror_ch_rng_uniform_",                  (DL_FUNC) &_corehydror_ch_rng_uniform_,                   2},
     {"_corehydror_ch_threshold_diagnostics_",        (DL_FUNC) &_corehydror_ch_threshold_diagnostics_,         6},
     {"_corehydror_ch_toolbox_run_",                  (DL_FUNC) &_corehydror_ch_toolbox_run_,                   4},
+    {"_corehydror_ch_uncertainty_curves_",           (DL_FUNC) &_corehydror_ch_uncertainty_curves_,            7},
     {"_corehydror_ch_yeo_johnson_",                  (DL_FUNC) &_corehydror_ch_yeo_johnson_,                   2},
     {"_corehydror_ch_yeo_johnson_inverse_",          (DL_FUNC) &_corehydror_ch_yeo_johnson_inverse_,           2},
     {"_corehydror_ch_yeo_johnson_lambda_",           (DL_FUNC) &_corehydror_ch_yeo_johnson_lambda_,            1},

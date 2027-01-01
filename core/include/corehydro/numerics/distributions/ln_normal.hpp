@@ -14,9 +14,11 @@
 #include <vector>
 
 #include "corehydro/numerics/data/statistics.hpp"
+#include "corehydro/numerics/distributions/base/i_bootstrappable.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_linear_moment_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_standard_error.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/math/optimization/nelder_mead.hpp"
@@ -28,7 +30,9 @@ namespace corehydro::numerics::distributions {
 class LnNormal : public UnivariateDistributionBase,
                  public IEstimation,
                  public ILinearMomentEstimation,
-                 public IMaximumLikelihoodEstimation {
+                 public IMaximumLikelihoodEstimation,
+                 public IStandardError,
+                 public IBootstrappable {
    public:
     using UnivariateDistributionBase::pdf;
     using UnivariateDistributionBase::cdf;
@@ -185,6 +189,82 @@ class LnNormal : public UnivariateDistributionBase,
         c->physical_mean_ = physical_mean_;
         c->physical_standard_deviation_ = physical_standard_deviation_;
         return std::unique_ptr<LnNormal>(c);
+    }
+
+    // --- IBootstrappable (LnNormal.cs:293) ---
+    std::unique_ptr<UnivariateDistributionBase> bootstrap(
+        ParameterEstimationMethod estimation_method, int sample_size,
+        int seed = -1) const override {
+        auto new_distribution = clone();
+        auto sample = new_distribution->generate_random_values(sample_size, seed);
+        dynamic_cast<IEstimation*>(new_distribution.get())->estimate(sample, estimation_method);
+        if (!new_distribution->parameters_valid())
+            throw std::runtime_error("Bootstrapped distribution parameters are invalid.");
+        return new_distribution;
+    }
+
+    // --- IStandardError (LnNormal.cs:571-622) ---
+    math::linalg::Matrix2D parameter_covariance(
+        int sample_size, ParameterEstimationMethod estimation_method) const override {
+        distribution_numerics::validate_sample_size(sample_size);
+        if (estimation_method != ParameterEstimationMethod::MethodOfMoments &&
+            estimation_method != ParameterEstimationMethod::MaximumLikelihood)
+            throw std::logic_error(
+                "LnNormal::parameter_covariance is only implemented for method of moments and "
+                "maximum likelihood.");
+        if (!parameters_valid_)
+            throw std::out_of_range("LnNormal: invalid parameters");
+        const double m = mean();
+        const double sd = standard_deviation();
+        const double variance = sigma_ * sigma_;
+        const double excess = corehydro::numerics::expm1(variance);
+        const double sd_derivative = excess < 0.5
+                                         ? m * (sigma_ / std::sqrt(excess)) * (1.0 + 2.0 * excess)
+                                         : sd * sigma_ * (2.0 + 1.0 / excess);
+        const double se_mean = sigma_ / std::sqrt(static_cast<double>(sample_size));
+        const double se_sd = sigma_ / std::sqrt(2.0 * static_cast<double>(sample_size));
+        const double m0 = m * se_mean;
+        const double m1 = m * sigma_ * se_sd;
+        const double s0 = sd * se_mean;
+        const double s1 = sd_derivative * se_sd;
+        const double cov01 = m0 * s0 + m1 * s1;
+        return {{m0 * m0 + m1 * m1, cov01}, {cov01, s0 * s0 + s1 * s1}};
+    }
+
+    double quantile_variance(double probability, int sample_size,
+                             ParameterEstimationMethod estimation_method) const override {
+        distribution_numerics::validate_probability(probability);
+        distribution_numerics::validate_sample_size(sample_size);
+        if (estimation_method != ParameterEstimationMethod::MethodOfMoments &&
+            estimation_method != ParameterEstimationMethod::MaximumLikelihood)
+            throw std::logic_error(
+                "LnNormal::quantile_variance is only implemented for method of moments and "
+                "maximum likelihood.");
+        if (!parameters_valid_)
+            throw std::out_of_range("LnNormal: invalid parameters");
+        const double z = Normal::standard_z(probability);
+        const double log_se =
+            mu_ + sigma_ * z + std::log(sigma_) - 0.5 * std::log(static_cast<double>(sample_size));
+        return std::exp(2.0 * log_se + corehydro::numerics::log1p(0.5 * z * z));
+    }
+
+    std::vector<double> quantile_gradient(double probability) const override {
+        distribution_numerics::validate_probability(probability);
+        if (!parameters_valid_)
+            throw std::out_of_range("LnNormal: invalid parameters");
+        const double z = Normal::standard_z(probability);
+        const double variance = sigma_ * sigma_;
+        const double weight = -corehydro::numerics::expm1(-variance);
+        const double relative_quantile = std::exp(z * sigma_ - 0.5 * variance);
+        const double mean_derivative = relative_quantile * (1.0 + weight - z * weight / sigma_);
+        const double sd_derivative = relative_quantile * std::sqrt(weight) *
+                                     std::exp(-0.5 * variance) * (z / sigma_ - 1.0);
+        return {mean_derivative, sd_derivative};
+    }
+
+    math::linalg::Matrix2D quantile_jacobian(const std::vector<double>& probabilities,
+                                             double& determinant) const override {
+        return distribution_numerics::quantile_jacobian(*this, 2, probabilities, determinant);
     }
 
     // --- Estimation ---

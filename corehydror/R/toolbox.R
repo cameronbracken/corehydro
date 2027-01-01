@@ -171,13 +171,8 @@ percentile <- function(x, probs, sorted = FALSE, plotting_position = NULL, weigh
   if (!is.numeric(probs)) {
     stop("`probs` must be numeric", call. = FALSE)
   }
-  if (!is.null(weights)) {
-    if (!is.numeric(weights)) {
-      stop("`weights` must be numeric", call. = FALSE)
-    }
-    if (is.null(plotting_position)) {
-      stop("`weights` requires `plotting_position` to be specified", call. = FALSE)
-    }
+  if (!is.null(weights) && !is.numeric(weights)) {
+    stop("`weights` must be numeric", call. = FALSE)
   }
   if (!is.null(plotting_position)) {
     data <- if (is.null(weights)) list(x, probs) else list(x, probs, weights)
@@ -187,7 +182,61 @@ percentile <- function(x, probs, sorted = FALSE, plotting_position = NULL, weigh
     )
     return(toolbox_run("statistics", "plotting_position_percentile", data, opts)$values)
   }
-  toolbox_run("statistics", "percentile", list(x, probs), list(sorted = isTRUE(sorted)))$values
+  data <- if (is.null(weights)) list(x, probs) else list(x, probs, weights)
+  toolbox_run("statistics", "percentile", data, list(sorted = isTRUE(sorted)))$values
+}
+
+#' Weighted descriptive statistics
+#'
+#' Mirrors the C# `Statistics` weighted overloads: weighted arithmetic mean, variance,
+#' standard deviation, skewness, and excess kurtosis.
+#'
+#' @param x numeric vector of observations.
+#' @param weights numeric vector of non-negative weights (same length as `x`).
+#' @param weight_type `"frequency"` (default) or `"reliability"` (Kish effective sample size).
+#' @return a single numeric value.
+#' @name weighted_statistics
+#' @examples
+#' weighted_mean(c(1, 2, 3, 4, 5), c(1, 2, 3, 2, 1))
+#' weighted_sd(c(1, 2, 3, 4, 5), c(1, 2, 3, 2, 1), weight_type = "reliability")
+NULL
+
+#' @rdname weighted_statistics
+#' @export
+weighted_mean <- function(x, weights) {
+  toolbox_run("statistics", "weighted_mean", list(as.double(x), as.double(weights)))$values[[1]]
+}
+
+#' @rdname weighted_statistics
+#' @export
+weighted_variance <- function(x, weights, weight_type = c("frequency", "reliability")) {
+  weight_type <- match.arg(weight_type)
+  toolbox_run("statistics", "weighted_variance", list(as.double(x), as.double(weights)),
+              list(weight_type = weight_type))$values[[1]]
+}
+
+#' @rdname weighted_statistics
+#' @export
+weighted_sd <- function(x, weights, weight_type = c("frequency", "reliability")) {
+  weight_type <- match.arg(weight_type)
+  toolbox_run("statistics", "weighted_sd", list(as.double(x), as.double(weights)),
+              list(weight_type = weight_type))$values[[1]]
+}
+
+#' @rdname weighted_statistics
+#' @export
+weighted_skewness <- function(x, weights, weight_type = c("frequency", "reliability")) {
+  weight_type <- match.arg(weight_type)
+  toolbox_run("statistics", "weighted_skewness", list(as.double(x), as.double(weights)),
+              list(weight_type = weight_type))$values[[1]]
+}
+
+#' @rdname weighted_statistics
+#' @export
+weighted_kurtosis <- function(x, weights, weight_type = c("frequency", "reliability")) {
+  weight_type <- match.arg(weight_type)
+  toolbox_run("statistics", "weighted_kurtosis", list(as.double(x), as.double(weights)),
+              list(weight_type = weight_type))$values[[1]]
 }
 
 #' Wilson score confidence interval for a binomial proportion
@@ -815,6 +864,101 @@ sobol_sequence <- function(n, dimension = 1L, skip = 0L, seed = NULL) {
   matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE)
 }
 
+#' Matrix multiplication, regularization, and SVD
+#'
+#' Mirrors `Matrix.Multiply`, `MatrixRegularization.MakeSymmetricPositiveDefinite`,
+#' `MatrixRegularization.Regularize`, and `SingularValueDecomposition`.
+#'
+#' @param a,b numeric matrices (or numeric vector `b` for `svd_solve()`).
+#' @param eps eigenvalue floor fraction for `regularize_matrix()` (default `1e-6`).
+#' @param cap_mult eigenvalue median cap multiplier for `regularize_matrix()` (default `50`).
+#' @param threshold singular value zeroing threshold for `svd_decomposition()` / `svd_solve()`;
+#'   negative values (default `-1`) use the default roundoff threshold.
+#' @return `matrix_multiply()`, `make_symmetric_positive_definite()`, and `regularize_matrix()`
+#'   return numeric matrices; `svd_decomposition()` returns a list with `u`, `v`, `w`, `rank`,
+#'   `nullity`, `inverse_condition`, and `threshold`; `svd_solve()` returns a numeric vector or
+#'   matrix.
+#' @name linalg_extras
+#' @examples
+#' a <- matrix(c(3, 1, 1, 3), nrow = 2)
+#' svd_decomposition(a)
+#' make_symmetric_positive_definite(matrix(c(1, 1.1, 1.1, 1), nrow = 2))
+NULL
+
+#' @rdname linalg_extras
+#' @export
+matrix_multiply <- function(a, b) {
+  a <- as.matrix(a)
+  b <- as.matrix(b)
+  if (!is.numeric(a) || !is.numeric(b)) stop("`a` and `b` must be numeric matrices", call. = FALSE)
+  opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)),
+               b_rows = as.integer(nrow(b)), b_cols = as.integer(ncol(b)))
+  r <- toolbox_run("linalg", "multiply", list(as.double(t(a)), as.double(t(b))), opts)
+  matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE)
+}
+
+#' @rdname linalg_extras
+#' @export
+make_symmetric_positive_definite <- function(a) {
+  a <- as.matrix(a)
+  if (!is.numeric(a)) stop("`a` must be a numeric matrix", call. = FALSE)
+  opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)))
+  r <- toolbox_run("linalg", "make_symmetric_positive_definite", list(as.double(t(a))), opts)
+  matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE)
+}
+
+#' @rdname linalg_extras
+#' @export
+regularize_matrix <- function(a, eps = 1e-6, cap_mult = 50.0) {
+  a <- as.matrix(a)
+  if (!is.numeric(a)) stop("`a` must be a numeric matrix", call. = FALSE)
+  opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)),
+               eps = as.double(eps), cap_mult = as.double(cap_mult))
+  r <- toolbox_run("linalg", "regularize", list(as.double(t(a))), opts)
+  matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE)
+}
+
+#' @rdname linalg_extras
+#' @export
+svd_decomposition <- function(a, threshold = -1.0) {
+  a <- as.matrix(a)
+  if (!is.numeric(a)) stop("`a` must be a numeric matrix", call. = FALSE)
+  flat <- as.double(t(a))
+  opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)),
+               threshold = as.double(threshold))
+  ru <- toolbox_run("linalg", "svd_u", list(flat), opts)
+  rv <- toolbox_run("linalg", "svd_v", list(flat), opts)
+  rw <- toolbox_run("linalg", "svd_w", list(flat), opts)
+  rs <- toolbox_run("linalg", "svd_summary", list(flat), opts)
+  s <- stats::setNames(rs$values, rs$names)
+  list(
+    u = matrix(ru$values, nrow = ru$dims[[1]], ncol = ru$dims[[2]], byrow = TRUE),
+    v = matrix(rv$values, nrow = rv$dims[[1]], ncol = rv$dims[[2]], byrow = TRUE),
+    w = rw$values,
+    rank = as.integer(s[["rank"]]),
+    nullity = as.integer(s[["nullity"]]),
+    inverse_condition = s[["inverse_condition"]],
+    threshold = s[["threshold"]]
+  )
+}
+
+#' @rdname linalg_extras
+#' @export
+svd_solve <- function(a, b, threshold = -1.0) {
+  a <- as.matrix(a)
+  if (!is.numeric(a)) stop("`a` must be a numeric matrix", call. = FALSE)
+  flat_a <- as.double(t(a))
+  if (is.matrix(b)) {
+    opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)),
+                 b_cols = as.integer(ncol(b)), threshold = as.double(threshold))
+    r <- toolbox_run("linalg", "svd_solve_matrix", list(flat_a, as.double(t(b))), opts)
+    return(matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE))
+  }
+  opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)),
+               threshold = as.double(threshold))
+  toolbox_run("linalg", "svd_solve", list(flat_a, as.double(b)), opts)$values
+}
+
 #' Stratify an axis into equal-width bins
 #'
 #' Mirrors the C# `Stratify.XValues(StratificationOptions, isLogarithmic)`: splits
@@ -854,6 +998,85 @@ stratify <- function(lower, upper, bins, logarithmic = FALSE, probability = FALS
   opts <- list(lower = as.double(lower), upper = as.double(upper), bins = as.integer(bins),
                logarithmic = isTRUE(logarithmic), probability = isTRUE(probability))
   r <- toolbox_run("sampling", "stratify", list(), opts)
+  out <- as.data.frame(matrix(r$values, ncol = 4L, byrow = TRUE))
+  names(out) <- r$names
+  out
+}
+
+#' Seeded Mersenne Twister draws
+#'
+#' Draw uniform doubles or 31-bit non-negative integers from the ported C# `MersenneTwister`
+#' PRNG, bit-identical to `corehydropy::mersenne_twister()`.
+#'
+#' @param n non-negative integer number of draws.
+#' @param seed optional integer seed; `NULL` uses the default seed.
+#' @param kind `"double"` (uniform on `[0, 1)`, default) or `"int"`.
+#' @return a numeric (or integer) vector of length `n`.
+#' @examples
+#' mersenne_twister(5, seed = 12345)
+#' @export
+mersenne_twister <- function(n, seed = NULL, kind = c("double", "int")) {
+  kind <- match.arg(kind)
+  opts <- list(n = as.integer(n), kind = kind)
+  if (!is.null(seed)) opts$seed <- as.integer(seed)
+  vals <- toolbox_run("sampling", "mersenne_twister", list(), opts)$values
+  if (identical(kind, "int")) as.integer(vals) else vals
+}
+
+#' Stratify probabilities into importance-weighted bins
+#'
+#' Mirrors `Stratify.Probabilities` and `Stratify.ExceedanceProbabilities`.
+#'
+#' @param lower,upper probability bounds in `[0, 1]` with `lower < upper`.
+#' @param bins integer number of bins (> 1).
+#' @param importance importance distribution: `"uniform"` (default), `"normal"`, `"gumbel"`,
+#'   or `"log10_uniform"`.
+#' @param exhaustive logical; if `TRUE` (default), adjust the outer bin weights so weights sum to 1.
+#' @return a data frame with columns `lower`, `upper`, `midpoint`, `weight`.
+#' @name stratify_probabilities
+#' @examples
+#' stratify_probabilities(0.1, 0.9, bins = 4)
+#' stratify_exceedance_probabilities(0.001, 0.99, bins = 10, importance = "normal")
+NULL
+
+#' @rdname stratify_probabilities
+#' @export
+stratify_probabilities <- function(lower, upper, bins,
+                                   importance = c("uniform", "normal", "gumbel", "log10_uniform"),
+                                   exhaustive = TRUE) {
+  importance <- match.arg(importance)
+  if (!is.numeric(bins) || length(bins) != 1L || !is.finite(bins) || bins < 2) {
+    stop("`bins` must be a single integer greater than 1", call. = FALSE)
+  }
+  if (lower >= upper) {
+    stop(sprintf("`lower` must be less than `upper`; got lower = %s, upper = %s", lower, upper),
+         call. = FALSE)
+  }
+  opts <- list(lower = as.double(lower), upper = as.double(upper), bins = as.integer(bins),
+               probability = TRUE, importance = importance, exhaustive = isTRUE(exhaustive))
+  r <- toolbox_run("sampling", "stratify_probabilities", list(), opts)
+  out <- as.data.frame(matrix(r$values, ncol = 4L, byrow = TRUE))
+  names(out) <- r$names
+  out
+}
+
+#' @rdname stratify_probabilities
+#' @export
+stratify_exceedance_probabilities <- function(lower, upper, bins,
+                                              importance = c("uniform", "normal", "gumbel",
+                                                             "log10_uniform"),
+                                              exhaustive = TRUE) {
+  importance <- match.arg(importance)
+  if (!is.numeric(bins) || length(bins) != 1L || !is.finite(bins) || bins < 2) {
+    stop("`bins` must be a single integer greater than 1", call. = FALSE)
+  }
+  if (lower >= upper) {
+    stop(sprintf("`lower` must be less than `upper`; got lower = %s, upper = %s", lower, upper),
+         call. = FALSE)
+  }
+  opts <- list(lower = as.double(lower), upper = as.double(upper), bins = as.integer(bins),
+               probability = TRUE, importance = importance, exhaustive = isTRUE(exhaustive))
+  r <- toolbox_run("sampling", "stratify_exceedance_probabilities", list(), opts)
   out <- as.data.frame(matrix(r$values, ncol = 4L, byrow = TRUE))
   names(out) <- r$names
   out
@@ -1380,6 +1603,101 @@ transpose_multiply <- function(a, b = NULL) {
   matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE)
 }
 
+#' Matrix multiplication, regularization, and SVD
+#'
+#' Mirrors `Matrix.Multiply`, `MatrixRegularization.MakeSymmetricPositiveDefinite`,
+#' `MatrixRegularization.Regularize`, and `SingularValueDecomposition`.
+#'
+#' @param a,b numeric matrices (or numeric vector `b` for `svd_solve()`).
+#' @param eps eigenvalue floor fraction for `regularize_matrix()` (default `1e-6`).
+#' @param cap_mult eigenvalue median cap multiplier for `regularize_matrix()` (default `50`).
+#' @param threshold singular value zeroing threshold for `svd_decomposition()` / `svd_solve()`;
+#'   negative values (default `-1`) use the default roundoff threshold.
+#' @return `matrix_multiply()`, `make_symmetric_positive_definite()`, and `regularize_matrix()`
+#'   return numeric matrices; `svd_decomposition()` returns a list with `u`, `v`, `w`, `rank`,
+#'   `nullity`, `inverse_condition`, and `threshold`; `svd_solve()` returns a numeric vector or
+#'   matrix.
+#' @name linalg_extras
+#' @examples
+#' a <- matrix(c(3, 1, 1, 3), nrow = 2)
+#' svd_decomposition(a)
+#' make_symmetric_positive_definite(matrix(c(1, 1.1, 1.1, 1), nrow = 2))
+NULL
+
+#' @rdname linalg_extras
+#' @export
+matrix_multiply <- function(a, b) {
+  a <- as.matrix(a)
+  b <- as.matrix(b)
+  if (!is.numeric(a) || !is.numeric(b)) stop("`a` and `b` must be numeric matrices", call. = FALSE)
+  opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)),
+               b_rows = as.integer(nrow(b)), b_cols = as.integer(ncol(b)))
+  r <- toolbox_run("linalg", "multiply", list(as.double(t(a)), as.double(t(b))), opts)
+  matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE)
+}
+
+#' @rdname linalg_extras
+#' @export
+make_symmetric_positive_definite <- function(a) {
+  a <- as.matrix(a)
+  if (!is.numeric(a)) stop("`a` must be a numeric matrix", call. = FALSE)
+  opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)))
+  r <- toolbox_run("linalg", "make_symmetric_positive_definite", list(as.double(t(a))), opts)
+  matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE)
+}
+
+#' @rdname linalg_extras
+#' @export
+regularize_matrix <- function(a, eps = 1e-6, cap_mult = 50.0) {
+  a <- as.matrix(a)
+  if (!is.numeric(a)) stop("`a` must be a numeric matrix", call. = FALSE)
+  opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)),
+               eps = as.double(eps), cap_mult = as.double(cap_mult))
+  r <- toolbox_run("linalg", "regularize", list(as.double(t(a))), opts)
+  matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE)
+}
+
+#' @rdname linalg_extras
+#' @export
+svd_decomposition <- function(a, threshold = -1.0) {
+  a <- as.matrix(a)
+  if (!is.numeric(a)) stop("`a` must be a numeric matrix", call. = FALSE)
+  flat <- as.double(t(a))
+  opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)),
+               threshold = as.double(threshold))
+  ru <- toolbox_run("linalg", "svd_u", list(flat), opts)
+  rv <- toolbox_run("linalg", "svd_v", list(flat), opts)
+  rw <- toolbox_run("linalg", "svd_w", list(flat), opts)
+  rs <- toolbox_run("linalg", "svd_summary", list(flat), opts)
+  s <- stats::setNames(rs$values, rs$names)
+  list(
+    u = matrix(ru$values, nrow = ru$dims[[1]], ncol = ru$dims[[2]], byrow = TRUE),
+    v = matrix(rv$values, nrow = rv$dims[[1]], ncol = rv$dims[[2]], byrow = TRUE),
+    w = rw$values,
+    rank = as.integer(s[["rank"]]),
+    nullity = as.integer(s[["nullity"]]),
+    inverse_condition = s[["inverse_condition"]],
+    threshold = s[["threshold"]]
+  )
+}
+
+#' @rdname linalg_extras
+#' @export
+svd_solve <- function(a, b, threshold = -1.0) {
+  a <- as.matrix(a)
+  if (!is.numeric(a)) stop("`a` must be a numeric matrix", call. = FALSE)
+  flat_a <- as.double(t(a))
+  if (is.matrix(b)) {
+    opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)),
+                 b_cols = as.integer(ncol(b)), threshold = as.double(threshold))
+    r <- toolbox_run("linalg", "svd_solve_matrix", list(flat_a, as.double(t(b))), opts)
+    return(matrix(r$values, nrow = r$dims[[1]], ncol = r$dims[[2]], byrow = TRUE))
+  }
+  opts <- list(rows = as.integer(nrow(a)), cols = as.integer(ncol(a)),
+               threshold = as.double(threshold))
+  toolbox_run("linalg", "svd_solve", list(flat_a, as.double(b)), opts)$values
+}
+
 # The "special" toolbox group (P2 "math extras" Task 10): the ported Debye and Evaluate special
 # functions. Both verbs vectorize over `x`, returning one value per element -- there is no
 # matrix result here, so no flatten/reassemble step like `linalg`'s above.
@@ -1483,6 +1801,81 @@ beta_log <- function(a, b) {
   toolbox_run("special", "beta_log", list(as.double(a), as.double(b)))$values
 }
 
+#' Gamma and incomplete beta special functions
+#'
+#' Mirrors the C# `Gamma` and `Beta` special-function methods.
+#'
+#' @param x,a,b,y numeric vectors.
+#' @return a numeric vector.
+#' @name gamma_beta_special
+#' @examples
+#' gamma_func(5)
+#' log_gamma(5)
+#' beta_incomplete(2, 3, 0.5)
+NULL
+
+#' @rdname gamma_beta_special
+#' @export
+gamma_func <- function(x) {
+  toolbox_run("special", "gamma", list(as.double(x)))$values
+}
+
+#' @rdname gamma_beta_special
+#' @export
+log_gamma <- function(x) {
+  toolbox_run("special", "log_gamma", list(as.double(x)))$values
+}
+
+#' @rdname gamma_beta_special
+#' @export
+digamma <- function(x) {
+  toolbox_run("special", "digamma", list(as.double(x)))$values
+}
+
+#' @rdname gamma_beta_special
+#' @export
+trigamma <- function(x) {
+  toolbox_run("special", "trigamma", list(as.double(x)))$values
+}
+
+#' @rdname gamma_beta_special
+#' @export
+lower_incomplete_gamma <- function(a, x) {
+  toolbox_run("special", "lower_incomplete_gamma", list(as.double(a), as.double(x)))$values
+}
+
+#' @rdname gamma_beta_special
+#' @export
+upper_incomplete_gamma <- function(a, x) {
+  toolbox_run("special", "upper_incomplete_gamma", list(as.double(a), as.double(x)))$values
+}
+
+#' @rdname gamma_beta_special
+#' @export
+inverse_lower_incomplete_gamma <- function(a, y) {
+  toolbox_run("special", "inverse_lower_incomplete_gamma", list(as.double(a), as.double(y)))$values
+}
+
+#' @rdname gamma_beta_special
+#' @export
+inverse_upper_incomplete_gamma <- function(a, y) {
+  toolbox_run("special", "inverse_upper_incomplete_gamma", list(as.double(a), as.double(y)))$values
+}
+
+#' @rdname gamma_beta_special
+#' @export
+beta_incomplete <- function(a, b, x) {
+  toolbox_run("special", "beta_incomplete",
+              list(as.double(a), as.double(b), as.double(x)))$values
+}
+
+#' @rdname gamma_beta_special
+#' @export
+beta_incomplete_inverse <- function(a, b, y) {
+  toolbox_run("special", "beta_incomplete_inverse",
+              list(as.double(a), as.double(b), as.double(y)))$values
+}
+
 #' Evaluate a Chebyshev series
 #'
 #' Mirrors the C# `Evaluate.Chebyshev` (Clenshaw's recurrence), vectorized over `x`.
@@ -1535,6 +1928,14 @@ compensated_sum <- function(x, kahan = FALSE) {
   if (!is.numeric(x)) stop("`x` must be numeric", call. = FALSE)
   toolbox_run("special", "compensated_sum", list(as.double(x)),
               list(kahan = isTRUE(kahan)))$values[[1]]
+}
+
+#' @rdname numerical_primitives
+#' @export
+compensated_cumulative_sum <- function(x, kahan = FALSE) {
+  if (!is.numeric(x)) stop("`x` must be numeric", call. = FALSE)
+  toolbox_run("special", "compensated_cumulative_sum", list(as.double(x)),
+              list(kahan = isTRUE(kahan)))$values
 }
 
 #' @rdname numerical_primitives

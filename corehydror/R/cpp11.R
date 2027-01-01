@@ -168,6 +168,18 @@ ch_cr_dependency_change_ <- function(comp_targets, comp_params_list, minimum_of_
   .Call(`_corehydror_ch_cr_dependency_change_`, comp_targets, comp_params_list, minimum_of_rv, dependency, dependency2, correlation, x, field, i, j)
 }
 
+ch_poisson_gpd_to_gev_ <- function(rate, location, scale, shape) {
+  .Call(`_corehydror_ch_poisson_gpd_to_gev_`, rate, location, scale, shape)
+}
+
+ch_poisson_gev_to_gpd_ <- function(rate, location, scale, shape) {
+  .Call(`_corehydror_ch_poisson_gev_to_gpd_`, rate, location, scale, shape)
+}
+
+ch_uncertainty_curves_ <- function(parent_spec, sampled_specs, probs, alpha, min_prob, max_prob, weights) {
+  .Call(`_corehydror_ch_uncertainty_curves_`, parent_spec, sampled_specs, probs, alpha, min_prob, max_prob, weights)
+}
+
 ch_dist_spec_run_ <- function(spec_json, method, args_json) {
   .Call(`_corehydror_ch_dist_spec_run_`, spec_json, method, args_json)
 }

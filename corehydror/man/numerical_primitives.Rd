@@ -3,6 +3,7 @@
 \name{numerical_primitives}
 \alias{numerical_primitives}
 \alias{compensated_sum}
+\alias{compensated_cumulative_sum}
 \alias{log_sum_exp}
 \alias{hypot_vec}
 \alias{log1p_accurate}
@@ -10,6 +11,8 @@
 \title{Numerically stable summation and transcendental primitives}
 \usage{
 compensated_sum(x, kahan = FALSE)
+
+compensated_cumulative_sum(x, kahan = FALSE)
 
 log_sum_exp(x, axis = NULL)
 

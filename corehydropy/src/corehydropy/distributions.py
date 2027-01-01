@@ -30,6 +30,9 @@ __all__ = [
     "dist_competing_risks",
     "dist_empirical",
     "dist_kde",
+    "gev_from_poisson_gpd",
+    "gpd_from_poisson_gev",
+    "uncertainty_curves",
 ]
 
 # The five composite families: no flat parameter vector, built by their own constructor instead
@@ -352,6 +355,29 @@ class Distribution:
             return float(res["values"][0])
         return _core.dist_log_likelihood(self._family, self._params, _as_list(data))
 
+    def parameter_covariance(self, sample_size: int, method: str = "mle") -> np.ndarray:
+        """Asymptotic parameter covariance matrix (for families implementing ``IStandardError``)."""
+        res = _core.dist_spec_run(
+            self.to_json(), "parameter_covariance", dumps_spec([int(sample_size), str(method)])
+        )
+        vals = np.asarray(res["values"], dtype=float)
+        p = int(round(math.sqrt(vals.size)))
+        return vals.reshape(p, p)
+
+    def quantile_variance(self, p: float, sample_size: int, method: str = "mle") -> float:
+        """Asymptotic quantile variance (for families implementing ``IStandardError``)."""
+        res = _core.dist_spec_run(
+            self.to_json(),
+            "quantile_variance",
+            dumps_spec([float(p), int(sample_size), str(method)]),
+        )
+        return float(res["values"][0])
+
+    def quantile_gradient(self, p: float) -> np.ndarray:
+        """Gradient of the quantile function with respect to parameters."""
+        res = _core.dist_spec_run(self.to_json(), "quantile_gradient", dumps_spec([float(p)]))
+        return np.asarray(res["values"], dtype=float)
+
     # -- estimation -----------------------------------------------------------------------
 
     @classmethod
@@ -666,7 +692,8 @@ def dist_competing_risks(
 
 
 def dist_empirical(x, p, p_transform: str = "NormalZ", p_descending: bool = False,
-                   extrapolation: str = "none") -> Distribution:
+                   extrapolation: str = "none", strict_x: bool = False,
+                   strict_p: bool = True) -> Distribution:
     """Empirical distribution.
 
     A distribution defined by paired value/probability points, interpolated between. Mirrors
@@ -711,6 +738,8 @@ def dist_empirical(x, p, p_transform: str = "NormalZ", p_descending: bool = Fals
         "family": "Empirical", "x": x_v, "p": p_v,
         "p_transform": p_transform, "p_descending": bool(p_descending),
         "extrapolation": extrapolation,
+        "strict_x": bool(strict_x),
+        "strict_p": bool(strict_p),
     }
     return Distribution._from_spec("Empirical", spec)
 
@@ -758,3 +787,57 @@ def dist_kde(data, kernel: str = "Gaussian", bandwidth: float | None = None, bou
     if bandwidth is not None:
         spec["bandwidth"] = float(bandwidth)
     return Distribution._from_spec("KernelDensity", spec)
+
+
+def gev_from_poisson_gpd(rate: float, location: float, scale: float, shape: float) -> Distribution:
+    """Create the annual-maximum GEV distribution implied by a Poisson-GPD POT model.
+
+    Mirrors ``GeneralizedExtremeValue.FromPoissonGeneralizedPareto``.
+    """
+    params = _core.poisson_gpd_to_gev(float(rate), float(location), float(scale), float(shape))
+    return Distribution("GeneralizedExtremeValue", params)
+
+
+def gpd_from_poisson_gev(rate: float, location: float, scale: float, shape: float) -> Distribution:
+    """Create the threshold-exceedance GPD distribution implied by a Poisson-GEV annual model.
+
+    Mirrors ``GeneralizedPareto.FromPoissonGeneralizedExtremeValue``.
+    """
+    params = _core.poisson_gev_to_gpd(float(rate), float(location), float(scale), float(shape))
+    return Distribution("GeneralizedPareto", params)
+
+
+def uncertainty_curves(
+    parent: Distribution,
+    sampled,
+    probs,
+    alpha: float = 0.1,
+    min_prob: float = 0.001,
+    max_prob: float = 1.0 - 1e-9,
+    weights=None,
+) -> dict:
+    """Compute mode, mean (predictive), and confidence-interval curves for an ensemble.
+
+    Mirrors ``UncertaintyAnalysisResults`` (including weighted ``ProcessMeanCurve``).
+    """
+    parent_h = _core.DistributionHandle.from_spec(parent.to_json())
+    sampled_h = [
+        None if d is None else _core.DistributionHandle.from_spec(d.to_json()) for d in sampled
+    ]
+    p_list = _as_list(probs)
+    res = _core.UncertaintyAnalysisResultsHandle()
+    res.process_mode_curve(parent_h, p_list)
+    res.process_confidence_intervals(sampled_h, p_list, float(alpha))
+    if weights is not None:
+        res.process_mean_curve_weighted(
+            sampled_h, p_list, _as_list(weights), float(min_prob), float(max_prob)
+        )
+    else:
+        res.process_mean_curve(sampled_h, p_list, float(min_prob), float(max_prob))
+    ci = np.asarray(res.confidence_intervals, dtype=float)
+    return {
+        "mode_curve": np.asarray(res.mode_curve, dtype=float),
+        "mean_curve": np.asarray(res.mean_curve, dtype=float),
+        "lower": ci[:, 0],
+        "upper": ci[:, 1],
+    }

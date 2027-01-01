@@ -15,9 +15,11 @@
 #include <vector>
 
 #include "corehydro/numerics/data/statistics.hpp"
+#include "corehydro/numerics/distributions/base/i_bootstrappable.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_linear_moment_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_standard_error.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/math/optimization/nelder_mead.hpp"
@@ -28,7 +30,9 @@ namespace corehydro::numerics::distributions {
 class Gumbel : public UnivariateDistributionBase,
                public IEstimation,
                public ILinearMomentEstimation,
-               public IMaximumLikelihoodEstimation {
+               public IMaximumLikelihoodEstimation,
+               public IStandardError,
+               public IBootstrappable {
    public:
     using UnivariateDistributionBase::pdf;
     using UnivariateDistributionBase::cdf;
@@ -121,6 +125,56 @@ class Gumbel : public UnivariateDistributionBase,
 
     std::unique_ptr<UnivariateDistributionBase> clone() const override {
         return std::make_unique<Gumbel>(xi_, alpha_);
+    }
+
+    // --- IBootstrappable (Gumbel.cs:214) ---
+    std::unique_ptr<UnivariateDistributionBase> bootstrap(
+        ParameterEstimationMethod estimation_method, int sample_size,
+        int seed = -1) const override {
+        auto new_distribution = std::make_unique<Gumbel>(xi_, alpha_);
+        auto sample = new_distribution->generate_random_values(sample_size, seed);
+        new_distribution->estimate(sample, estimation_method);
+        if (!new_distribution->parameters_valid())
+            throw std::runtime_error("Bootstrapped distribution parameters are invalid.");
+        return new_distribution;
+    }
+
+    // --- IStandardError (Gumbel.cs:550-602) ---
+    math::linalg::Matrix2D parameter_covariance(
+        int sample_size, ParameterEstimationMethod estimation_method) const override {
+        distribution_numerics::validate_sample_size(sample_size);
+        if (estimation_method != ParameterEstimationMethod::MaximumLikelihood)
+            throw std::logic_error(
+                "Gumbel::parameter_covariance is only implemented for maximum likelihood.");
+        if (!parameters_valid_)
+            throw std::out_of_range("Gumbel: invalid parameters");
+        const double a = alpha_ / std::sqrt(static_cast<double>(sample_size));
+        const double a2 = a * a;
+        const double cov01 = 0.257 * a2;
+        return {{1.1087 * a2, cov01}, {cov01, 0.6079 * a2}};
+    }
+
+    double quantile_variance(double probability, int sample_size,
+                             ParameterEstimationMethod estimation_method) const override {
+        distribution_numerics::validate_probability(probability);
+        if (!parameters_valid_)
+            throw std::out_of_range("Gumbel: invalid parameters");
+        Gumbel unit(0.0, 1.0);
+        return distribution_numerics::scaled_quantile_variance(
+            unit.parameter_covariance(sample_size, estimation_method),
+            unit.quantile_gradient(probability), alpha_);
+    }
+
+    std::vector<double> quantile_gradient(double probability) const override {
+        distribution_numerics::validate_probability(probability);
+        if (!parameters_valid_)
+            throw std::out_of_range("Gumbel: invalid parameters");
+        return {1.0, -std::log(-std::log(probability))};
+    }
+
+    math::linalg::Matrix2D quantile_jacobian(const std::vector<double>& probabilities,
+                                             double& determinant) const override {
+        return distribution_numerics::quantile_jacobian(*this, 2, probabilities, determinant);
     }
 
     // --- Estimation ---

@@ -22,6 +22,11 @@ __all__ = [
     "l_moments",
     "ranks",
     "percentile",
+    "weighted_mean",
+    "weighted_variance",
+    "weighted_sd",
+    "weighted_skewness",
+    "weighted_kurtosis",
     "wilson_score_interval",
     "effective_sample_size",
     "weighted_plotting_positions",
@@ -46,7 +51,10 @@ __all__ = [
     "LinearRegressionResult",
     "linear_regression",
     "sobol_sequence",
+    "mersenne_twister",
     "stratify",
+    "stratify_probabilities",
+    "stratify_exceedance_probabilities",
     "joint_probability",
     "union_single_factor",
     "single_factor_conditional_probabilities",
@@ -65,13 +73,29 @@ __all__ = [
     "eigen_symmetric",
     "try_cholesky",
     "transpose_multiply",
+    "matrix_multiply",
+    "make_symmetric_positive_definite",
+    "regularize_matrix",
+    "svd_decomposition",
+    "svd_solve",
     "debye",
     "polynomial_eval",
     "bessel_i0e",
     "bessel_i1e",
     "beta_log",
+    "beta_incomplete",
+    "beta_incomplete_inverse",
+    "gamma_func",
+    "log_gamma",
+    "digamma",
+    "trigamma",
+    "lower_incomplete_gamma",
+    "upper_incomplete_gamma",
+    "inverse_lower_incomplete_gamma",
+    "inverse_upper_incomplete_gamma",
     "chebyshev_eval",
     "compensated_sum",
+    "compensated_cumulative_sum",
     "log_sum_exp",
     "hypot_vec",
     "log1p_accurate",
@@ -372,9 +396,10 @@ def percentile(
         raise ValueError("`probs` must be numeric")
     pa = probs_raw.astype(float).ravel()
     if plotting_position is None:
+        data = [xa, pa]
         if weights is not None:
-            raise ValueError("`weights` requires `plotting_position`")
-        r = _toolbox_run("statistics", "percentile", [xa, pa], {"sorted": bool(sorted)})
+            data.append(np.asarray(weights, dtype=float).ravel())
+        r = _toolbox_run("statistics", "percentile", data, {"sorted": bool(sorted)})
         return np.asarray(r["values"], dtype=float)
     data = [xa, pa]
     if weights is not None:
@@ -386,6 +411,57 @@ def percentile(
         {"plotting_position": str(plotting_position), "sorted": bool(sorted)},
     )
     return np.asarray(r["values"], dtype=float)
+
+
+def weighted_mean(x, weights) -> float:
+    """Weighted arithmetic mean, mirroring ``Statistics.Mean(x, weights)``."""
+    xa = np.asarray(x, dtype=float).ravel()
+    wa = np.asarray(weights, dtype=float).ravel()
+    return float(_toolbox_run("statistics", "weighted_mean", [xa, wa])["values"][0])
+
+
+def weighted_variance(x, weights, weight_type: str = "frequency") -> float:
+    """Weighted sample variance, mirroring ``Statistics.Variance(x, weights, weightType)``."""
+    xa = np.asarray(x, dtype=float).ravel()
+    wa = np.asarray(weights, dtype=float).ravel()
+    return float(
+        _toolbox_run("statistics", "weighted_variance", [xa, wa], {"weight_type": str(weight_type)})[
+            "values"
+        ][0]
+    )
+
+
+def weighted_sd(x, weights, weight_type: str = "frequency") -> float:
+    """Weighted sample standard deviation, mirroring ``Statistics.StandardDeviation(x, weights)``."""
+    xa = np.asarray(x, dtype=float).ravel()
+    wa = np.asarray(weights, dtype=float).ravel()
+    return float(
+        _toolbox_run("statistics", "weighted_sd", [xa, wa], {"weight_type": str(weight_type)})[
+            "values"
+        ][0]
+    )
+
+
+def weighted_skewness(x, weights, weight_type: str = "frequency") -> float:
+    """Weighted sample skewness, mirroring ``Statistics.Skewness(x, weights, weightType)``."""
+    xa = np.asarray(x, dtype=float).ravel()
+    wa = np.asarray(weights, dtype=float).ravel()
+    return float(
+        _toolbox_run("statistics", "weighted_skewness", [xa, wa], {"weight_type": str(weight_type)})[
+            "values"
+        ][0]
+    )
+
+
+def weighted_kurtosis(x, weights, weight_type: str = "frequency") -> float:
+    """Weighted excess kurtosis, mirroring ``Statistics.Kurtosis(x, weights, weightType)``."""
+    xa = np.asarray(x, dtype=float).ravel()
+    wa = np.asarray(weights, dtype=float).ravel()
+    return float(
+        _toolbox_run("statistics", "weighted_kurtosis", [xa, wa], {"weight_type": str(weight_type)})[
+            "values"
+        ][0]
+    )
 
 
 def wilson_score_interval(
@@ -1393,6 +1469,81 @@ def stratify(lower: float, upper: float, bins: int, logarithmic: bool = False,
     return {name: rows[:, i] for i, name in enumerate(r["names"])}
 
 
+def mersenne_twister(n: int, seed: int | None = None, kind: str = "double") -> np.ndarray:
+    """Draw ``n`` values from the ported C# ``MersenneTwister`` PRNG.
+
+    Parameters
+    ----------
+    n : int
+        Number of draws (non-negative).
+    seed : int, optional
+        Integer seed; ``None`` uses the default seed.
+    kind : {"double", "int"}, default "double"
+        Draw uniform doubles in ``[0, 1)`` or 31-bit non-negative integers.
+    """
+    options: dict = {"n": int(n), "kind": str(kind)}
+    if seed is not None:
+        options["seed"] = int(seed)
+    r = _toolbox_run("sampling", "mersenne_twister", [], options)
+    return np.asarray(r["values"], dtype=np.int64 if kind == "int" else float)
+
+
+def stratify_probabilities(
+    lower: float,
+    upper: float,
+    bins: int,
+    importance: str = "uniform",
+    exhaustive: bool = True,
+) -> dict:
+    """Stratify non-exceedance probabilities into importance-weighted bins.
+
+    Mirrors ``Stratify.Probabilities(StratificationOptions, ImportanceDistribution, isExhaustive)``.
+    """
+    if bins < 2:
+        raise ValueError("`bins` must be an integer greater than 1")
+    if lower >= upper:
+        raise ValueError(f"`lower` must be less than `upper`; got lower={lower}, upper={upper}")
+    options = {
+        "lower": float(lower),
+        "upper": float(upper),
+        "bins": int(bins),
+        "probability": True,
+        "importance": str(importance),
+        "exhaustive": bool(exhaustive),
+    }
+    r = _toolbox_run("sampling", "stratify_probabilities", [], options)
+    rows = np.asarray(r["values"], dtype=float).reshape(-1, 4)
+    return {name: rows[:, i] for i, name in enumerate(r["names"])}
+
+
+def stratify_exceedance_probabilities(
+    lower: float,
+    upper: float,
+    bins: int,
+    importance: str = "uniform",
+    exhaustive: bool = True,
+) -> dict:
+    """Stratify exceedance probabilities into importance-weighted bins.
+
+    Mirrors ``Stratify.ExceedanceProbabilities``.
+    """
+    if bins < 2:
+        raise ValueError("`bins` must be an integer greater than 1")
+    if lower >= upper:
+        raise ValueError(f"`lower` must be less than `upper`; got lower={lower}, upper={upper}")
+    options = {
+        "lower": float(lower),
+        "upper": float(upper),
+        "bins": int(bins),
+        "probability": True,
+        "importance": str(importance),
+        "exhaustive": bool(exhaustive),
+    }
+    r = _toolbox_run("sampling", "stratify_exceedance_probabilities", [], options)
+    rows = np.asarray(r["values"], dtype=float).reshape(-1, 4)
+    return {name: rows[:, i] for i, name in enumerate(r["names"])}
+
+
 def joint_probability(p, dependency: str = "independent", indicators=None, correlation=None) -> float:
     """Joint probability of multiple events.
 
@@ -2076,6 +2227,125 @@ def transpose_multiply(a, b=None) -> np.ndarray:
     return np.asarray(r["values"], dtype=float).reshape(int(r["dims"][0]), int(r["dims"][1]))
 
 
+def matrix_multiply(a, b) -> np.ndarray:
+    """Matrix product ``A @ B`` using the ported ``Matrix.Multiply``."""
+    aa = np.asarray(a, dtype=float)
+    ba = np.asarray(b, dtype=float)
+    if aa.ndim != 2 or ba.ndim != 2:
+        raise ValueError("`a` and `b` must be 2D arrays")
+    options = {
+        "rows": int(aa.shape[0]),
+        "cols": int(aa.shape[1]),
+        "b_rows": int(ba.shape[0]),
+        "b_cols": int(ba.shape[1]),
+    }
+    r = _toolbox_run(
+        "linalg",
+        "multiply",
+        [
+            np.ascontiguousarray(aa, dtype=float).ravel(order="C"),
+            np.ascontiguousarray(ba, dtype=float).ravel(order="C"),
+        ],
+        options,
+    )
+    return np.asarray(r["values"], dtype=float).reshape(int(r["dims"][0]), int(r["dims"][1]))
+
+
+def make_symmetric_positive_definite(a) -> np.ndarray:
+    """Symmetrize and ridge-regularize a square matrix until Cholesky-factorizable.
+
+    Mirrors ``MatrixRegularization.MakeSymmetricPositiveDefinite``.
+    """
+    aa = np.asarray(a, dtype=float)
+    if aa.ndim != 2:
+        raise ValueError("`a` must be a 2D array")
+    options = {"rows": int(aa.shape[0]), "cols": int(aa.shape[1])}
+    r = _toolbox_run(
+        "linalg",
+        "make_symmetric_positive_definite",
+        [np.ascontiguousarray(aa, dtype=float).ravel(order="C")],
+        options,
+    )
+    return np.asarray(r["values"], dtype=float).reshape(int(r["dims"][0]), int(r["dims"][1]))
+
+
+def regularize_matrix(a, eps: float = 1e-6, cap_mult: float = 50.0) -> np.ndarray:
+    """Eigenvalue-regularize a symmetric matrix.
+
+    Mirrors ``MatrixRegularization.Regularize``.
+    """
+    aa = np.asarray(a, dtype=float)
+    if aa.ndim != 2:
+        raise ValueError("`a` must be a 2D array")
+    options = {
+        "rows": int(aa.shape[0]),
+        "cols": int(aa.shape[1]),
+        "eps": float(eps),
+        "cap_mult": float(cap_mult),
+    }
+    r = _toolbox_run(
+        "linalg",
+        "regularize",
+        [np.ascontiguousarray(aa, dtype=float).ravel(order="C")],
+        options,
+    )
+    return np.asarray(r["values"], dtype=float).reshape(int(r["dims"][0]), int(r["dims"][1]))
+
+
+def svd_decomposition(a, threshold: float = -1.0) -> dict:
+    """Singular value decomposition ``A = U @ diag(w) @ V.T``.
+
+    Mirrors ``SingularValueDecomposition``.
+    """
+    aa = np.asarray(a, dtype=float)
+    if aa.ndim != 2:
+        raise ValueError("`a` must be a 2D array")
+    flat = np.ascontiguousarray(aa, dtype=float).ravel(order="C")
+    opts = {"rows": int(aa.shape[0]), "cols": int(aa.shape[1]), "threshold": float(threshold)}
+    ru = _toolbox_run("linalg", "svd_u", [flat], opts)
+    rv = _toolbox_run("linalg", "svd_v", [flat], opts)
+    rw = _toolbox_run("linalg", "svd_w", [flat], opts)
+    rs = _toolbox_run("linalg", "svd_summary", [flat], opts)
+    summary = dict(zip(rs["names"], rs["values"]))
+    return {
+        "u": np.asarray(ru["values"], dtype=float).reshape(int(ru["dims"][0]), int(ru["dims"][1])),
+        "v": np.asarray(rv["values"], dtype=float).reshape(int(rv["dims"][0]), int(rv["dims"][1])),
+        "w": np.asarray(rw["values"], dtype=float),
+        "rank": int(summary["rank"]),
+        "nullity": int(summary["nullity"]),
+        "inverse_condition": float(summary["inverse_condition"]),
+        "threshold": float(summary["threshold"]),
+    }
+
+
+def svd_solve(a, b, threshold: float = -1.0) -> np.ndarray:
+    """Solve ``A x = b`` via SVD pseudoinverse, mirroring ``SingularValueDecomposition.Solve``."""
+    aa = np.asarray(a, dtype=float)
+    if aa.ndim != 2:
+        raise ValueError("`a` must be a 2D array")
+    ba = np.asarray(b, dtype=float)
+    flat_a = np.ascontiguousarray(aa, dtype=float).ravel(order="C")
+    if ba.ndim == 1:
+        opts = {"rows": int(aa.shape[0]), "cols": int(aa.shape[1]), "threshold": float(threshold)}
+        r = _toolbox_run("linalg", "svd_solve", [flat_a, ba], opts)
+        return np.asarray(r["values"], dtype=float)
+    if ba.ndim == 2:
+        opts = {
+            "rows": int(aa.shape[0]),
+            "cols": int(aa.shape[1]),
+            "b_cols": int(ba.shape[1]),
+            "threshold": float(threshold),
+        }
+        r = _toolbox_run(
+            "linalg",
+            "svd_solve_matrix",
+            [flat_a, np.ascontiguousarray(ba, dtype=float).ravel(order="C")],
+            opts,
+        )
+        return np.asarray(r["values"], dtype=float).reshape(int(r["dims"][0]), int(r["dims"][1]))
+    raise ValueError("`b` must be a 1D or 2D array")
+
+
 # The "special" toolbox group (P2 "math extras" Task 10): the ported Debye and Evaluate special
 # functions. Both verbs vectorize over ``x``, returning one value per element -- there is no
 # matrix result here, so no flatten/reshape step like ``linalg``'s above.
@@ -2213,6 +2483,106 @@ def beta_log(a, b) -> np.ndarray:
     )
 
 
+def beta_incomplete(a, b, x) -> np.ndarray:
+    """Regularized incomplete beta function :math:`I_x(a, b)`, mirroring ``Beta.Incomplete``."""
+    aa, ba, xa = np.broadcast_arrays(
+        np.atleast_1d(np.asarray(a, dtype=float)),
+        np.atleast_1d(np.asarray(b, dtype=float)),
+        np.atleast_1d(np.asarray(x, dtype=float)),
+    )
+    return np.asarray(
+        _toolbox_run("special", "beta_incomplete", [aa.ravel(), ba.ravel(), xa.ravel()])["values"],
+        dtype=float,
+    )
+
+
+def beta_incomplete_inverse(a, b, y) -> np.ndarray:
+    """Inverse regularized incomplete beta function, mirroring ``Beta.IncompleteInverse``."""
+    aa, ba, ya = np.broadcast_arrays(
+        np.atleast_1d(np.asarray(a, dtype=float)),
+        np.atleast_1d(np.asarray(b, dtype=float)),
+        np.atleast_1d(np.asarray(y, dtype=float)),
+    )
+    return np.asarray(
+        _toolbox_run("special", "beta_incomplete_inverse", [aa.ravel(), ba.ravel(), ya.ravel()])[
+            "values"
+        ],
+        dtype=float,
+    )
+
+
+def gamma_func(x) -> np.ndarray:
+    """Gamma function :math:`\\Gamma(x)`, mirroring ``Gamma.Function``."""
+    xa = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
+    return np.asarray(_toolbox_run("special", "gamma", [xa])["values"], dtype=float)
+
+
+def log_gamma(x) -> np.ndarray:
+    """Natural logarithm of the Gamma function :math:`\\ln|\\Gamma(x)|`, mirroring ``Gamma.LogGamma``."""
+    xa = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
+    return np.asarray(_toolbox_run("special", "log_gamma", [xa])["values"], dtype=float)
+
+
+def digamma(x) -> np.ndarray:
+    """Digamma function :math:`\\psi(x)`, mirroring ``Gamma.Digamma``."""
+    xa = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
+    return np.asarray(_toolbox_run("special", "digamma", [xa])["values"], dtype=float)
+
+
+def trigamma(x) -> np.ndarray:
+    """Trigamma function :math:`\\psi_1(x)`, mirroring ``Gamma.Trigamma``."""
+    xa = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
+    return np.asarray(_toolbox_run("special", "trigamma", [xa])["values"], dtype=float)
+
+
+def lower_incomplete_gamma(a, x) -> np.ndarray:
+    """Regularized lower incomplete gamma :math:`P(a, x)`, mirroring ``Gamma.LowerIncomplete``."""
+    aa, xa = np.broadcast_arrays(
+        np.atleast_1d(np.asarray(a, dtype=float)), np.atleast_1d(np.asarray(x, dtype=float))
+    )
+    return np.asarray(
+        _toolbox_run("special", "lower_incomplete_gamma", [aa.ravel(), xa.ravel()])["values"],
+        dtype=float,
+    )
+
+
+def upper_incomplete_gamma(a, x) -> np.ndarray:
+    """Regularized upper incomplete gamma :math:`Q(a, x)`, mirroring ``Gamma.UpperIncomplete``."""
+    aa, xa = np.broadcast_arrays(
+        np.atleast_1d(np.asarray(a, dtype=float)), np.atleast_1d(np.asarray(x, dtype=float))
+    )
+    return np.asarray(
+        _toolbox_run("special", "upper_incomplete_gamma", [aa.ravel(), xa.ravel()])["values"],
+        dtype=float,
+    )
+
+
+def inverse_lower_incomplete_gamma(a, y) -> np.ndarray:
+    """Inverse regularized lower incomplete gamma :math:`P^{-1}(a, y)`."""
+    aa, ya = np.broadcast_arrays(
+        np.atleast_1d(np.asarray(a, dtype=float)), np.atleast_1d(np.asarray(y, dtype=float))
+    )
+    return np.asarray(
+        _toolbox_run("special", "inverse_lower_incomplete_gamma", [aa.ravel(), ya.ravel()])[
+            "values"
+        ],
+        dtype=float,
+    )
+
+
+def inverse_upper_incomplete_gamma(a, y) -> np.ndarray:
+    """Inverse regularized upper incomplete gamma :math:`Q^{-1}(a, y)`."""
+    aa, ya = np.broadcast_arrays(
+        np.atleast_1d(np.asarray(a, dtype=float)), np.atleast_1d(np.asarray(y, dtype=float))
+    )
+    return np.asarray(
+        _toolbox_run("special", "inverse_upper_incomplete_gamma", [aa.ravel(), ya.ravel()])[
+            "values"
+        ],
+        dtype=float,
+    )
+
+
 def chebyshev_eval(coefficients, x, terms: int | None = None) -> np.ndarray:
     """Evaluate a Chebyshev series by Clenshaw's recurrence.
 
@@ -2256,6 +2626,20 @@ def compensated_sum(x, kahan: bool = False) -> float:
     xa = np.asarray(x, dtype=float).ravel()
     return float(
         _toolbox_run("special", "compensated_sum", [xa], {"kahan": bool(kahan)})["values"][0]
+    )
+
+
+def compensated_cumulative_sum(x, kahan: bool = False) -> np.ndarray:
+    """Compensated cumulative sum (Neumaier by default, or Kahan).
+
+    Mirrors ``Tools.CompensatedCumulativeSum``.
+    """
+    xa = np.asarray(x, dtype=float).ravel()
+    return np.asarray(
+        _toolbox_run("special", "compensated_cumulative_sum", [xa], {"kahan": bool(kahan)})[
+            "values"
+        ],
+        dtype=float,
     )
 
 

@@ -9,7 +9,9 @@ dist_empirical(
   p,
   p_transform = "NormalZ",
   p_descending = FALSE,
-  extrapolation = "none"
+  extrapolation = "none",
+  strict_x = FALSE,
+  strict_p = TRUE
 )
 }
 \arguments{

@@ -15,6 +15,7 @@
 #include "corehydro/numerics/math/special/beta.hpp"
 #include "corehydro/numerics/math/special/debye.hpp"
 #include "corehydro/numerics/math/special/evaluate.hpp"
+#include "corehydro/numerics/math/special/gamma.hpp"
 #include "corehydro/numerics/support/toolbox/common.hpp"
 #include "corehydro/numerics/tools.hpp"
 
@@ -88,10 +89,92 @@ inline ToolboxResult run_special(const std::string& method,
         return r;
     }
 
+    if (method == "beta_incomplete") {
+        const std::vector<double>& a = data_at(data, 0, "special", method);
+        const std::vector<double>& b = data_at(data, 1, "special", method);
+        const std::vector<double>& x = data_at(data, 2, "special", method);
+        ToolboxResult r;
+        r.values = sp::beta::incomplete(a, b, x);
+        return r;
+    }
+
+    if (method == "beta_incomplete_inverse") {
+        const std::vector<double>& a = data_at(data, 0, "special", method);
+        const std::vector<double>& b = data_at(data, 1, "special", method);
+        const std::vector<double>& y = data_at(data, 2, "special", method);
+        ToolboxResult r;
+        r.values = sp::beta::incomplete_inverse(a, b, y);
+        return r;
+    }
+
+    if (method == "gamma") {
+        ToolboxResult r;
+        r.values = sp::function(data_at(data, 0, "special", method));
+        return r;
+    }
+
+    if (method == "log_gamma") {
+        ToolboxResult r;
+        r.values = sp::log_gamma(data_at(data, 0, "special", method));
+        return r;
+    }
+
+    if (method == "digamma") {
+        ToolboxResult r;
+        r.values = sp::digamma(data_at(data, 0, "special", method));
+        return r;
+    }
+
+    if (method == "trigamma") {
+        ToolboxResult r;
+        r.values = sp::trigamma(data_at(data, 0, "special", method));
+        return r;
+    }
+
+    if (method == "lower_incomplete_gamma") {
+        const std::vector<double>& a = data_at(data, 0, "special", method);
+        const std::vector<double>& x = data_at(data, 1, "special", method);
+        ToolboxResult r;
+        r.values = sp::lower_incomplete(a, x);
+        return r;
+    }
+
+    if (method == "upper_incomplete_gamma") {
+        const std::vector<double>& a = data_at(data, 0, "special", method);
+        const std::vector<double>& x = data_at(data, 1, "special", method);
+        ToolboxResult r;
+        r.values = sp::upper_incomplete(a, x);
+        return r;
+    }
+
+    if (method == "inverse_lower_incomplete_gamma") {
+        const std::vector<double>& a = data_at(data, 0, "special", method);
+        const std::vector<double>& y = data_at(data, 1, "special", method);
+        ToolboxResult r;
+        r.values = sp::inverse_lower_incomplete(a, y);
+        return r;
+    }
+
+    if (method == "inverse_upper_incomplete_gamma") {
+        const std::vector<double>& a = data_at(data, 0, "special", method);
+        const std::vector<double>& y = data_at(data, 1, "special", method);
+        ToolboxResult r;
+        r.values = sp::inverse_upper_incomplete(a, y);
+        return r;
+    }
+
     if (method == "compensated_sum") {
         const std::vector<double>& x = data_at(data, 0, "special", method);
         bool kahan = options.value_or("kahan", false);
         return scalar(corehydro::numerics::compensated_sum(x, kahan));
+    }
+
+    if (method == "compensated_cumulative_sum") {
+        const std::vector<double>& x = data_at(data, 0, "special", method);
+        bool kahan = options.value_or("kahan", false);
+        ToolboxResult r;
+        r.values = corehydro::numerics::compensated_cumulative_sum(x, kahan);
+        return r;
     }
 
     if (method == "log_sum_exp") {

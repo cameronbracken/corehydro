@@ -19,7 +19,9 @@
 #include "corehydro/numerics/math/linalg/eigenvalue_decomposition.hpp"
 #include "corehydro/numerics/math/linalg/gauss_jordan_elimination.hpp"
 #include "corehydro/numerics/math/linalg/matrix.hpp"
+#include "corehydro/numerics/math/linalg/matrix_regularization.hpp"
 #include "corehydro/numerics/math/linalg/qr_decomposition.hpp"
+#include "corehydro/numerics/math/linalg/singular_value_decomposition.hpp"
 #include "corehydro/numerics/math/linalg/vector.hpp"
 #include "corehydro/numerics/support/toolbox/common.hpp"
 
@@ -169,6 +171,60 @@ inline ToolboxResult run_linalg(const std::string& method,
         const std::vector<double>& b_flat = data_at(data, 1, "linalg", method);
         math::linalg::Matrix B = to_matrix(method, b_flat, b_rows, b_cols);
         return matrix_result(A.transpose_multiply(B));
+    }
+
+    if (method == "multiply") {
+        if (!options.contains("b_cols"))
+            throw std::runtime_error("toolbox method 'linalg.multiply' needs a 'b_cols' option");
+        int b_rows = options.value_or("b_rows", cols);
+        int b_cols = options.at("b_cols").as_int();
+        const std::vector<double>& b_flat = data_at(data, 1, "linalg", method);
+        math::linalg::Matrix B = to_matrix(method, b_flat, b_rows, b_cols);
+        return matrix_result(A * B);
+    }
+
+    if (method == "make_symmetric_positive_definite") {
+        return matrix_result(math::linalg::MatrixRegularization::make_symmetric_positive_definite(A));
+    }
+
+    if (method == "regularize") {
+        double eps = options.value_or("eps", 1e-6);
+        double cap_mult = options.value_or("cap_mult", 50.0);
+        return matrix_result(math::linalg::MatrixRegularization::regularize(A, eps, cap_mult));
+    }
+
+    if (method == "svd_u" || method == "svd_v" || method == "svd_w" || method == "svd_summary" ||
+        method == "svd_solve" || method == "svd_solve_matrix") {
+        math::linalg::SingularValueDecomposition svd(A);
+        double thresh = options.value_or("threshold", -1.0);
+        if (method == "svd_u") return matrix_result(svd.u());
+        if (method == "svd_v") return matrix_result(svd.v());
+        if (method == "svd_w") {
+            ToolboxResult r;
+            r.values = svd.w().to_array();
+            return r;
+        }
+        if (method == "svd_summary") {
+            ToolboxResult r;
+            int rk = svd.rank(thresh);
+            int nl = svd.nullity(thresh);
+            r.values = {static_cast<double>(rk), static_cast<double>(nl), svd.inverse_condition(),
+                        svd.threshold()};
+            r.names = {"rank", "nullity", "inverse_condition", "threshold"};
+            return r;
+        }
+        if (method == "svd_solve") {
+            const std::vector<double>& b = data_at(data, 1, "linalg", method);
+            ToolboxResult r;
+            r.values = svd.solve(math::linalg::Vector(b), thresh).to_array();
+            return r;
+        }
+        if (!options.contains("b_cols"))
+            throw std::runtime_error("toolbox method 'linalg.svd_solve_matrix' needs a 'b_cols' option");
+        int b_cols = options.at("b_cols").as_int();
+        const std::vector<double>& b_flat = data_at(data, 1, "linalg", method);
+        math::linalg::Matrix B = to_matrix(method, b_flat, rows, b_cols);
+        return matrix_result(svd.solve(B, thresh));
     }
 
     throw std::runtime_error("unknown linalg method: " + method);

@@ -103,4 +103,7 @@ PYBIND11_MODULE(_core, m) {
 
     // The shared callback runner (ported routines driven by a user-written Python function).
     register_callback(m);
+
+    // Stateful C++ handles for hot-path evaluation, non-finite inputs, and uncertainty curves.
+    register_handles(m);
 }

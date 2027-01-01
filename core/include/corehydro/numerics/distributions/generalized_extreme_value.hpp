@@ -21,6 +21,7 @@
 
 #include "corehydro/numerics/data/statistics.hpp"
 #include "corehydro/numerics/distributions/base/distribution_numerics.hpp"
+#include "corehydro/numerics/distributions/base/i_bootstrappable.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_linear_moment_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
@@ -48,7 +49,8 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
                                 public IEstimation,
                                 public ILinearMomentEstimation,
                                 public IMaximumLikelihoodEstimation,
-                                public IStandardError {
+                                public IStandardError,
+                                public IBootstrappable {
    public:
     using UnivariateDistributionBase::pdf;
     using UnivariateDistributionBase::cdf;
@@ -133,6 +135,18 @@ class GeneralizedExtremeValue : public UnivariateDistributionBase,
 
     std::unique_ptr<UnivariateDistributionBase> clone() const override {
         return std::make_unique<GeneralizedExtremeValue>(xi_, alpha_, kappa_);
+    }
+
+    // --- IBootstrappable (GeneralizedExtremeValue.cs) ---
+    std::unique_ptr<UnivariateDistributionBase> bootstrap(
+        ParameterEstimationMethod estimation_method, int sample_size,
+        int seed = -1) const override {
+        auto new_distribution = std::make_unique<GeneralizedExtremeValue>(xi_, alpha_, kappa_);
+        auto sample = new_distribution->generate_random_values(sample_size, seed);
+        new_distribution->estimate(sample, estimation_method);
+        if (!new_distribution->parameters_valid())
+            throw std::runtime_error("Bootstrapped distribution parameters are invalid.");
+        return new_distribution;
     }
 
     // --- Estimation ---

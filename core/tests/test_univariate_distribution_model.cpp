@@ -1541,15 +1541,24 @@ void test_single_quantile_prior_term_in_prior_log_likelihood() {
     CHECK_NEAR(components.back().log_likelihood(), expected_term, 1e-9);
 }
 
-// DEFERRAL PIN: distribution families not yet implementing IStandardError in the C++ core
-// (such as Normal) still throw std::logic_error on the multi-quantile branch rather than
-// silently omitting the Jacobian term.
+// Multi-quantile prior branch: Normal now implements IStandardError (so it evaluates the
+// Jacobian term cleanly), while a family genuinely lacking IStandardError (such as Uniform)
+// throws std::logic_error rather than silently omitting the Jacobian term.
 void test_multi_quantile_prior_branch_throws_logic_error() {
+    UnivariateDistributionModel normal_model = make_normal_model();
+    normal_model.set_enable_quantile_priors(true);  // multi (use_single_quantile false)
+    normal_model.process_quantile_priors();
+    std::vector<double> pn{16500.0, 6000.0};
+    double normal_prior = normal_model.prior_log_likelihood(pn);
+    CHECK_TRUE(std::isfinite(normal_prior));
+
     UnivariateDistributionModel model = make_normal_model();
+    model.set_distribution(
+        corehydro::numerics::distributions::create_distribution("Uniform"));
     model.set_enable_quantile_priors(true);  // multi (use_single_quantile false)
     model.process_quantile_priors();
 
-    std::vector<double> p{16500.0, 6000.0};
+    std::vector<double> p{0.0, 30000.0};
     bool threw = false;
     try {
         model.prior_log_likelihood(p);

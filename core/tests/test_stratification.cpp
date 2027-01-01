@@ -114,6 +114,92 @@ void test_probability_options_guard() {
     CHECK_TRUE(Stratify::XValues(prob_options).empty());
 }
 
+void test_probabilities_uniform_and_exhaustive() {
+    StratificationOptions options(0.0, 1.0, 100, true);
+    auto bins = Stratify::Probabilities(options);
+    CHECK_EQ(bins.size(), 100U);
+    double total_w = 0.0;
+    for (std::size_t i = 0; i < bins.size(); ++i) {
+        CHECK_NEAR(bins[i].midpoint(), 0.005 + 0.01 * static_cast<double>(i), 1e-12);
+        total_w += bins[i].weight;
+    }
+    CHECK_NEAR(total_w, 1.0, 1e-12);
+
+    // Exhaustive on subinterval widens first and last bin weights to cover [0, 1] while keeping
+    // bin bounds inside [lower, upper].
+    StratificationOptions sub(0.1, 0.9, 4, true);
+    auto exh = Stratify::Probabilities(sub, Stratify::ImportanceDistribution::Uniform, true);
+    CHECK_EQ(exh.size(), 4U);
+    CHECK_NEAR(exh[0].lower_bound(), 0.1, 1e-12);
+    CHECK_NEAR(exh[0].upper_bound(), 0.3, 1e-12);
+    CHECK_NEAR(exh[0].weight, 0.3, 1e-12);
+    CHECK_NEAR(exh[3].lower_bound(), 0.7, 1e-12);
+    CHECK_NEAR(exh[3].upper_bound(), 0.9, 1e-12);
+    CHECK_NEAR(exh[3].weight, 0.3, 1e-12);
+    double wsum = 0.0;
+    for (const auto& b : exh) wsum += b.weight;
+    CHECK_NEAR(wsum, 1.0, 1e-12);
+
+    auto non_exh = Stratify::Probabilities(sub, Stratify::ImportanceDistribution::Uniform, false);
+    CHECK_NEAR(non_exh[0].weight, 0.2, 1e-12);
+    CHECK_NEAR(non_exh[3].weight, 0.2, 1e-12);
+}
+
+void test_probabilities_multi_log10_normal_gumbel() {
+    std::vector<StratificationOptions> multi;
+    multi.emplace_back(0.0, 0.25, 10, true);
+    multi.emplace_back(0.25, 0.3, 20, true);
+    multi.emplace_back(0.3, 1.0, 70, true);
+    auto mbins = Stratify::Probabilities(multi);
+    CHECK_EQ(mbins.size(), 100U);
+    CHECK_NEAR(mbins[0].midpoint(), 0.0125, 1e-12);
+    CHECK_NEAR(mbins[10].midpoint(), 0.25125, 1e-12);
+    CHECK_NEAR(mbins[30].midpoint(), 0.305, 1e-12);
+    CHECK_NEAR(mbins[99].midpoint(), 0.995, 1e-12);
+    double mw = 0.0;
+    for (const auto& b : mbins) mw += b.weight;
+    CHECK_NEAR(mw, 1.0, 1e-12);
+
+    // Log10Uniform (oracles from Test_Stratification.cs::Test_Probabilities_Log10)
+    StratificationOptions opt01(0.0, 1.0, 100, true);
+    auto lbins = Stratify::Probabilities(opt01, Stratify::ImportanceDistribution::Log10Uniform);
+    CHECK_EQ(lbins.size(), 100U);
+    CHECK_NEAR(lbins[0].midpoint(), 0.00347777502835944, 1e-12);
+    CHECK_NEAR(lbins[58].midpoint(), 0.500047998023006, 1e-12);
+    CHECK_NEAR(lbins[99].midpoint(), 0.993092495437045, 1e-12);
+    double lw = 0.0;
+    for (const auto& b : lbins) lw += b.weight;
+    CHECK_NEAR(lw, 1.0, 1e-12);
+
+    // Normal (oracles from Test_Stratification.cs::Test_Probabilities_Normal)
+    StratificationOptions opt_norm(0.001, 0.99, 100, true);
+    auto nbins = Stratify::Probabilities(opt_norm, Stratify::ImportanceDistribution::Normal);
+    CHECK_EQ(nbins.size(), 100U);
+    CHECK_NEAR(nbins[0].midpoint(), 0.00109921622778001, 1e-12);
+    CHECK_NEAR(nbins[50].midpoint(), 0.361396236901842, 1e-12);
+    CHECK_NEAR(nbins[99].midpoint(), 0.989231121092326, 1e-12);
+    double nw = 0.0;
+    for (const auto& b : nbins) nw += b.weight;
+    CHECK_NEAR(nw, 1.0, 1e-12);
+
+    // ExceedanceProbabilities Normal (oracles from Test_ExceedanceProbabilities_Normal)
+    auto enbins = Stratify::ExceedanceProbabilities(
+        opt_norm, Stratify::ImportanceDistribution::Normal);
+    CHECK_EQ(enbins.size(), 100U);
+    CHECK_NEAR(enbins[0].midpoint(), 0.989231121092325, 1e-12);
+    CHECK_NEAR(enbins[99].midpoint(), 0.00109921622778, 1e-12);
+    double enw = 0.0;
+    for (const auto& b : enbins) enw += b.weight;
+    CHECK_NEAR(enw, 1.0, 1e-12);
+
+    // Gumbel importance
+    auto gbins = Stratify::Probabilities(opt_norm, Stratify::ImportanceDistribution::Gumbel);
+    CHECK_EQ(gbins.size(), 100U);
+    double gw = 0.0;
+    for (const auto& b : gbins) gw += b.weight;
+    CHECK_NEAR(gw, 1.0, 1e-12);
+}
+
 }  // namespace
 
 int main() {
@@ -122,6 +208,8 @@ int main() {
     test_xvalues_log10();
     test_invalid_options();
     test_probability_options_guard();
+    test_probabilities_uniform_and_exhaustive();
+    test_probabilities_multi_log10_normal_gumbel();
 
     return chtest::summary("stratification");
 }

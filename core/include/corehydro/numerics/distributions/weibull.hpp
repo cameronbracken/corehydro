@@ -11,8 +11,10 @@
 
 #include "corehydro/numerics/data/statistics.hpp"
 #include "corehydro/numerics/distributions/base/distribution_numerics.hpp"
+#include "corehydro/numerics/distributions/base/i_bootstrappable.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_standard_error.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/distributions/generalized_extreme_value.hpp"
@@ -26,7 +28,9 @@ namespace sf_wb = corehydro::numerics::math::special;
 
 class Weibull : public UnivariateDistributionBase,
                 public IEstimation,
-                public IMaximumLikelihoodEstimation {
+                public IMaximumLikelihoodEstimation,
+                public IStandardError,
+                public IBootstrappable {
    public:
     using UnivariateDistributionBase::pdf;
     using UnivariateDistributionBase::cdf;
@@ -176,6 +180,62 @@ class Weibull : public UnivariateDistributionBase,
 
     std::unique_ptr<UnivariateDistributionBase> clone() const override {
         return std::make_unique<Weibull>(lambda_, kappa_);
+    }
+
+    // --- IBootstrappable (Weibull.cs:242) ---
+    std::unique_ptr<UnivariateDistributionBase> bootstrap(
+        ParameterEstimationMethod estimation_method, int sample_size,
+        int seed = -1) const override {
+        auto new_distribution = std::make_unique<Weibull>(lambda_, kappa_);
+        auto sample = new_distribution->generate_random_values(sample_size, seed);
+        new_distribution->estimate(sample, estimation_method);
+        if (!new_distribution->parameters_valid())
+            throw std::runtime_error("Bootstrapped distribution parameters are invalid.");
+        return new_distribution;
+    }
+
+    // --- IStandardError (Weibull.cs:608-666) ---
+    math::linalg::Matrix2D parameter_covariance(
+        int sample_size, ParameterEstimationMethod estimation_method) const override {
+        distribution_numerics::validate_sample_size(sample_size);
+        if (estimation_method != ParameterEstimationMethod::MaximumLikelihood)
+            throw std::logic_error(
+                "Weibull::parameter_covariance is only implemented for maximum likelihood.");
+        if (!parameters_valid_)
+            throw std::out_of_range("Weibull: invalid parameters");
+        const double a = lambda_;
+        const double b = kappa_;
+        const double n = static_cast<double>(sample_size);
+        const double scaled_a = (a / b) / std::sqrt(n);
+        const double scaled_b = b / std::sqrt(n);
+        const double cov01 = 0.257022 * a / n;
+        return {{1.108665 * (scaled_a * scaled_a), cov01},
+                {cov01, 0.607927 * (scaled_b * scaled_b)}};
+    }
+
+    double quantile_variance(double probability, int sample_size,
+                             ParameterEstimationMethod estimation_method) const override {
+        distribution_numerics::validate_probability(probability);
+        if (!parameters_valid_)
+            throw std::out_of_range("Weibull: invalid parameters");
+        auto covar = Weibull(1.0, kappa_).parameter_covariance(sample_size, estimation_method);
+        auto grad = quantile_gradient(probability);
+        return distribution_numerics::scaled_quantile_variance(
+            covar, {inverse_cdf(probability), grad[1]});
+    }
+
+    std::vector<double> quantile_gradient(double probability) const override {
+        distribution_numerics::validate_probability(probability);
+        if (!parameters_valid_)
+            throw std::out_of_range("Weibull: invalid parameters");
+        const double log_t = std::log(-corehydro::numerics::log1p(-probability));
+        const double quantile = inverse_cdf(probability);
+        return {std::exp(log_t / kappa_), -(quantile / kappa_) * (log_t / kappa_)};
+    }
+
+    math::linalg::Matrix2D quantile_jacobian(const std::vector<double>& probabilities,
+                                             double& determinant) const override {
+        return distribution_numerics::quantile_jacobian(*this, 2, probabilities, determinant);
     }
 
     // --- Estimation ---
