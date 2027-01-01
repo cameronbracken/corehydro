@@ -27,6 +27,12 @@ encoding); \code{FALSE} (the default) is the ordinary ascending-CDF case.}
 
 \item{extrapolation}{sides on which to extend the boundary segments: \code{"none"} (default),
 \code{"below"}, \code{"above"}, or \code{"both"}.}
+
+\item{strict_x}{logical; if \code{TRUE}, \code{x} values must be strictly monotone (no ties).
+Defaults to \code{FALSE}.}
+
+\item{strict_p}{logical; if \code{TRUE} (the default), \code{p} values must be strictly monotone
+(no ties). Set to \code{FALSE} for survival curves containing flat probability plateaus.}
 }
 \value{
 a \code{corehydro_dist} of family \code{"Empirical"}, accepted by every \verb{dist_*()} verb.

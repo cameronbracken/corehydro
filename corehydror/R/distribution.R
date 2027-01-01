@@ -546,6 +546,10 @@ dist_competing_risks <- function(components, minimum_of = TRUE, dependency = "In
 #'   encoding); `FALSE` (the default) is the ordinary ascending-CDF case.
 #' @param extrapolation sides on which to extend the boundary segments: `"none"` (default),
 #'   `"below"`, `"above"`, or `"both"`.
+#' @param strict_x logical; if `TRUE`, `x` values must be strictly monotone (no ties).
+#'   Defaults to `FALSE`.
+#' @param strict_p logical; if `TRUE` (the default), `p` values must be strictly monotone
+#'   (no ties). Set to `FALSE` for survival curves containing flat probability plateaus.
 #' @return a `corehydro_dist` of family `"Empirical"`, accepted by every `dist_*()` verb.
 #' @export
 #' @examples
