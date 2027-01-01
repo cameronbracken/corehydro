@@ -18,9 +18,11 @@
 #include <vector>
 
 #include "corehydro/numerics/data/statistics.hpp"
+#include "corehydro/numerics/distributions/base/i_bootstrappable.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_linear_moment_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_standard_error.hpp"
 #include "corehydro/numerics/distributions/base/gamma_distribution_numerics.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
@@ -38,7 +40,9 @@ namespace sf = corehydro::numerics::math::special;
 class GammaDistribution : public UnivariateDistributionBase,
                           public IEstimation,
                           public ILinearMomentEstimation,
-                          public IMaximumLikelihoodEstimation {
+                          public IMaximumLikelihoodEstimation,
+                          public IStandardError,
+                          public IBootstrappable {
    public:
     using UnivariateDistributionBase::pdf;
     using UnivariateDistributionBase::cdf;
@@ -408,12 +412,91 @@ class GammaDistribution : public UnivariateDistributionBase,
         }
     }
 
-    // Gradient of the quantile function wrt {theta, kappa}: [unit-scale quantile,
-    // theta * implicit shape derivative] (mirrors GammaDistribution.QuantileGradient @ f97fb00).
-    std::vector<double> quantile_gradient(double probability) const {
+    // --- IBootstrappable (GammaDistribution.cs:315) ---
+    std::unique_ptr<UnivariateDistributionBase> bootstrap(
+        ParameterEstimationMethod estimation_method, int sample_size,
+        int seed = -1) const override {
+        auto new_distribution = std::make_unique<GammaDistribution>(theta_, kappa_);
+        auto sample = new_distribution->generate_random_values(sample_size, seed);
+        new_distribution->estimate(sample, estimation_method);
+        if (!new_distribution->parameters_valid())
+            throw std::runtime_error("Bootstrapped distribution parameters are invalid.");
+        return new_distribution;
+    }
+
+    // --- IStandardError (GammaDistribution.cs:894-1004) ---
+    math::linalg::Matrix2D parameter_covariance(
+        int sample_size, ParameterEstimationMethod estimation_method) const override {
+        distribution_numerics::validate_sample_size(sample_size);
+        if (estimation_method != ParameterEstimationMethod::MethodOfMoments &&
+            estimation_method != ParameterEstimationMethod::MaximumLikelihood)
+            throw std::logic_error(
+                "GammaDistribution::parameter_covariance is only implemented for method of "
+                "moments and maximum likelihood.");
+        if (!parameters_valid_)
+            throw std::out_of_range("GammaDistribution: invalid parameters");
+        const double t = theta_;
+        const double k = kappa_;
+        const double n = static_cast<double>(sample_size);
+        if (estimation_method == ParameterEstimationMethod::MethodOfMoments) {
+            const double scaled = t / std::sqrt(n);
+            const double cov01 = -2.0 * (t / n) * (k + 1.0);
+            return {{(scaled * scaled) * (2.0 + 3.0 / k), cov01},
+                    {cov01, 2.0 * (k / n) * (k + 1.0)}};
+        }
+        const double log_residual = std::log(distribution_numerics::gamma_scaled_fisher_residual(k));
+        const double log_scale = std::log(t);
+        const double log_shape = std::log(k);
+        const double log_count = std::log(n);
+        const double cov01 = -std::exp(log_scale + log_shape - log_count - log_residual);
+        return {{std::exp(2.0 * log_scale - log_count +
+                          distribution_numerics::log_sum(-log_residual, -log_shape)),
+                 cov01},
+                {cov01, std::exp(2.0 * log_shape - log_count - log_residual)}};
+    }
+
+    double quantile_variance(double probability, int sample_size,
+                             ParameterEstimationMethod estimation_method) const override {
         distribution_numerics::validate_probability(probability);
         if (!parameters_valid_)
-            throw std::invalid_argument("GammaDistribution: invalid parameters");
+            throw std::out_of_range("GammaDistribution: invalid parameters");
+        distribution_numerics::validate_sample_size(sample_size);
+        double log_coefficient = 0.0;
+        if (estimation_method == ParameterEstimationMethod::MaximumLikelihood) {
+            log_coefficient = -std::log(distribution_numerics::gamma_scaled_fisher_residual(kappa_));
+        } else if (estimation_method == ParameterEstimationMethod::MethodOfMoments) {
+            log_coefficient = std::log(2.0) + distribution_numerics::log_sum(0.0, -std::log(kappa_));
+        } else {
+            throw std::logic_error(
+                "GammaDistribution::quantile_variance is only implemented for method of moments "
+                "and maximum likelihood.");
+        }
+        const double unit_quantile = sf::inverse_incomplete_ratio(kappa_, probability, false);
+        double log_quantile = 0.0;
+        double log_difference = 0.0;
+        if (unit_quantile < 1e-200) {
+            log_quantile = (std::log(probability) + sf::log_gamma_one_plus(kappa_)) / kappa_;
+            if (std::isinf(log_quantile) && log_quantile < 0.0) return 0.0;
+            log_difference =
+                log_quantile + std::log(std::fabs(1.0 - sf::digamma(1.0 + kappa_) + log_quantile));
+        } else {
+            log_quantile = std::log(unit_quantile);
+            const double deriv =
+                distribution_numerics::gamma_quantile_shape_derivative(kappa_, unit_quantile);
+            log_difference = std::log(std::fabs(unit_quantile - kappa_ * deriv));
+        }
+        const double log_variance = distribution_numerics::log_sum(
+            2.0 * log_quantile - std::log(kappa_), log_coefficient + 2.0 * log_difference);
+        return std::exp(2.0 * std::log(theta_) - std::log(static_cast<double>(sample_size)) +
+                        log_variance);
+    }
+
+    // Gradient of the quantile function wrt {theta, kappa}: [unit-scale quantile,
+    // theta * implicit shape derivative] (mirrors GammaDistribution.QuantileGradient @ f97fb00).
+    std::vector<double> quantile_gradient(double probability) const override {
+        distribution_numerics::validate_probability(probability);
+        if (!parameters_valid_)
+            throw std::out_of_range("GammaDistribution: invalid parameters");
         const double unit_quantile = sf::inverse_incomplete_ratio(kappa_, probability, false);
         double shape_derivative = 0.0;
         if (unit_quantile < 1e-200) {
@@ -429,6 +512,11 @@ class GammaDistribution : public UnivariateDistributionBase,
                              kappa_, unit_quantile);
         }
         return {unit_quantile, shape_derivative};
+    }
+
+    math::linalg::Matrix2D quantile_jacobian(const std::vector<double>& probabilities,
+                                             double& determinant) const override {
+        return distribution_numerics::quantile_jacobian(*this, 2, probabilities, determinant);
     }
 
     // ConditionalMoments override (C# GammaDistribution.cs:889): truncated-Gamma raw

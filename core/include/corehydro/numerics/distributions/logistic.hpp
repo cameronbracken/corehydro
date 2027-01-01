@@ -12,9 +12,11 @@
 #include <vector>
 
 #include "corehydro/numerics/data/statistics.hpp"
+#include "corehydro/numerics/distributions/base/i_bootstrappable.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_linear_moment_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_standard_error.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/math/optimization/nelder_mead.hpp"
@@ -25,7 +27,9 @@ namespace corehydro::numerics::distributions {
 class Logistic : public UnivariateDistributionBase,
                  public IEstimation,
                  public ILinearMomentEstimation,
-                 public IMaximumLikelihoodEstimation {
+                 public IMaximumLikelihoodEstimation,
+                 public IStandardError,
+                 public IBootstrappable {
    public:
     using UnivariateDistributionBase::pdf;
     using UnivariateDistributionBase::cdf;
@@ -206,6 +210,56 @@ class Logistic : public UnivariateDistributionBase,
         math::optimization::NelderMead solver(log_lh, 2, initials, lowers, uppers);
         solver.maximize();
         return solver.best_parameters();
+    }
+
+    // --- IBootstrappable (Logistic.cs:245) ---
+    std::unique_ptr<UnivariateDistributionBase> bootstrap(
+        ParameterEstimationMethod estimation_method, int sample_size,
+        int seed = -1) const override {
+        auto new_distribution = std::make_unique<Logistic>(xi_, alpha_);
+        auto sample = new_distribution->generate_random_values(sample_size, seed);
+        new_distribution->estimate(sample, estimation_method);
+        if (!new_distribution->parameters_valid())
+            throw std::runtime_error("Bootstrapped distribution parameters are invalid.");
+        return new_distribution;
+    }
+
+    // --- IStandardError (Logistic.cs:434-493) ---
+    math::linalg::Matrix2D parameter_covariance(
+        int sample_size, ParameterEstimationMethod estimation_method) const override {
+        distribution_numerics::validate_sample_size(sample_size);
+        if (estimation_method != ParameterEstimationMethod::MethodOfMoments &&
+            estimation_method != ParameterEstimationMethod::MaximumLikelihood)
+            throw std::logic_error(
+                "Logistic::parameter_covariance is only implemented for method of moments and "
+                "maximum likelihood.");
+        if (!parameters_valid_)
+            throw std::out_of_range("Logistic: invalid parameters");
+        const double a = alpha_ / std::sqrt(static_cast<double>(sample_size));
+        const double a2 = a * a;
+        if (estimation_method == ParameterEstimationMethod::MethodOfMoments) {
+            return {{kPi * kPi / 3.0 * a2, 0.0}, {0.0, 4.0 / 5.0 * a2}};
+        }
+        return {{3.0 * a2, 0.0}, {0.0, 9.0 / (3.0 + kPi * kPi) * a2}};
+    }
+
+    double quantile_variance(double probability, int sample_size,
+                             ParameterEstimationMethod estimation_method) const override {
+        auto grad = quantile_gradient(probability);
+        auto covar = Logistic(0.0, 1.0).parameter_covariance(sample_size, estimation_method);
+        return distribution_numerics::scaled_quantile_variance(covar, grad, alpha_);
+    }
+
+    std::vector<double> quantile_gradient(double probability) const override {
+        distribution_numerics::validate_probability(probability);
+        if (!parameters_valid_)
+            throw std::out_of_range("Logistic: invalid parameters");
+        return {1.0, std::log(probability) - corehydro::numerics::log1p(-probability)};
+    }
+
+    math::linalg::Matrix2D quantile_jacobian(const std::vector<double>& probabilities,
+                                             double& determinant) const override {
+        return distribution_numerics::quantile_jacobian(*this, 2, probabilities, determinant);
     }
 
    private:

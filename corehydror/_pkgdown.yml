@@ -13,7 +13,7 @@ template:
 
 navbar:
   structure:
-    left: [reference]
+    left: [reference, articles]
     right: [mainsite, search, github, lightswitch]
   components:
     mainsite:
@@ -36,8 +36,11 @@ reference:
       - distribution
       - dist
       - dist_properties
+      - dist_standard_error
       - dist_parameter_set_quantiles
       - dist_fit
+      - poisson_gev_gpd
+      - uncertainty_curves
       - distribution_names
   - title: Composite distributions
     desc: >
@@ -219,6 +222,7 @@ reference:
       - l_moments
       - ranks
       - percentile
+      - weighted_statistics
       - wilson_score_interval
       - effective_sample_size
       - weighted_plotting_positions
@@ -259,7 +263,9 @@ reference:
       exceedance probabilities under a dependency structure.
     contents:
       - sobol_sequence
+      - mersenne_twister
       - stratify
+      - stratify_probabilities
       - joint_probability
       - union_single_factor
       - single_factor_conditional_probabilities
@@ -319,9 +325,11 @@ reference:
       - eigen_symmetric
       - try_cholesky
       - transpose_multiply
+      - linalg_extras
       - debye
       - bessel_scaled
       - beta_log
+      - gamma_beta_special
       - polynomial_eval
       - chebyshev_eval
       - numerical_primitives

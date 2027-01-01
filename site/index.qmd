@@ -91,3 +91,8 @@ Releases on PyPI and CRAN are planned; these instructions will switch to plain
   outputs.
 - [Python API reference](reference/index.qmd)
 - [R API reference](r/index.html)
+- **Zero-`.NET` `pynumerics` drop-in (`pynumerics-corehydro`)**: install the companion
+  `pynumerics-corehydro/` package alongside `corehydropy` to run downstream `pynumerics`
+  consumers such as [USACE-RMC/Stochastics](https://github.com/USACE-RMC/Stochastics)
+  without `.NET` (from Python, or from R via `reticulate` — see the `corehydror`
+  `stochastics-without-dotnet` vignette).

@@ -546,13 +546,17 @@ dist_competing_risks <- function(components, minimum_of = TRUE, dependency = "In
 #'   encoding); `FALSE` (the default) is the ordinary ascending-CDF case.
 #' @param extrapolation sides on which to extend the boundary segments: `"none"` (default),
 #'   `"below"`, `"above"`, or `"both"`.
+#' @param strict_x logical; if `TRUE`, `x` values must be strictly monotone (no ties).
+#'   Defaults to `FALSE`.
+#' @param strict_p logical; if `TRUE` (the default), `p` values must be strictly monotone
+#'   (no ties). Set to `FALSE` for survival curves containing flat probability plateaus.
 #' @return a `corehydro_dist` of family `"Empirical"`, accepted by every `dist_*()` verb.
 #' @export
 #' @examples
 #' d <- dist_empirical(x = c(1, 2, 3), p = c(0.1, 0.5, 0.9))
 #' dist_quantile(d, 0.5)
 dist_empirical <- function(x, p, p_transform = "NormalZ", p_descending = FALSE,
-                           extrapolation = "none") {
+                           extrapolation = "none", strict_x = FALSE, strict_p = TRUE) {
   pt_choices <- c("NormalZ", "None")
   if (!is.character(p_transform) || length(p_transform) != 1L ||
       !p_transform %in% pt_choices) {
@@ -567,7 +571,9 @@ dist_empirical <- function(x, p, p_transform = "NormalZ", p_descending = FALSE,
     p = spec_array(as.double(p)),
     p_transform = p_transform,
     p_descending = isTRUE(p_descending),
-    extrapolation = extrapolation
+    extrapolation = extrapolation,
+    strict_x = isTRUE(strict_x),
+    strict_p = isTRUE(strict_p)
   )))
 }
 
@@ -604,4 +610,102 @@ dist_kde <- function(data, kernel = "Gaussian", bandwidth = NULL, bounded_by_dat
     bandwidth = if (is.null(bandwidth)) NULL else as.double(bandwidth),
     bounded_by_data = isTRUE(bounded_by_data)
   )))
+}
+
+#' Asymptotic parameter covariance, quantile variance, and quantile gradient
+#'
+#' Mirrors the `IStandardError` surface of the USACE-RMC Numerics library for all 14
+#' distributions that implement it.
+#'
+#' @param d a `corehydro_dist` object.
+#' @param sample_size positive integer sample size.
+#' @param p non-exceedance probability in `(0, 1)`.
+#' @param method estimation method: `"mle"` (default), `"mom"`, or `"lmom"`.
+#' @return `dist_parameter_covariance()` returns a numeric `p x p` matrix;
+#'   `dist_quantile_variance()` returns a single numeric variance; `dist_quantile_gradient()`
+#'   returns a numeric vector of length `p`.
+#' @name dist_standard_error
+#' @examples
+#' d <- distribution("Gumbel", c(100, 10))
+#' dist_parameter_covariance(d, 50)
+#' dist_quantile_variance(d, 0.99, 50)
+#' dist_quantile_gradient(d, 0.99)
+NULL
+
+#' @rdname dist_standard_error
+#' @export
+dist_parameter_covariance <- function(d, sample_size, method = c("mle", "mom", "lmom")) {
+  check_dist(d)
+  method <- match.arg(method)
+  args_json <- to_spec_json(list(as.integer(sample_size), method))
+  res <- ch_dist_spec_run_(to_spec_json(d), "parameter_covariance", args_json)
+  k <- as.integer(round(sqrt(length(res$values))))
+  matrix(res$values, nrow = k, ncol = k, byrow = TRUE)
+}
+
+#' @rdname dist_standard_error
+#' @export
+dist_quantile_variance <- function(d, p, sample_size, method = c("mle", "mom", "lmom")) {
+  check_dist(d)
+  method <- match.arg(method)
+  args_json <- to_spec_json(list(as.double(p), as.integer(sample_size), method))
+  ch_dist_spec_run_(to_spec_json(d), "quantile_variance", args_json)$values[[1]]
+}
+
+#' @rdname dist_standard_error
+#' @export
+dist_quantile_gradient <- function(d, p) {
+  check_dist(d)
+  dist_run(d, "quantile_gradient", as.double(p))
+}
+
+#' Poisson-GPD and Poisson-GEV conversions
+#'
+#' Mirrors `GeneralizedExtremeValue.FromPoissonGeneralizedPareto` and
+#' `GeneralizedPareto.FromPoissonGeneralizedExtremeValue`.
+#'
+#' @param rate positive Poisson annual arrival rate.
+#' @param location,scale,shape distribution parameters.
+#' @return a `corehydro_dist` object (`"GeneralizedExtremeValue"` or `"GeneralizedPareto"`).
+#' @name poisson_gev_gpd
+#' @examples
+#' g <- gev_from_poisson_gpd(2.0, 100, 10, -0.1)
+#' gpd_from_poisson_gev(2.0, g$params[[1]], g$params[[2]], g$params[[3]])
+NULL
+
+#' @rdname poisson_gev_gpd
+#' @export
+gev_from_poisson_gpd <- function(rate, location, scale, shape) {
+  params <- ch_poisson_gpd_to_gev_(as.double(rate), as.double(location),
+                                   as.double(scale), as.double(shape))
+  distribution("GeneralizedExtremeValue", params)
+}
+
+#' @rdname poisson_gev_gpd
+#' @export
+gpd_from_poisson_gev <- function(rate, location, scale, shape) {
+  params <- ch_poisson_gev_to_gpd_(as.double(rate), as.double(location),
+                                   as.double(scale), as.double(shape))
+  distribution("GeneralizedPareto", params)
+}
+
+#' Mode, mean (predictive), and confidence-interval curves for a distribution ensemble
+#'
+#' Mirrors `UncertaintyAnalysisResults` (including weighted `ProcessMeanCurve`).
+#'
+#' @param parent a `corehydro_dist` parent distribution.
+#' @param sampled a list of `corehydro_dist` objects (or `NULL` entries for failed fits).
+#' @param probs numeric vector of non-exceedance probabilities in `(0, 1)`.
+#' @param alpha significance level for two-sided confidence intervals (default `0.1`).
+#' @param min_prob,max_prob probability range for the mean-curve quantile grid.
+#' @param weights optional numeric vector of non-negative weights (one per entry of `sampled`).
+#' @return a named list with `mode_curve`, `mean_curve`, `lower`, and `upper`.
+#' @export
+uncertainty_curves <- function(parent, sampled, probs, alpha = 0.1, min_prob = 0.001,
+                               max_prob = 1 - 1e-9, weights = NULL) {
+  check_dist(parent)
+  specs <- vapply(sampled, function(d) if (is.null(d)) "" else to_spec_json(d), character(1))
+  w <- if (is.null(weights)) numeric(0) else as.double(weights)
+  ch_uncertainty_curves_(to_spec_json(parent), specs, as.double(probs), as.double(alpha),
+                         as.double(min_prob), as.double(max_prob), w)
 }

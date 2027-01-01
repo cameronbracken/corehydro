@@ -11,9 +11,11 @@
 #include <vector>
 
 #include "corehydro/numerics/data/statistics.hpp"
+#include "corehydro/numerics/distributions/base/i_bootstrappable.hpp"
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_linear_moment_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_standard_error.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/math/optimization/nelder_mead.hpp"
@@ -25,7 +27,9 @@ namespace corehydro::numerics::distributions {
 class Exponential : public UnivariateDistributionBase,
                     public IEstimation,
                     public ILinearMomentEstimation,
-                    public IMaximumLikelihoodEstimation {
+                    public IMaximumLikelihoodEstimation,
+                    public IStandardError,
+                    public IBootstrappable {
    public:
     using UnivariateDistributionBase::pdf;
     using UnivariateDistributionBase::cdf;
@@ -233,17 +237,65 @@ class Exponential : public UnivariateDistributionBase,
         return solver.best_parameters();
     }
 
+    // --- IBootstrappable (Exponential.cs:219) ---
+    std::unique_ptr<UnivariateDistributionBase> bootstrap(
+        ParameterEstimationMethod estimation_method, int sample_size,
+        int seed = -1) const override {
+        auto new_distribution = std::make_unique<Exponential>(xi_, alpha_);
+        auto sample = new_distribution->generate_random_values(sample_size, seed);
+        new_distribution->estimate(sample, estimation_method);
+        if (!new_distribution->parameters_valid())
+            throw std::runtime_error("Bootstrapped distribution parameters are invalid.");
+        return new_distribution;
+    }
+
+    // --- IStandardError (Exponential.cs:502-567) ---
+    math::linalg::Matrix2D parameter_covariance(
+        int sample_size, ParameterEstimationMethod estimation_method) const override {
+        distribution_numerics::validate_sample_size(sample_size);
+        if (estimation_method != ParameterEstimationMethod::MethodOfMoments &&
+            estimation_method != ParameterEstimationMethod::MaximumLikelihood)
+            throw std::logic_error(
+                "Exponential::parameter_covariance is only implemented for method of moments and "
+                "maximum likelihood.");
+        if (!parameters_valid_)
+            throw std::out_of_range("Exponential: invalid parameters");
+        const double n = static_cast<double>(sample_size);
+        const double a = alpha_ / std::sqrt(n);
+        if (estimation_method == ParameterEstimationMethod::MethodOfMoments) {
+            const double a2 = a * a;
+            return {{a2, -a2}, {-a2, 2.0 * a2}};
+        }
+        const double location_scale = alpha_ / n;
+        return {{location_scale * location_scale, 0.0}, {0.0, (a * a) * ((n - 1.0) / n)}};
+    }
+
+    double quantile_variance(double probability, int sample_size,
+                             ParameterEstimationMethod estimation_method) const override {
+        distribution_numerics::validate_probability(probability);
+        if (!parameters_valid_)
+            throw std::out_of_range("Exponential: invalid parameters");
+        Exponential unit(0.0, 1.0);
+        return distribution_numerics::scaled_quantile_variance(
+            unit.parameter_covariance(sample_size, estimation_method),
+            unit.quantile_gradient(probability), alpha_);
+    }
+
     // Gradient of the quantile function wrt {location, scale} (C#
-    // IStandardError.QuantileGradient, Exponential.cs:457). Q(p) = xi - alpha*log(1-p).
-    // C# ValidateParameters(..., true) throw -> std::invalid_argument.
-    std::vector<double> quantile_gradient(double probability) const {
+    // IStandardError.QuantileGradient, Exponential.cs:549). Q(p) = xi - alpha*log(1-p).
+    std::vector<double> quantile_gradient(double probability) const override {
         distribution_numerics::validate_probability(probability);
         // Validate parameters
-        if (!parameters_valid_) throw std::invalid_argument("Exponential: invalid parameters");
+        if (!parameters_valid_) throw std::out_of_range("Exponential: invalid parameters");
         return {
             1.0,                           // location
             -std::log1p(-probability)  // scale
         };
+    }
+
+    math::linalg::Matrix2D quantile_jacobian(const std::vector<double>& probabilities,
+                                             double& determinant) const override {
+        return distribution_numerics::quantile_jacobian(*this, 2, probabilities, determinant);
     }
 
     // ConditionalMoments override (C# Exponential.cs:495): closed-form truncated-

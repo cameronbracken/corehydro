@@ -406,7 +406,7 @@ test_that("statistics additions and extensions behave accurately", {
   p_w <- percentile(c(10, 20, 30, 40, 50), probs = 0.5, plotting_position = "hazen",
                     weights = c(1, 1, 1, 1, 10))
   expect_gt(p_w, 30)
-  expect_error(percentile(1:5, 0.5, weights = rep(1, 5)), "plotting_position")
+  expect_equal(percentile(1:5, 0.5, weights = rep(1, 5)), 3.0, tolerance = 1e-12)
 
   mat <- cbind(a = c(1, 2, 3, 4, 5), b = c(10, NA, 30, 40, Inf))
   cm <- column_statistics(mat, stat = "mean", include_excluded = TRUE)

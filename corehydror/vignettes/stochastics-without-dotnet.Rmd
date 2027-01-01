@@ -1,0 +1,161 @@
+---
+title: "Calling USACE-RMC Stochastics from R Without .NET"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Calling USACE-RMC Stochastics from R Without .NET}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>"
+)
+```
+
+## Overview
+
+The USACE Risk Management Center's Python package
+[Stochastics](https://github.com/USACE-RMC/Stochastics) (distributed as `hydrostochastics`)
+implements stochastic storm transposition (SST), precipitation-frequency estimation, 
+and regional frequency workflows in pure Python. The package calls another RMC 
+python package, `pynumerics` for its underlying numerical functions, which  
+in turn calls `Numerics.dll` via `pythonnet` and a `.NET` runtime. 
+We recommend using that package directly if possible, but `.NET` runtime 
+requirement makes this difficult or impossible on your system then this vignette 
+describes an **experimental** approach to access the same functionality without `.NET`. 
+
+The `corehydro` packages `corehydror` and `corehydropy` share the same C++17 port of
+`USACE-RMC/Numerics`, the companion `pynumerics-corehydro` package in this repository provides a drop-in
+`pynumerics==2.3.0` implementation backed 100% by `corehydropy`. That lets you
+call `Stochastics` (and `pynumerics`) from R through `reticulate` with no
+`.NET` dependency, while getting identical results and
+native `corehydror` calls in the same R session.
+
+## Native `corehydror` primitives
+
+Every numerical primitive that `Stochastics` calls through `pynumerics` is also
+exposed directly in `corehydror`:
+
+```{r corehydror-native}
+library(corehydror)
+
+# 1. Seeded GEV random draws and quantiles
+gev <- distribution("GeneralizedExtremeValue", c(100, 10, -0.05))
+draws_r <- dist_random(gev, 5L, seed = 12345L)
+draws_r
+
+# 2. Direct Mersenne Twister stream
+mt_r <- mersenne_twister(5L, seed = 12345L)
+mt_r
+
+# 3. Importance-weighted probability stratification
+strat_r <- stratify_probabilities(0.01, 0.99, 6L, importance = "gumbel", exhaustive = TRUE)
+data.frame(lower = strat_r$lower, upper = strat_r$upper, weight = strat_r$weight)
+
+# 4. Poisson GEV -> GPD event mapping (preserving tiny shapes)
+gpd_r <- gpd_from_poisson_gev(rate = 2.0, location = 100, scale = 10, shape = -1e-12)
+gpd_r$params
+
+# 5. Asymptotic MLE parameter covariance (IStandardError)
+gumbel <- distribution("Gumbel", c(100, 10))
+dist_parameter_covariance(gumbel, sample_size = 50L, method = "mle")
+
+# 6. Symmetric positive-definite matrix regularization
+bad_cov <- matrix(c(1.0, 1.2, 1.2, 1.0), nrow = 2)
+spd_r <- make_symmetric_positive_definite(bad_cov)
+eigen(spd_r, symmetric = TRUE, only.values = TRUE)$values
+```
+
+## Setting up the Python environment
+
+Create a virtual environment (or conda/pixi environment) and install
+`corehydropy` and `pynumerics-corehydro` **before** `hydrostochastics` so `pip`
+sees `pynumerics==2.3.0` already satisfied and never downloads the `.NET` wheel:
+
+```bash
+python3 -m venv ~/.venvs/corehydro-stochastics
+source ~/.venvs/corehydro-stochastics/bin/activate
+
+pip install "git+https://github.com/cameronbracken/corehydro.git#subdirectory=corehydropy"
+pip install "git+https://github.com/cameronbracken/corehydro.git#subdirectory=pynumerics-corehydro"
+pip install "git+https://github.com/USACE-RMC/Stochastics.git"
+```
+
+## Calling `Stochastics` and `pynumerics` from R via `reticulate`
+
+Point `reticulate` at that virtual environment before importing Python modules.
+The chunks below are shown with `eval = FALSE` so this vignette builds cleanly
+without requiring a Python environment or `Stochastics` installation at check
+time.
+
+```{r reticulate-stochastics, eval = FALSE}
+library(corehydror)
+library(reticulate)
+
+use_virtualenv("~/.venvs/corehydro-stochastics", required = TRUE)
+
+sys <- import("sys", convert = FALSE)
+pynumerics <- import("pynumerics")
+curves <- import("stochastics.frequency.curves")
+
+# Confirm corehydropy is the backend and zero .NET modules are loaded
+pynumerics$get_runtime_info()
+loaded <- py_to_r(sys$modules$keys())
+dotnet_mods <- loaded[grepl("clr|pythonnet|dotnet", loaded, ignore.case = TRUE)]
+stopifnot(length(dotnet_mods) == 0L)
+
+# Run a Stochastics frequency-curve workflow directly from R
+aeps <- c(0.5, 0.2, 0.1, 0.04, 0.02, 0.01, 0.005, 0.002, 0.001)
+depths <- c(3.2, 4.1, 4.9, 5.8, 6.6, 7.5, 8.4, 9.7, 10.8)
+
+fit <- curves$fit_gev(aeps, depths)
+erl <- curves$solve_equivalent_record_length(fit$distribution, aeps, depths * 1.15)
+expected <- curves$expected_curve(fit$distribution, aeps, equivalent_record_length = erl)
+expected
+```
+
+## Verifying R and Python parity in the same R session
+
+Because both `corehydror` and Python's `pynumerics` (via `corehydropy`) call
+the same compiled C++17 core, outputs using the same random seed match exactly:
+
+```{r reticulate-parity, eval = FALSE}
+py_dist <- import("pynumerics.distributions")
+py_samp <- import("pynumerics.sampling")
+py_linalg <- import("pynumerics.linalg")
+
+# Seeded GEV draws
+draws_py <- as.numeric(
+  py_dist$GeneralizedExtremeValue(100, 10, -0.05)$generate_random_values(5L, 12345L)
+)
+stopifnot(max(abs(draws_r - draws_py)) == 0)
+
+# Mersenne Twister stream
+mt_py <- as.numeric(py_samp$MersenneTwister(12345L)$next_doubles(5L))
+stopifnot(max(abs(mt_r - mt_py)) == 0)
+
+# Importance-weighted stratification
+strat_py <- py_samp$stratify_probabilities(0.01, 0.99, 6L, "Gumbel", TRUE)
+stopifnot(max(abs(strat_r$weight - as.numeric(strat_py$weight))) == 0)
+
+# Poisson GEV -> GPD event mapping
+gpd_py <- py_dist$GeneralizedPareto$from_poisson_generalized_extreme_value(
+  2.0, 100, 10, -1e-12
+)
+stopifnot(max(abs(gpd_r$params - as.numeric(gpd_py$parameters))) == 0)
+
+# Gumbel asymptotic MLE covariance
+cov_r <- dist_parameter_covariance(distribution("Gumbel", c(100, 10)), 50L, method = "mle")
+cov_py <- py_dist$Gumbel(100, 10)$parameter_covariance(50L)
+stopifnot(max(abs(cov_r - cov_py)) == 0)
+
+# SPD matrix repair
+spd_py <- py_linalg$make_symmetric_positive_definite(bad_cov)
+stopifnot(max(abs(spd_r - spd_py)) == 0)
+```
+
+We hope you enjoy using these amazing tools developed by USACE RMC! Please 
+post an issue on [Github](https://github.com/cameronbracken/corehydro) if you notice
+any problems. 

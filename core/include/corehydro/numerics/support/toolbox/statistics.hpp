@@ -172,9 +172,33 @@ inline ToolboxResult run_statistics(const std::string& method,
     if (method == "percentile") {
         ToolboxResult r;
         bool sorted = sorted_option(options);
-        for (double p : data_at(data, 1, "statistics", method))
-            r.values.push_back(nd::percentile(x, p, sorted));
+        const std::vector<double>& probs = data_at(data, 1, "statistics", method);
+        if (data.size() > 2) {
+            r.values = nd::percentile(x, probs, data[2], sorted);
+        } else {
+            for (double p : probs) r.values.push_back(nd::percentile(x, p, sorted));
+        }
         return r;
+    }
+    if (method == "weighted_mean" || method == "weighted_variance" || method == "weighted_sd" ||
+        method == "weighted_skewness" || method == "weighted_kurtosis") {
+        const std::vector<double>& w = data_at(data, 1, "statistics", method);
+        if (method == "weighted_mean") return scalar(nd::mean(x, w));
+        std::string wt_str = options.value_or("weight_type", "frequency");
+        for (char& c : wt_str)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        nd::WeightType wt = nd::WeightType::Frequency;
+        if (wt_str == "frequency")
+            wt = nd::WeightType::Frequency;
+        else if (wt_str == "reliability")
+            wt = nd::WeightType::Reliability;
+        else
+            throw std::invalid_argument("unknown weight_type '" + wt_str +
+                                        "'; expected frequency or reliability");
+        if (method == "weighted_variance") return scalar(nd::variance(x, w, wt));
+        if (method == "weighted_sd") return scalar(nd::standard_deviation(x, w, wt));
+        if (method == "weighted_skewness") return scalar(nd::skewness(x, w, wt));
+        return scalar(nd::kurtosis(x, w, wt));
     }
     if (method == "plotting_position_percentile") {
         if (!options.contains("plotting_position") || options.at("plotting_position").is_null())

@@ -62,6 +62,9 @@ quartodoc:
       contents:
         - Distribution
         - distribution_names
+        - gev_from_poisson_gpd
+        - gpd_from_poisson_gev
+        - uncertainty_curves
     - title: Composite distributions
       desc: >-
         Five distributions built from other distributions rather than a flat parameter vector --
@@ -240,6 +243,11 @@ quartodoc:
         - l_moments
         - ranks
         - percentile
+        - weighted_mean
+        - weighted_variance
+        - weighted_sd
+        - weighted_skewness
+        - weighted_kurtosis
         - wilson_score_interval
         - effective_sample_size
         - weighted_plotting_positions
@@ -282,7 +290,10 @@ quartodoc:
         exceedance probabilities under a dependency structure.
       contents:
         - sobol_sequence
+        - mersenne_twister
         - stratify
+        - stratify_probabilities
+        - stratify_exceedance_probabilities
         - joint_probability
         - union_single_factor
         - single_factor_conditional_probabilities
@@ -357,13 +368,29 @@ quartodoc:
         - eigen_symmetric
         - try_cholesky
         - transpose_multiply
+        - matrix_multiply
+        - make_symmetric_positive_definite
+        - regularize_matrix
+        - svd_decomposition
+        - svd_solve
         - debye
         - polynomial_eval
         - bessel_i0e
         - bessel_i1e
         - beta_log
+        - beta_incomplete
+        - beta_incomplete_inverse
+        - gamma_func
+        - log_gamma
+        - digamma
+        - trigamma
+        - lower_incomplete_gamma
+        - upper_incomplete_gamma
+        - inverse_lower_incomplete_gamma
+        - inverse_upper_incomplete_gamma
         - chebyshev_eval
         - compensated_sum
+        - compensated_cumulative_sum
         - log_sum_exp
         - hypot_vec
         - log1p_accurate

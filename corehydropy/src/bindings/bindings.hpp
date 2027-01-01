@@ -17,3 +17,4 @@ void register_data(pybind11::module_& m);
 void register_dist_spec(pybind11::module_& m);
 void register_toolbox(pybind11::module_& m);
 void register_callback(pybind11::module_& m);
+void register_handles(pybind11::module_& m);

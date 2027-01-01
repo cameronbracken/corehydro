@@ -24,6 +24,7 @@
 #include "corehydro/numerics/distributions/base/i_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_linear_moment_estimation.hpp"
 #include "corehydro/numerics/distributions/base/i_maximum_likelihood_estimation.hpp"
+#include "corehydro/numerics/distributions/base/i_standard_error.hpp"
 #include "corehydro/numerics/distributions/base/parameter_estimation_method.hpp"
 #include "corehydro/numerics/distributions/base/univariate_distribution_base.hpp"
 #include "corehydro/numerics/math/special/erf.hpp"
@@ -35,6 +36,7 @@ class Normal : public UnivariateDistributionBase,
                public IEstimation,
                public ILinearMomentEstimation,
                public IMaximumLikelihoodEstimation,
+               public IStandardError,
                public IBootstrappable {
    public:
     using UnivariateDistributionBase::pdf;
@@ -254,17 +256,45 @@ class Normal : public UnivariateDistributionBase,
         return {data::mean(sample), data::population_standard_deviation(sample)};
     }
 
+    // --- IStandardError (Normal.cs:906-957) ---
+    math::linalg::Matrix2D parameter_covariance(
+        int sample_size, ParameterEstimationMethod estimation_method) const override {
+        distribution_numerics::validate_sample_size(sample_size);
+        if (!parameters_valid_)
+            throw std::out_of_range("Normal: invalid parameters");
+        if (estimation_method != ParameterEstimationMethod::MethodOfMoments &&
+            estimation_method != ParameterEstimationMethod::MaximumLikelihood)
+            throw std::logic_error(
+                "Normal::parameter_covariance is only implemented for method of moments and "
+                "maximum likelihood.");
+        const double scaled = sigma_ / std::sqrt(static_cast<double>(sample_size));
+        const double s2 = scaled * scaled;
+        return {{s2, 0.0}, {0.0, s2 / 2.0}};
+    }
+
+    double quantile_variance(double probability, int sample_size,
+                             ParameterEstimationMethod estimation_method) const override {
+        auto grad = quantile_gradient(probability);
+        auto covar = Normal(0.0, 1.0).parameter_covariance(sample_size, estimation_method);
+        return distribution_numerics::scaled_quantile_variance(covar, grad, sigma_);
+    }
+
     // Gradient of the quantile function wrt {mu, sigma} (C# IStandardError.QuantileGradient,
-    // Normal.cs:833). Q(p) = mu + sigma*z(p), so dQ/dmu = 1, dQ/dsigma = z(p). C#
-    // ValidateParameters(..., true) throw -> std::invalid_argument.
-    std::vector<double> quantile_gradient(double probability) const {
+    // Normal.cs:937). Q(p) = mu + sigma*z(p), so dQ/dmu = 1, dQ/dsigma = z(p).
+    std::vector<double> quantile_gradient(double probability) const override {
+        distribution_numerics::validate_probability(probability);
         // Validate parameters
-        if (!parameters_valid_) throw std::invalid_argument("Normal: invalid parameters");
+        if (!parameters_valid_) throw std::out_of_range("Normal: invalid parameters");
         double z = standard_z(probability);
         return {
             1.0,  // dQ/dmu
             z     // dQ/dsigma
         };
+    }
+
+    math::linalg::Matrix2D quantile_jacobian(const std::vector<double>& probabilities,
+                                             double& determinant) const override {
+        return distribution_numerics::quantile_jacobian(*this, 2, probabilities, determinant);
     }
 
     // ConditionalMoments override (C# Normal.cs:873): closed-form truncated-normal

@@ -253,10 +253,27 @@ inline DistResult run_dist(const std::string& spec_json, const std::string& meth
         if (se == nullptr)
             throw std::runtime_error("'" + method + "' needs a distribution implementing "
                                      "IStandardError; '" + spec_family(spec) + "' does not");
-        const auto mle = ParameterEstimationMethod::MaximumLikelihood;
+        auto parse_est = [](const JsonValue& arr, std::size_t idx) {
+            const auto& items = arr.items();
+            if (idx >= items.size() || items[idx].is_null())
+                return ParameterEstimationMethod::MaximumLikelihood;
+            std::string tok = items[idx].as_string();
+            for (char& c : tok)
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if (tok == "mle" || tok == "maximumlikelihood" || tok == "maximum_likelihood")
+                return ParameterEstimationMethod::MaximumLikelihood;
+            if (tok == "mom" || tok == "moments" || tok == "methodofmoments" ||
+                tok == "method_of_moments")
+                return ParameterEstimationMethod::MethodOfMoments;
+            if (tok == "lmom" || tok == "lmoments" || tok == "methodoflinearmoments" ||
+                tok == "method_of_linear_moments")
+                return ParameterEstimationMethod::MethodOfLinearMoments;
+            throw std::invalid_argument("unknown estimation method '" + items[idx].as_string() +
+                                        "'; expected mle, mom, or lmom");
+        };
         if (method == "parameter_covariance") {
             auto cov = se->parameter_covariance(
-                detail::arg_int(args, 0, "parameter_covariance"), mle);
+                detail::arg_int(args, 0, "parameter_covariance"), parse_est(args, 1));
             for (const auto& row : cov)
                 for (double v : row) r.values.push_back(v);
             return r;
@@ -264,7 +281,7 @@ inline DistResult run_dist(const std::string& spec_json, const std::string& meth
         if (method == "quantile_variance") {
             r.values = {se->quantile_variance(
                 detail::arg_at(args, 0, "quantile_variance"),
-                detail::arg_int(args, 1, "quantile_variance"), mle)};
+                detail::arg_int(args, 1, "quantile_variance"), parse_est(args, 2))};
             return r;
         }
         r.values = se->quantile_gradient(detail::arg_at(args, 0, "quantile_gradient"));

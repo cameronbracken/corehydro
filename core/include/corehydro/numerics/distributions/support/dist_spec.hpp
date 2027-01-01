@@ -264,8 +264,13 @@ inline std::unique_ptr<UnivariateDistributionBase> build_univariate(const JsonVa
         EmpiricalTransform pt = EmpiricalTransform::NormalZ;
         if (spec.contains("p_transform"))
             pt = detail::parse_empirical_transform(spec.at("p_transform").as_string());
+        bool p_desc = spec.value_or("p_descending", false);
+        bool strict_x = spec.value_or("strict_x", false);
+        bool strict_p = spec.value_or("strict_p", true);
+        auto order_x = data::SortOrder::Ascending;
+        auto order_y = p_desc ? data::SortOrder::Descending : data::SortOrder::Ascending;
         auto empirical = std::make_unique<EmpiricalDistribution>(
-            std::move(x), std::move(p), pt, spec.value_or("p_descending", false));
+            std::move(x), std::move(p), strict_x, order_x, strict_p, order_y, true, pt);
         if (spec.contains("extrapolation")) {
             const std::string& policy = spec.at("extrapolation").as_string();
             using data::paired_data::ExtrapolationSides;

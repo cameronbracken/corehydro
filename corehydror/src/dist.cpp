@@ -15,7 +15,11 @@
 #include "corehydro/numerics/distributions/competing_risks.hpp"
 #include "corehydro/numerics/distributions/empirical_distribution.hpp"
 #include "corehydro/numerics/distributions/gamma_distribution.hpp"
+#include "corehydro/numerics/distributions/generalized_extreme_value.hpp"
+#include "corehydro/numerics/distributions/generalized_pareto.hpp"
 #include "corehydro/numerics/distributions/kernel_density.hpp"
+#include "corehydro/numerics/distributions/support/dist_spec.hpp"
+#include "corehydro/numerics/distributions/uncertainty_analysis/uncertainty_analysis_results.hpp"
 
 namespace dist = corehydro::numerics::distributions;
 using namespace cpp11;
@@ -284,4 +288,62 @@ double ch_cr_dependency_change_(strings comp_targets, list comp_params_list, boo
     if (field == "correlation") return corr_ij;
     if (field == "cdf2") return cdf2;
     stop("unknown ch_cr_dependency_change_ field '%s'", field.c_str());
+}
+
+[[cpp11::register]]
+doubles ch_poisson_gpd_to_gev_(double rate, double location, double scale, double shape) {
+    auto g = dist::GeneralizedExtremeValue::from_poisson_generalized_pareto(
+        rate, location, scale, shape);
+    return writable::doubles(g.get_parameters());
+}
+
+[[cpp11::register]]
+doubles ch_poisson_gev_to_gpd_(double rate, double location, double scale, double shape) {
+    auto g = dist::GeneralizedPareto::from_poisson_generalized_extreme_value(
+        rate, location, scale, shape);
+    return writable::doubles(g.get_parameters());
+}
+
+[[cpp11::register]]
+list ch_uncertainty_curves_(std::string parent_spec, strings sampled_specs, doubles probs,
+                            double alpha, double min_prob, double max_prob, doubles weights) {
+    using dist::support::build_univariate;
+    auto parent = build_univariate(corehydro::models::spec::parse_json(parent_spec));
+    std::vector<std::unique_ptr<dist::UnivariateDistributionBase>> owned;
+    std::vector<const dist::UnivariateDistributionBase*> view;
+    owned.reserve(static_cast<std::size_t>(sampled_specs.size()));
+    view.reserve(static_cast<std::size_t>(sampled_specs.size()));
+    for (R_xlen_t i = 0; i < sampled_specs.size(); ++i) {
+        std::string s(sampled_specs[i]);
+        if (s.empty()) {
+            view.push_back(nullptr);
+        } else {
+            owned.push_back(build_univariate(corehydro::models::spec::parse_json(s)));
+            view.push_back(owned.back().get());
+        }
+    }
+    std::vector<double> pvec(probs.begin(), probs.end());
+    dist::UncertaintyAnalysisResults res;
+    res.process_mode_curve(*parent, pvec);
+    res.process_confidence_intervals(view, pvec, alpha);
+    if (weights.size() > 0) {
+        std::vector<double> wvec(weights.begin(), weights.end());
+        res.process_mean_curve(view, pvec, wvec, min_prob, max_prob);
+    } else {
+        res.process_mean_curve(view, pvec, min_prob, max_prob);
+    }
+    writable::doubles mode_out(res.mode_curve.begin(), res.mode_curve.end());
+    writable::doubles mean_out(res.mean_curve.begin(), res.mean_curve.end());
+    R_xlen_t m = static_cast<R_xlen_t>(res.confidence_intervals.size());
+    writable::doubles lower_out(m), upper_out(m);
+    for (R_xlen_t i = 0; i < m; ++i) {
+        lower_out[i] = res.confidence_intervals[static_cast<std::size_t>(i)][0];
+        upper_out[i] = res.confidence_intervals[static_cast<std::size_t>(i)][1];
+    }
+    return writable::list({
+        "mode_curve"_nm = mode_out,
+        "mean_curve"_nm = mean_out,
+        "lower"_nm = lower_out,
+        "upper"_nm = upper_out,
+    });
 }
