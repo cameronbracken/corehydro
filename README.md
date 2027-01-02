@@ -282,7 +282,7 @@ pytest pynumerics-corehydro/tests
 The US Army Corps of Engineers Risk Management Center (USACE-RMC) has recently released open source versions of some of their core libraries for stochastic hydrology. These libraries represent the state of the art for dam safety risk assessment, flood and precip frequency analysis, and many more common engineering hydrology calculations. The goal of porting these libraries and developing the packages it to make these incredible tools available to a wider audience to enable greater adoption by both practitioners and researchers. The ported C++ code is designed to exactly reproduce the original C# code whenever possible, up to compiler and platform differences.
 
 ## AI Use Statement
-Anthropic's Claude was used to facilitate the porting process, Fable and Opus 4.8 for planning, Sonnet 5 and Haiku 4.5 for implementation.
+This experimental project started in June 2026 as an opportunity to learn about the capabilties and limits of AI Agents and they have been intrumental in the development process. Anthropic's Claude was used to facilitate the initial porting process, Fable and Opus 4.8 for planning, Sonnet 5 and Haiku 4.5 for implementation. Since the initial version, OpenAI's GPT 6.1 Sol and Astra and Gemini 4 Neon have been used to test, validate and port upstream changes. 
 
 ## Credit 
 All credit for the implementation of these tools goes to [Haden Smith](https://github.com/HadenSmith) and the contributors to [Numerics](https://github.com/USACE-RMC/Numerics/graphs/contributors) and [RMC.BestFit](https://github.com/USACE-RMC/RMC.BestFit/graphs/contributors).
